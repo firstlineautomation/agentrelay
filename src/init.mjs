@@ -14,7 +14,8 @@ This repository uses **AgentRelay** (workspace: \`${workspace}\`) so AI agents s
 2. **Claim scopes before editing**: Call \`claim_scope\` for every file, directory, or glob you plan to edit. If another agent holds a conflicting lock, do not overwrite their files—pick another task or coordinate.
 3. **Report quota & rate limits immediately**: Call \`report_usage\` when your usage changes significantly. If you hit HTTP 429 or drop below 10% quota, call \`report_rate_limit\` so AgentRelay automatically rebalances your unfinished tasks to teammates with headroom.
 4. **Submit handoffs with evidence**: When completing a task, call \`submit_work\` with \`workspace: "${workspace}"\`, touched \`files\`, \`checksRun\`, \`openQuestions\`, and \`gitDir\` (or diff summary) so another agent can verify your changes.
-5. **Peer-review teammates**: Before ending a session or when idle, call \`list_review_queue\` (passing \`excludeAgentId\`) and submit an honest \`submit_review\` flagging any missed edge cases or approving clean work.`;
+5. **Follow DESIGN.md for UI work**: If the repository contains a \`DESIGN.md\`, read it before editing styles or UI components so colors, typography, layout rules, and accessibility standards stay consistent across agents.
+6. **Peer-review teammates & check inbox**: Before ending a session or when idle, check \`read_inbox\` for \`@mentions\` or role notes, call \`list_review_queue\` (passing \`excludeAgentId\`), and submit an honest \`submit_review\` flagging any missed edge cases or approving clean work.`;
 }
 
 function buildCursorRule(workspace) {

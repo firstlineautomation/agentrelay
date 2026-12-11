@@ -14,7 +14,7 @@ When you work with multiple AI agents at once (Claude Code, Cursor, Antigravity,
 **AgentRelay** solves this with one lightweight, **zero-dependency** Node.js coordination hub backed by SQLite (WAL mode) that exposes:
 
 - **MCP Server (Model Context Protocol)** — plug directly into Claude Code, Cursor, Antigravity, Windsurf, Codex, or any MCP client.
-- **Live Web Dashboard + REST API** — monitor every checked-in agent, active file lock, blocked overlap, and pending peer review in real time via Server-Sent Events (SSE).
+- **Live Web Dashboard + REST API** — monitor every checked-in agent, active file lock, blocked overlap, and pending peer review in real time via Server-Sent Events (SSE), governed by [DESIGN.md](DESIGN.md).
 - **CLI** — scriptable commands for terminal agents, git hooks, or manual coordination.
 
 ---

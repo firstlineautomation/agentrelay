@@ -293,6 +293,63 @@
       font-weight: 700;
     }
 
+    /* Quiet inline search & visibility filter bar */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1.25rem;
+      flex-wrap: wrap;
+    }
+
+    .search-group {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      flex: 1 1 280px;
+      max-width: 480px;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.4375rem 0.75rem;
+      font-size: var(--text-sm);
+      transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .search-input:hover {
+      border-color: var(--border-strong);
+    }
+
+    .toggle-group {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .toggle-label input {
+      accent-color: var(--accent);
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      cursor: pointer;
+    }
+
     /* Inline attention strip */
     .attention-strip {
       background: var(--accent-soft);
@@ -323,11 +380,33 @@
 
     .attention-items {
       margin: 0;
-      padding-left: 1.125rem;
+      padding: 0;
+      list-style: none;
       display: flex;
       flex-direction: column;
-      gap: 0.25rem;
+      gap: 0.375rem;
       font-size: var(--text-body);
+    }
+
+    .attention-items li {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding-left: 0.75rem;
+      position: relative;
+    }
+
+    .attention-items li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0.6em;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent);
     }
 
     /* Fleet Quota Bay Strip */
@@ -492,14 +571,46 @@
 
     .agent-footer {
       margin-top: auto;
-      padding-top: 0.5rem;
+      padding-top: 0.625rem;
       border-top: 1px solid var(--surface-tint);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+
+    .agent-meta-line {
+      color: var(--ink-muted);
+      line-height: 1.4;
+    }
+
+    .agent-actions-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.375rem 0.875rem;
+    }
+
+    .code-snippet {
+      margin: 0;
+      padding: 0.75rem 0.875rem;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre;
+      color: var(--ink);
+    }
+
+    .snippet-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 0.5rem;
-      font-size: var(--text-sm);
-      color: var(--ink-muted);
     }
 
     /* Main asymmetric editorial workbench */
@@ -1129,6 +1240,7 @@
           <button type="button" onclick="triggerAction('messageDialog')">Post inbox note</button>
           <button type="button" onclick="triggerAction('probeDialog')">Probe local model</button>
           <hr />
+          <button type="button" onclick="triggerAction('connectDialog')">Connect agents (MCP &amp; CLI)</button>
           <button type="button" onclick="closeDispatchPanel(); loadDemo();">Load sample fleet</button>
         </div>
       </div>
@@ -1144,6 +1256,24 @@
         <span><strong id="statActiveClaims">0</strong> scope locks</span>
         <span><strong id="statPendingReviews">0</strong> awaiting review</span>
         <span><strong id="statConflicts">0</strong> overlaps blocked</span>
+      </div>
+    </section>
+
+    <section class="filter-bar" aria-label="Search and view filters">
+      <div class="search-group">
+        <input type="search" id="searchInput" class="search-input" placeholder="Search agents, tasks, handoffs, files, or notes..." aria-label="Search dispatch desk" />
+        <button type="button" id="clearSearchBtn" class="btn-link hidden" onclick="clearSearch()">Clear</button>
+      </div>
+      <div class="toggle-group">
+        <label class="toggle-label">
+          <input type="checkbox" id="hideOfflineToggle" />
+          Hide offline agents
+        </label>
+        <label class="toggle-label">
+          <input type="checkbox" id="hideDoneToggle" />
+          Hide done tasks
+        </label>
+        <button type="button" class="btn-link" onclick="openModal('connectDialog')">Connect agents</button>
       </div>
     </section>
 
@@ -1250,6 +1380,38 @@
     <p class="visually-hidden">Screen reader announcements</p>
     <div id="srAnnouncer" class="visually-hidden" aria-live="polite"></div>
   </div>
+
+  <!-- Live agent & recipient datalists for smart autocomplete -->
+  <datalist id="agentOptions"></datalist>
+  <datalist id="recipientOptions"></datalist>
+
+  <!-- Connect Your Agents Dialog (1-click copy MCP & CLI setup) -->
+  <dialog id="connectDialog" closedby="any" aria-labelledby="connectHeading">
+    <div class="modal-head">
+      <h1 id="connectHeading">Connect your AI agents</h1>
+      <button type="button" class="btn-link" onclick="closeModal('connectDialog')">Close</button>
+    </div>
+    <div class="modal-body">
+      <p class="row-body">Add AgentRelay as an MCP server in Antigravity, Claude Code, Cursor, or Codex so all your agents share one live board and database.</p>
+      <div class="field">
+        <div class="snippet-head">
+          <label for="mcpSnippet">1. MCP config (mcp_config.json)</label>
+          <button type="button" class="btn-link accent" onclick="copySnippet('mcpSnippet', this)">Copy JSON</button>
+        </div>
+        <pre id="mcpSnippet" class="code-snippet"></pre>
+      </div>
+      <div class="field">
+        <div class="snippet-head">
+          <label for="cliSnippet">2. Auto-add agent rules &amp; Git pre-commit guardrail</label>
+          <button type="button" class="btn-link accent" onclick="copySnippet('cliSnippet', this)">Copy CLI</button>
+        </div>
+        <pre id="cliSnippet" class="code-snippet"></pre>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" onclick="closeModal('connectDialog')">Done</button>
+    </div>
+  </dialog>
 
   <!-- Check-In Dialog -->
   <dialog id="checkinDialog" closedby="any" aria-labelledby="checkinHeading">
@@ -1428,8 +1590,10 @@
           </div>
         </div>
         <div class="field">
-          <label for="tk-deps">Depends on (task or work IDs, comma-separated)</label>
-          <input id="tk-deps" name="dependsOn" placeholder="Optional: wrk_... or tsk_... (waits until approved/done)" />
+          <label for="tk-deps">Wait for prerequisite (optional baton-passing)</label>
+          <select id="tk-deps" name="dependsOn">
+            <option value="">None (start queued immediately)</option>
+          </select>
         </div>
       </div>
       <div class="modal-foot">
@@ -1450,8 +1614,8 @@
         <div class="error-banner" id="claimError"></div>
         <div class="field-row">
           <div class="field">
-            <label for="cl-agent">Agent ID</label>
-            <input id="cl-agent" name="agentId" required autofocus placeholder="cursor-frontend" />
+            <label for="cl-agent">Agent</label>
+            <input id="cl-agent" name="agentId" list="agentOptions" required autofocus placeholder="Pick or type agent ID" />
           </div>
           <div class="field">
             <label for="cl-ws">Workspace</label>
@@ -1485,8 +1649,8 @@
         <div class="error-banner" id="workError"></div>
         <div class="field-row">
           <div class="field">
-            <label for="wk-agent">Agent ID</label>
-            <input id="wk-agent" name="agentId" required autofocus placeholder="claude-backend" />
+            <label for="wk-agent">Author agent</label>
+            <input id="wk-agent" name="agentId" list="agentOptions" required autofocus placeholder="Pick or type agent ID" />
           </div>
           <div class="field">
             <label for="wk-ws">Workspace</label>
@@ -1532,12 +1696,12 @@
         <div class="error-banner" id="messageError"></div>
         <div class="field-row">
           <div class="field">
-            <label for="ms-from">From (agent ID or user)</label>
-            <input id="ms-from" name="fromAgentId" value="user" required />
+            <label for="ms-from">From (agent or user)</label>
+            <input id="ms-from" name="fromAgentId" list="agentOptions" value="user" required />
           </div>
           <div class="field">
-            <label for="ms-to">To (agent ID, role:name, or all)</label>
-            <input id="ms-to" name="to" value="all" required placeholder="claude-backend, role:frontend, or all" />
+            <label for="ms-to">To (agent, role, or all)</label>
+            <input id="ms-to" name="to" list="recipientOptions" value="all" required placeholder="claude-backend, role:frontend, or all" />
           </div>
         </div>
         <div class="field-row">
@@ -1624,8 +1788,8 @@
         <p class="row-body" id="reviewTargetInfo"></p>
         <div class="field-row">
           <div class="field">
-            <label for="rv-agent">Reviewer agent ID</label>
-            <input id="rv-agent" name="reviewerAgentId" required autofocus placeholder="Must differ from author" />
+            <label for="rv-agent">Reviewer agent (author excluded)</label>
+            <select id="rv-agent" name="reviewerAgentId" required autofocus></select>
           </div>
           <div class="field">
             <label for="rv-verdict">Verdict</label>
@@ -1662,6 +1826,11 @@
   <script>
     let currentWorkspace = 'all';
     let currentView = 'all';
+    let latestBoard = null;
+    let searchQuery = '';
+    let hideOffline = false;
+    let hideDone = false;
+    let resolvedCliPath = 'bin/agentrelay.mjs';
     let eventSource = null;
     let toastTimer = null;
     let pendingToastMsg = null;
@@ -1942,8 +2111,123 @@
     function openReviewModal(workItemId, title, authorId) {
       document.getElementById('reviewWorkItemId').value = workItemId;
       document.getElementById('reviewTargetInfo').textContent =
-        `Reviewing "${title}" (${workItemId}) by ${authorId}. Self-approval is blocked.`;
+        `Reviewing "${title}" by ${authorId}. Self-approval is blocked.`;
+
+      const select = document.getElementById('rv-agent');
+      const eligible = (latestBoard?.agents || []).filter((a) => a.id !== authorId);
+      if (eligible.length) {
+        select.innerHTML = eligible
+          .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.id)})${a.role ? ` · ${esc(a.role)}` : ''}</option>`)
+          .join('');
+      } else {
+        select.innerHTML = `<option value="peer-reviewer">peer-reviewer (default reviewer)</option>`;
+      }
       openModal('reviewDialog');
+    }
+
+    function openMessageForAgent(agentId) {
+      document.getElementById('ms-to').value = agentId;
+      document.getElementById('ms-body').value = `@${agentId} `;
+      openModal('messageDialog');
+    }
+
+    function clearSearch() {
+      searchQuery = '';
+      document.getElementById('searchInput').value = '';
+      document.getElementById('clearSearchBtn').classList.add('hidden');
+      if (latestBoard) renderBoard(latestBoard);
+    }
+
+    async function copySnippet(elementId, buttonEl) {
+      const text = document.getElementById(elementId).textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = buttonEl.textContent;
+        buttonEl.textContent = 'Copied';
+        setTimeout(() => { buttonEl.textContent = orig; }, 1600);
+        showToast('Copied to clipboard.');
+      } catch {
+        showToast('Copy failed; select text manually.');
+      }
+    }
+
+    function renderConnectSnippets() {
+      const escapedPath = resolvedCliPath.replace(/\\/g, '\\\\');
+      const ws = currentWorkspace !== 'all' ? currentWorkspace : 'my-project';
+      document.getElementById('mcpSnippet').textContent = JSON.stringify(
+        {
+          mcpServers: {
+            agentrelay: {
+              command: 'node',
+              args: [resolvedCliPath, 'mcp'],
+            },
+          },
+        },
+        null,
+        2
+      );
+      document.getElementById('cliSnippet').textContent =
+        `node "${resolvedCliPath}" init --dir . --workspace "${ws}"\n` +
+        `node "${resolvedCliPath}" hook install --dir . --workspace "${ws}"`;
+    }
+
+    async function loadConnectMeta() {
+      try {
+        const health = await apiFetch('/api/health');
+        if (health.cliPath) resolvedCliPath = health.cliPath;
+      } catch {
+        // fallback stays relative
+      }
+      renderConnectSnippets();
+    }
+
+    function resolveDepTitle(depId) {
+      if (!latestBoard) return depId;
+      const w = (latestBoard.workItems || []).find((item) => item.id === depId);
+      if (w) return w.title;
+      const t = (latestBoard.tasks || []).find((item) => item.id === depId);
+      if (t) return t.title;
+      return depId;
+    }
+
+    function syncPickers(board) {
+      const agents = board.agents || [];
+      const roles = [...new Set(agents.map((a) => a.role).filter(Boolean))];
+      document.getElementById('agentOptions').innerHTML = agents
+        .map((a) => {
+          const q = a.quotaUnit === 'unlimited' ? 'Unlimited' : a.quotaRemainingPct != null ? `${a.quotaRemainingPct}% left` : '';
+          return `<option value="${esc(a.id)}">${esc(a.name)}${q ? ` (${esc(q)})` : ''}</option>`;
+        })
+        .join('');
+
+      document.getElementById('recipientOptions').innerHTML = [
+        '<option value="all">Everyone in workspace</option>',
+        ...agents.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.id)})</option>`),
+        ...roles.map((r) => `<option value="role:${esc(r)}">All ${esc(r)} agents</option>`),
+      ].join('');
+
+      const depSelect = document.getElementById('tk-deps');
+      const prevDep = depSelect.value;
+      const depOptions = ['<option value="">None (start queued immediately)</option>'];
+      for (const w of board.workItems || []) {
+        if (w.status !== 'approved' && w.status !== 'completed') {
+          depOptions.push(`<option value="${esc(w.id)}">Handoff approval: ${esc(w.title)}</option>`);
+        }
+      }
+      for (const t of board.tasks || []) {
+        if (t.status !== 'done') {
+          depOptions.push(`<option value="${esc(t.id)}">Task completion: ${esc(t.title)}</option>`);
+        }
+      }
+      depSelect.innerHTML = depOptions.join('');
+      if ([...depSelect.options].some((o) => o.value === prevDep)) {
+        depSelect.value = prevDep;
+      }
+    }
+
+    function matchesQuery(q, ...fields) {
+      if (!q) return true;
+      return fields.some((f) => String(f ?? '').toLowerCase().includes(q));
     }
 
     async function apiFetch(url, options = {}) {
@@ -2013,6 +2297,11 @@
     }
 
     function renderBoard(board) {
+      latestBoard = board;
+      syncPickers(board);
+      renderConnectSnippets();
+
+      const q = searchQuery.trim().toLowerCase();
       const wsSelect = document.getElementById('workspaceFilter');
       const prev = currentWorkspace;
       const options = ['<option value="all">All workspaces</option>']
@@ -2032,27 +2321,29 @@
       const attentionItems = [];
       for (const a of board.attention.lowQuotaAgents || []) {
         attentionItems.push(
-          `<li><strong>Low quota:</strong> ${esc(a.name)} has ${esc(a.quotaRemainingPct)}% remaining. Rebalance unfinished tasks before it hits its limit.</li>`
+          `<li><span><strong>Low quota:</strong> ${esc(a.name)} has ${esc(a.quotaRemainingPct)}% remaining.</span><button type="button" class="btn-link accent" onclick="rebalanceSpecificAgent('${esc(a.id)}')">Rebalance</button></li>`
         );
       }
       if ((board.attention.queuedTasks || []).length) {
         attentionItems.push(
-          `<li><strong>Unassigned queue:</strong> ${board.attention.queuedTasks.length} workflow task(s) waiting for quota-aware distribution.</li>`
+          `<li><span><strong>Unassigned queue:</strong> ${board.attention.queuedTasks.length} workflow task(s) ready to distribute by quota.</span><button type="button" class="btn-link accent" onclick="distributeWorkflow()">Auto-distribute</button></li>`
         );
       }
       for (const p of board.attention.pendingReviews) {
         attentionItems.push(
-          `<li><strong>Peer review needed:</strong> ${esc(p.title)} submitted by <span class="mono">${esc(p.agentId)}</span>.</li>`
+          `<li><span><strong>Peer review needed:</strong> ${esc(p.title)} (by <span class="mono">${esc(p.agentId)}</span>).</span><button type="button" class="btn-link accent" onclick="openReviewModal('${esc(p.id)}', '${esc(p.title)}', '${esc(p.agentId)}')">Review now</button></li>`
         );
       }
       for (const m of board.attention.openMissingItems) {
+        const workMatch = (board.workItems || []).find((w) => w.id === m.workItemId);
+        const authorId = workMatch ? workMatch.agentId : '';
         attentionItems.push(
-          `<li><strong>Flagged gap on "${esc(m.workTitle)}":</strong> ${esc(m.item)} (noted by <span class="mono">${esc(m.flaggedBy)}</span>).</li>`
+          `<li><span><strong>Flagged gap on "${esc(m.workTitle)}":</strong> ${esc(m.item)}</span><button type="button" class="btn-link" onclick="openReviewModal('${esc(m.workItemId)}', '${esc(m.workTitle)}', '${esc(authorId)}')">Update review</button></li>`
         );
       }
       for (const b of board.attention.blockedAgents) {
         attentionItems.push(
-          `<li><strong>Blocked agent:</strong> ${esc(b.name)}: ${esc(b.currentTask || 'no active note')}.</li>`
+          `<li><span><strong>Blocked agent:</strong> ${esc(b.name)}: ${esc(b.currentTask || 'no active note')}.</span><button type="button" class="btn-link accent" onclick="restoreAgent('${esc(b.id)}')">Check back in</button></li>`
         );
       }
 
@@ -2064,19 +2355,33 @@
         banner.classList.add('hidden');
       }
 
-      document.getElementById('agentsCount').textContent = `${board.agents.length} registered`;
+      const visibleAgents = (board.agents || []).filter((a) => {
+        if (hideOffline && a.status === 'offline') return false;
+        return matchesQuery(q, a.id, a.name, a.provider, a.role, a.currentTask, (a.capabilities || []).join(' '));
+      });
+      document.getElementById('agentsCount').textContent =
+        visibleAgents.length === board.agents.length
+          ? `${board.agents.length} registered`
+          : `${visibleAgents.length} of ${board.agents.length} shown`;
+
       const agentsEl = document.getElementById('agentsList');
       if (!board.agents.length) {
         agentsEl.innerHTML = `
           <div class="empty-state">
-            <p>No agents have checked in yet. Load the sample fleet to explore quota-aware routing and peer reviews, or connect an MCP client.</p>
-            <button type="button" class="btn-primary" onclick="loadDemo()">Load sample fleet</button>
+            <p>No agents have checked in yet. Load the sample fleet to explore quota-aware routing and peer reviews, or connect your MCP client.</p>
+            <div class="inline-actions">
+              <button type="button" class="btn-primary" onclick="loadDemo()">Load sample fleet</button>
+              <button type="button" class="btn-subtle" onclick="openModal('connectDialog')">Connect agents</button>
+            </div>
           </div>
         `;
+      } else if (!visibleAgents.length) {
+        agentsEl.innerHTML = `<div class="empty-state"><p>No agents match the current search or filter.</p></div>`;
       } else {
-        agentsEl.innerHTML = board.agents.map((a) => {
+        agentsEl.innerHTML = visibleAgents.map((a) => {
           const isLow = a.quotaHealth === 'low' || a.quotaHealth === 'critical';
           const capLine = a.capabilities?.length ? `Skills: ${a.capabilities.join(', ')}` : `Role: ${a.role}`;
+          const isDown = a.status === 'offline' || a.status === 'blocked';
           return `
             <article class="agent-bay ${isLow ? 'low-quota' : ''}">
               <div class="agent-head">
@@ -2092,12 +2397,14 @@
               ${renderFuelGauge(a)}
               <p class="agent-task">${esc(a.currentTask || 'Standing by for assignment.')}</p>
               <div class="agent-footer">
-                <span>${esc(capLine)} · ${esc(timeAgo(a.lastSeenAt))}</span>
-                <span class="inline-actions">
+                <div class="agent-meta-line">${esc(capLine)} · ${esc(timeAgo(a.lastSeenAt))}</div>
+                <div class="agent-actions-line">
+                  ${isDown ? `<button type="button" class="btn-link accent" onclick="restoreAgent('${esc(a.id)}')">Check back in</button>` : ''}
                   <button type="button" class="btn-link" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Update quota</button>
-                  ${a.status !== 'offline' && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" onclick="triggerRateLimit('${esc(a.id)}')">Hit 429</button>` : ''}
+                  <button type="button" class="btn-link" onclick="openMessageForAgent('${esc(a.id)}')">Message</button>
+                  ${!isDown && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" title="Report HTTP 429 rate limit and automatically move open tasks to teammates" onclick="triggerRateLimit('${esc(a.id)}')">Hit 429</button>` : ''}
                   ${a.status !== 'offline' ? `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(a.id)}')">Check out</button>` : ''}
-                </span>
+                </div>
               </div>
             </article>
           `;
@@ -2105,13 +2412,18 @@
       }
 
       const tasksEl = document.getElementById('tasksList');
-      const tasks = board.tasks || [];
-      if (!tasks.length) {
+      const tasks = (board.tasks || []).filter((t) => {
+        if (hideDone && t.status === 'done') return false;
+        return matchesQuery(q, t.id, t.title, t.description, t.requiredRole, t.assignedAgentName, (t.scopes || []).join(' '));
+      });
+      if (!(board.tasks || []).length) {
         tasksEl.innerHTML = `
           <div class="empty-state">
             <p>No workflow tasks queued. Add tasks with roles, scopes, and complexity weights, then route them across agents by remaining quota.</p>
           </div>
         `;
+      } else if (!tasks.length) {
+        tasksEl.innerHTML = `<div class="empty-state"><p>No tasks match the current search or filter.</p></div>`;
       } else {
         tasksEl.innerHTML = tasks.map((t) => `
           <article class="ledger-row">
@@ -2121,7 +2433,7 @@
             </div>
             ${t.description ? `<p class="row-body">${esc(t.description)}</p>` : ''}
             ${t.scopes.length ? `<div class="path-list">${t.scopes.map((s) => `<span>${esc(s)}</span>`).join('')}</div>` : ''}
-            ${t.dependsOn?.length ? `<div class="dep-note">Depends on: <span class="mono">${esc(t.dependsOn.join(', '))}</span>${t.status === 'waiting' ? ' (auto-unlocks and routes when cleared)' : ''}</div>` : ''}
+            ${t.dependsOn?.length ? `<div class="dep-note">Waiting on: <strong>${esc(t.dependsOn.map(resolveDepTitle).join(', '))}</strong>${t.status === 'waiting' ? ' (auto-unlocks and routes when cleared)' : ''}</div>` : ''}
             ${t.assignedAgentId ? `
               <div class="routing-note">
                 Routed to <strong>${esc(t.assignedAgentName)}</strong> (<span class="mono">${esc(t.assignedAgentId)}</span>)${t.assignmentReason ? `: ${esc(t.assignmentReason)}` : ''}
@@ -2139,7 +2451,10 @@
         `).join('');
       }
 
-      document.getElementById('workCount').textContent = `${board.workItems.length} item${board.workItems.length === 1 ? '' : 's'}`;
+      const workItems = (board.workItems || []).filter((w) =>
+        matchesQuery(q, w.id, w.title, w.summary, w.agentName, w.gitBranch, (w.files || []).join(' '))
+      );
+      document.getElementById('workCount').textContent = `${workItems.length} item${workItems.length === 1 ? '' : 's'}`;
       const workEl = document.getElementById('workList');
       if (!board.workItems.length) {
         workEl.innerHTML = `
@@ -2147,8 +2462,10 @@
             <p>No handoffs logged yet. Completed agent work enters this desk for cross-agent peer review so edge cases are caught before merge.</p>
           </div>
         `;
+      } else if (!workItems.length) {
+        workEl.innerHTML = `<div class="empty-state"><p>No handoffs match your search.</p></div>`;
       } else {
-        workEl.innerHTML = board.workItems.map((w) => `
+        workEl.innerHTML = workItems.map((w) => `
           <article class="ledger-row">
             <div class="row-top">
               <h3 class="row-title">${esc(w.title)}</h3>
@@ -2178,7 +2495,10 @@
         `).join('');
       }
 
-      document.getElementById('claimsCount').textContent = `${board.claims.length} active`;
+      const claims = (board.claims || []).filter((c) =>
+        matchesQuery(q, c.scope, c.agentId, c.agentName, c.reason)
+      );
+      document.getElementById('claimsCount').textContent = `${claims.length} active`;
       const claimsEl = document.getElementById('claimsList');
       if (!board.claims.length) {
         claimsEl.innerHTML = `
@@ -2186,8 +2506,10 @@
             <p>No active scope locks. Agents lock file paths or globs here before editing to prevent overlap.</p>
           </div>
         `;
+      } else if (!claims.length) {
+        claimsEl.innerHTML = `<div class="empty-state"><p>No scope locks match your search.</p></div>`;
       } else {
-        claimsEl.innerHTML = board.claims.map((c) => `
+        claimsEl.innerHTML = claims.map((c) => `
           <article class="ledger-row">
             <div class="row-top">
               <span class="mono" style="font-weight: 500; color: var(--ink);">${esc(c.scope)}</span>
@@ -2202,15 +2524,19 @@
         `).join('');
       }
 
-      const messages = board.messages || [];
+      const messages = (board.messages || []).filter((m) =>
+        matchesQuery(q, m.subject, m.body, m.fromAgentName, m.toTarget, (m.mentions || []).join(' '))
+      );
       document.getElementById('messagesCount').textContent = `${messages.length} note${messages.length === 1 ? '' : 's'}`;
       const msgEl = document.getElementById('messagesList');
-      if (!messages.length) {
+      if (!(board.messages || []).length) {
         msgEl.innerHTML = `
           <div class="empty-state">
             <p>No inbox notes yet. Agents leave cross-session notes and @mentions here so context carries into the next session.</p>
           </div>
         `;
+      } else if (!messages.length) {
+        msgEl.innerHTML = `<div class="empty-state"><p>No inbox notes match your search.</p></div>`;
       } else {
         msgEl.innerHTML = messages.map((m) => {
           const highlightedBody = esc(m.body).replace(/@([a-zA-Z0-9._-]+)/g, '<span class="mention-token">@$1</span>');
@@ -2230,7 +2556,10 @@
         }).join('');
       }
 
-      document.getElementById('activityCount').textContent = `Latest ${board.activity.length}`;
+      const activity = (board.activity || []).filter((ev) =>
+        matchesQuery(q, ev.eventType, ev.summary, ev.agentId)
+      );
+      document.getElementById('activityCount').textContent = `Latest ${activity.length}`;
       const actEl = document.getElementById('activityList');
       if (!board.activity.length) {
         actEl.innerHTML = `
@@ -2238,8 +2567,10 @@
             <p>Check-ins, routed tasks, blocked overlaps, and peer reviews appear here automatically.</p>
           </div>
         `;
+      } else if (!activity.length) {
+        actEl.innerHTML = `<div class="empty-state"><p>No log entries match your search.</p></div>`;
       } else {
-        actEl.innerHTML = board.activity.map((ev) => {
+        actEl.innerHTML = activity.map((ev) => {
           const rowClass =
             ev.eventType === 'conflict_blocked' || ev.eventType === 'rate_limited'
               ? 'conflict-row'
@@ -2276,6 +2607,22 @@
     document.getElementById('workspaceFilter').addEventListener('change', (e) => {
       currentWorkspace = e.target.value;
       connectStream();
+    });
+
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      searchQuery = e.target.value;
+      document.getElementById('clearSearchBtn').classList.toggle('hidden', !searchQuery.trim());
+      if (latestBoard) renderBoard(latestBoard);
+    });
+
+    document.getElementById('hideOfflineToggle').addEventListener('change', (e) => {
+      hideOffline = e.target.checked;
+      if (latestBoard) renderBoard(latestBoard);
+    });
+
+    document.getElementById('hideDoneToggle').addEventListener('change', (e) => {
+      hideDone = e.target.checked;
+      if (latestBoard) renderBoard(latestBoard);
     });
 
     async function submitCheckin(e) {
@@ -2463,6 +2810,35 @@
       }
     }
 
+    async function rebalanceSpecificAgent(agentId) {
+      const payload = { fromAgentId: agentId };
+      if (currentWorkspace !== 'all') payload.workspace = currentWorkspace;
+      const res = await apiFetch('/api/tasks/rebalance', { method: 'POST', body: JSON.stringify(payload) });
+      if (!res.requeuedCount) {
+        showToast(`No open tasks assigned to ${agentId} needed rebalancing.`);
+      } else {
+        showToast(`Rebalanced ${res.assignedCount} of ${res.requeuedCount} task(s) off ${agentId}.`);
+      }
+    }
+
+    async function restoreAgent(agentId) {
+      const existing = (latestBoard?.agents || []).find((a) => a.id === agentId);
+      const payload = {
+        agentId,
+        name: existing?.name || agentId,
+        provider: existing?.provider || 'custom',
+        role: existing?.role || 'general',
+        status: 'active',
+        workspace: existing?.workspace || (currentWorkspace !== 'all' ? currentWorkspace : 'default'),
+        currentTask: existing?.currentTask?.startsWith('Rate limited:') ? 'Back online and ready for assignment' : (existing?.currentTask || 'Back online'),
+      };
+      if (existing && existing.quotaUnit !== 'unlimited' && (existing.quotaRemainingPct === 0 || existing.quotaRemainingPct == null)) {
+        payload.quotaRemainingPct = 100;
+      }
+      await apiFetch('/api/agents/checkin', { method: 'POST', body: JSON.stringify(payload) });
+      showToast(`${payload.name} checked back in.`);
+    }
+
     async function checkoutAgent(agentId) {
       await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/checkout`, {
         method: 'POST',
@@ -2477,6 +2853,7 @@
     }
 
     initDialogs();
+    loadConnectMeta();
     connectStream();
   </script>
 </body>

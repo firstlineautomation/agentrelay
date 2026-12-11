@@ -7,6 +7,7 @@ import { probeLocalProvider } from './watchers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
+const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'agentrelay.mjs');
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 
 function sendJson(res, statusCode, payload) {
@@ -105,6 +106,7 @@ export async function startServer({ hub, host = DEFAULT_HOST, port = DEFAULT_POR
           ok: true,
           service: 'agentrelay',
           dbPath: hub.dbPath,
+          cliPath: CLI_PATH,
           version: hub.getStateVersion(),
         });
         return;
