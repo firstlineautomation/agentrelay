@@ -574,9 +574,51 @@
     }
 
     .row-status.st-pending_review, .row-status.st-queued { color: var(--amber); }
+    .row-status.st-waiting { color: var(--ink-muted); }
     .row-status.st-changes_requested, .row-status.st-blocked { color: var(--accent); }
     .row-status.st-approved, .row-status.st-done { color: var(--green); }
     .row-status.st-assigned, .row-status.st-in_progress { color: var(--ink); }
+
+    .dep-note {
+      padding: 0.4375rem 0.75rem;
+      background: var(--surface-subtle);
+      border-left: 2px solid var(--border-strong);
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+    }
+
+    .diff-viewer {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      overflow: hidden;
+    }
+
+    .diff-viewer summary {
+      padding: 0.4375rem 0.75rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .diff-code {
+      margin: 0;
+      padding: 0.625rem 0.75rem;
+      border-top: 1px solid var(--border);
+      background: #ffffff;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .diff-line-add { color: var(--green); background: #f0fdf4; display: block; }
+    .diff-line-del { color: var(--red); background: #fef2f2; display: block; }
+    .diff-line-hunk { color: var(--ink-muted); background: var(--surface-subtle); display: block; }
+    .diff-line-ctx { color: var(--ink); display: block; }
 
     .row-body {
       margin: 0;
@@ -1077,6 +1119,7 @@
           <button type="button" onclick="triggerAction('taskDialog')">Queue workflow task</button>
           <button type="button" onclick="triggerAction('claimDialog')">Claim file scope</button>
           <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
+          <button type="button" onclick="triggerAction('probeDialog')">Probe local model</button>
           <hr />
           <button type="button" onclick="closeDispatchPanel(); loadDemo();">Load sample fleet</button>
         </div>
@@ -1089,7 +1132,7 @@
       <h1>Multi-agent dispatch desk</h1>
       <div class="desk-summary tabular">
         <span><strong id="statActiveAgents">0</strong> active agents (<span id="statLowQuota">0</span> low quota)</span>
-        <span><strong id="statQueuedTasks">0</strong> queued · <strong id="statAssignedTasks">0</strong> assigned</span>
+        <span><strong id="statQueuedTasks">0</strong> queued · <strong id="statWaitingTasks">0</strong> waiting · <strong id="statAssignedTasks">0</strong> assigned</span>
         <span><strong id="statActiveClaims">0</strong> scope locks</span>
         <span><strong id="statPendingReviews">0</strong> awaiting review</span>
         <span><strong id="statConflicts">0</strong> overlaps blocked</span>
@@ -1364,6 +1407,10 @@
             <input id="tk-scopes" name="scopes" placeholder="test/auth.test.ts" />
           </div>
         </div>
+        <div class="field">
+          <label for="tk-deps">Depends on (task or work IDs, comma-separated)</label>
+          <input id="tk-deps" name="dependsOn" placeholder="Optional: wrk_... or tsk_... (waits until approved/done)" />
+        </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('taskDialog')">Cancel</button>
@@ -1454,6 +1501,51 @@
     </form>
   </dialog>
 
+  <!-- Probe Local Model Dialog -->
+  <dialog id="probeDialog" closedby="any" aria-labelledby="probeHeading">
+    <form onsubmit="submitProbeLocal(event)">
+      <div class="modal-head">
+        <h1 id="probeHeading">Probe local model server</h1>
+        <button type="button" class="btn-link" onclick="closeModal('probeDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="probeError"></div>
+        <p class="row-body">Ping a local LM Studio or Ollama endpoint to register it automatically as an unlimited, free-tier agent.</p>
+        <div class="field">
+          <label for="pr-url">Server URL</label>
+          <input id="pr-url" name="url" required autofocus placeholder="http://127.0.0.1:1234" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="pr-agent">Agent ID</label>
+            <input id="pr-agent" name="agentId" value="local-llm" required />
+          </div>
+          <div class="field">
+            <label for="pr-provider">Provider</label>
+            <select id="pr-provider" name="provider">
+              <option value="lm-studio" selected>LM Studio (/v1/models)</option>
+              <option value="ollama">Ollama (/api/tags)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="pr-role">Role</label>
+            <input id="pr-role" name="role" value="docs" />
+          </div>
+          <div class="field">
+            <label for="pr-ws">Workspace</label>
+            <input id="pr-ws" name="workspace" value="default" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('probeDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Probe server</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Peer Review Dialog -->
   <dialog id="reviewDialog" closedby="any" aria-labelledby="reviewHeading">
     <form onsubmit="submitReview(event)">
@@ -1516,6 +1608,7 @@
       : null;
 
     const STATUS_LABELS = {
+      waiting: 'Waiting',
       queued: 'Queued',
       assigned: 'Assigned',
       in_progress: 'In progress',
@@ -1533,10 +1626,12 @@
       check_out: 'Check out',
       usage_updated: 'Quota update',
       low_quota_alert: 'Low quota',
+      rate_limited: 'Rate limited',
       claim: 'Scope locked',
       release: 'Scope released',
       conflict_blocked: 'Overlap blocked',
       task_created: 'Task queued',
+      task_unlocked: 'Baton passed',
       task_distributed: 'Task routed',
       task_updated: 'Task updated',
       work_submitted: 'Handoff posted',
@@ -1794,6 +1889,23 @@
       return data;
     }
 
+    function renderDiffPatch(patch) {
+      if (!patch) return '';
+      const htmlLines = patch.split(/\r?\n/).map((line) => {
+        let cls = 'diff-line-ctx';
+        if (line.startsWith('+') && !line.startsWith('+++')) cls = 'diff-line-add';
+        else if (line.startsWith('-') && !line.startsWith('---')) cls = 'diff-line-del';
+        else if (line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('---') || line.startsWith('+++')) cls = 'diff-line-hunk';
+        return `<span class="${cls}">${esc(line || ' ')}</span>`;
+      }).join('');
+      return `
+        <details class="diff-viewer">
+          <summary>Inspect Git diff patch</summary>
+          <pre class="diff-code">${htmlLines}</pre>
+        </details>
+      `;
+    }
+
     function renderFuelGauge(agent) {
       const isUnlimited = agent.quotaUnit === 'unlimited';
       const pct = isUnlimited ? 100 : agent.quotaRemainingPct;
@@ -1842,6 +1954,7 @@
       document.getElementById('statActiveAgents').textContent = board.stats.activeAgents;
       document.getElementById('statLowQuota').textContent = board.stats.lowQuotaAgents;
       document.getElementById('statQueuedTasks').textContent = board.stats.queuedTasks;
+      document.getElementById('statWaitingTasks').textContent = board.stats.waitingTasks || 0;
       document.getElementById('statAssignedTasks').textContent = board.stats.assignedTasks;
       document.getElementById('statActiveClaims').textContent = board.stats.activeClaims;
       document.getElementById('statPendingReviews').textContent = board.stats.pendingReviews;
@@ -1913,6 +2026,7 @@
                 <span>${esc(capLine)} · ${esc(timeAgo(a.lastSeenAt))}</span>
                 <span class="inline-actions">
                   <button type="button" class="btn-link" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Update quota</button>
+                  ${a.status !== 'offline' && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" onclick="triggerRateLimit('${esc(a.id)}')">Hit 429</button>` : ''}
                   ${a.status !== 'offline' ? `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(a.id)}')">Check out</button>` : ''}
                 </span>
               </div>
@@ -1938,6 +2052,7 @@
             </div>
             ${t.description ? `<p class="row-body">${esc(t.description)}</p>` : ''}
             ${t.scopes.length ? `<div class="path-list">${t.scopes.map((s) => `<span>${esc(s)}</span>`).join('')}</div>` : ''}
+            ${t.dependsOn?.length ? `<div class="dep-note">Depends on: <span class="mono">${esc(t.dependsOn.join(', '))}</span>${t.status === 'waiting' ? ' (auto-unlocks and routes when cleared)' : ''}</div>` : ''}
             ${t.assignedAgentId ? `
               <div class="routing-note">
                 Routed to <strong>${esc(t.assignedAgentName)}</strong> (<span class="mono">${esc(t.assignedAgentId)}</span>)${t.assignmentReason ? `: ${esc(t.assignmentReason)}` : ''}
@@ -1972,6 +2087,8 @@
             </div>
             <p class="row-body">${esc(w.summary)}</p>
             ${w.files.length ? `<div class="path-list">${w.files.map((f) => `<span>${esc(f)}</span>`).join('')}</div>` : ''}
+            ${w.gitBranch || w.gitDiffStat ? `<div class="row-meta"><span class="mono">${w.gitBranch ? `${esc(w.gitBranch)}${w.gitCommit ? `@${esc(w.gitCommit)}` : ''}` : ''}${w.gitBranch && w.gitDiffStat ? ' · ' : ''}${esc(w.gitDiffStat)}</span></div>` : ''}
+            ${w.gitDiffPatch ? renderDiffPatch(w.gitDiffPatch) : ''}
             ${w.checksRun ? `<div class="row-meta"><span>Checks run: ${esc(w.checksRun)}</span></div>` : ''}
             ${w.openQuestions ? `<div class="open-question"><strong>Open question:</strong> ${esc(w.openQuestions)}</div>` : ''}
             ${w.reviews.map((r) => `
@@ -2027,9 +2144,9 @@
       } else {
         actEl.innerHTML = board.activity.map((ev) => {
           const rowClass =
-            ev.eventType === 'conflict_blocked'
+            ev.eventType === 'conflict_blocked' || ev.eventType === 'rate_limited'
               ? 'conflict-row'
-              : ev.eventType === 'low_quota_alert'
+              : ev.eventType === 'low_quota_alert' || ev.eventType === 'task_unlocked'
                 ? 'quota-row'
                 : '';
           const cleanSummary = String(ev.summary || '').replace(/\s[—–]\s/g, ': ').replace(/→/g, 'to');
@@ -2113,6 +2230,7 @@
       const payload = Object.fromEntries(fd.entries());
       payload.requiredCapabilities = (payload.requiredCapabilities || '').split(',').map((s) => s.trim()).filter(Boolean);
       payload.scopes = (payload.scopes || '').split(',').map((s) => s.trim()).filter(Boolean);
+      payload.dependsOn = (payload.dependsOn || '').split(',').map((s) => s.trim()).filter(Boolean);
       const errEl = document.getElementById('taskError');
       try {
         await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
@@ -2205,6 +2323,30 @@
     async function releaseClaim(claimId) {
       await apiFetch(`/api/claims/${encodeURIComponent(claimId)}`, { method: 'DELETE' });
       showToast('Scope lock released.');
+    }
+
+    async function triggerRateLimit(agentId) {
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/rate-limit`, {
+        method: 'POST',
+        body: JSON.stringify({ retryAfterSeconds: 3600, reason: 'HTTP 429 rate limit reached', autoRebalance: true }),
+      });
+      const moved = res.rebalance?.assignedCount || 0;
+      showToast(moved ? `${res.agent.name} hit 429; rebalanced ${moved} task(s) to teammates.` : `${res.agent.name} marked rate-limited (0% remaining).`);
+    }
+
+    async function submitProbeLocal(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      const errEl = document.getElementById('probeError');
+      try {
+        const res = await apiFetch('/api/watchers/probe-local', { method: 'POST', body: JSON.stringify(payload) });
+        await closeTopLayerDialog(document.getElementById('probeDialog'));
+        showToast(res.online ? `Local server online (${res.models.length} model(s) detected).` : `Local server unreachable (${res.error}).`);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
     }
 
     async function checkoutAgent(agentId) {

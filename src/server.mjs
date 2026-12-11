@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_HOST, DEFAULT_PORT } from './config.mjs';
+import { probeLocalProvider } from './watchers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
@@ -169,6 +170,26 @@ export async function startServer({ hub, host = DEFAULT_HOST, port = DEFAULT_POR
         const body = await readJsonBody(req);
         const agentId = decodeURIComponent(usageMatch[1]);
         const result = hub.reportUsage({ ...body, agentId });
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Agent HTTP 429 / rate-limit alert + instant auto-rebalance
+      const rateLimitMatch = pathname.match(/^\/api\/agents\/([^/]+)\/rate-limit$/);
+      if (method === 'POST' && rateLimitMatch) {
+        const body = await readJsonBody(req);
+        const agentId = decodeURIComponent(rateLimitMatch[1]);
+        const result = hub.reportRateLimit({ ...body, agentId });
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Probe local model server (LM Studio / Ollama) and sync online/unlimited status
+      if (method === 'POST' && pathname === '/api/watchers/probe-local') {
+        const body = await readJsonBody(req);
+        const result = await probeLocalProvider({ hub, ...body });
         broadcastBoard();
         sendJson(res, 200, result);
         return;

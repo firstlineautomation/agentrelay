@@ -5,6 +5,7 @@ import {
   DEFAULT_WORKSPACE,
 } from './config.mjs';
 import { openDatabase } from './db.mjs';
+import { captureGitEvidence } from './git.mjs';
 import {
   VALID_COMPLEXITIES,
   VALID_COST_TIERS,
@@ -18,7 +19,7 @@ import { normalizeScope, scopesOverlap } from './scope.mjs';
 
 const VALID_AGENT_STATUSES = new Set(['active', 'idle', 'blocked', 'offline']);
 const VALID_VERDICTS = new Set(['approved', 'changes_requested', 'comment']);
-const VALID_TASK_STATUSES = new Set(['queued', 'assigned', 'in_progress', 'done', 'blocked']);
+const VALID_TASK_STATUSES = new Set(['waiting', 'queued', 'assigned', 'in_progress', 'done', 'blocked']);
 
 function makeId(prefix) {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
@@ -121,6 +122,8 @@ function formatTask(row) {
     assignedAgentName: row.assigned_agent_name ?? row.assigned_agent_id ?? null,
     assignedAgentProvider: row.assigned_agent_provider ?? null,
     assignmentReason: row.assignment_reason || '',
+    dependsOn: parseJsonArray(row.depends_on_json || '[]'),
+    requiresApproval: Boolean(row.requires_approval),
     createdBy: row.created_by || 'user',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -153,6 +156,11 @@ function formatWorkItem(row, reviews = []) {
     files: parseJsonArray(row.files_json),
     checksRun: row.checks_run,
     openQuestions: row.open_questions,
+    gitBranch: row.git_branch || '',
+    gitCommit: row.git_commit || '',
+    gitDiffStat: row.git_diff_stat || '',
+    gitDiffPatch: row.git_diff_patch || '',
+    taskId: row.task_id ?? null,
     needsReview: Boolean(row.needs_review),
     status: row.status,
     createdAt: row.created_at,
@@ -262,6 +270,74 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       const reviews = reviewStmt.all(row.id).map(formatReview);
       return formatWorkItem(row, reviews);
     });
+  }
+
+  function isPrerequisiteSatisfied(prereqId, requiresApproval = false) {
+    if (prereqId.startsWith('wrk_')) {
+      const w = db.prepare('SELECT status FROM work_items WHERE id = ?').get(prereqId);
+      if (!w) return false;
+      return w.status === 'approved' || w.status === 'completed';
+    }
+    const t = db.prepare('SELECT status FROM tasks WHERE id = ?').get(prereqId);
+    if (!t) return false;
+    if (t.status !== 'done') return false;
+    if (requiresApproval) {
+      const approved = db
+        .prepare("SELECT id FROM work_items WHERE task_id = ? AND status = 'approved' LIMIT 1")
+        .get(prereqId);
+      return Boolean(approved);
+    }
+    return true;
+  }
+
+  function areAllPrerequisitesSatisfied(dependsOn, requiresApproval = false) {
+    if (!dependsOn || !dependsOn.length) return true;
+    return dependsOn.every((depId) => isPrerequisiteSatisfied(depId, requiresApproval));
+  }
+
+  function validateDependenciesExist(dependsOn) {
+    for (const depId of dependsOn) {
+      if (depId.startsWith('wrk_')) {
+        const w = db.prepare('SELECT id FROM work_items WHERE id = ?').get(depId);
+        if (!w) throw new Error(`Dependency work item "${depId}" not found`);
+      } else {
+        const t = db.prepare('SELECT id FROM tasks WHERE id = ?').get(depId);
+        if (!t) throw new Error(`Dependency task "${depId}" not found`);
+      }
+    }
+  }
+
+  function unlockReadyTasks(workspace, { autoDistribute = true } = {}) {
+    const ws = normalizeWorkspace(workspace);
+    const waitingRows = db
+      .prepare("SELECT * FROM tasks WHERE workspace = ? AND status = 'waiting'")
+      .all(ws);
+
+    const unlockedIds = [];
+    const ts = nowIso(now());
+
+    for (const row of waitingRows) {
+      const deps = parseJsonArray(row.depends_on_json || '[]');
+      const reqApproval = Boolean(row.requires_approval);
+      if (areAllPrerequisitesSatisfied(deps, reqApproval)) {
+        db.prepare("UPDATE tasks SET status = 'queued', updated_at = ? WHERE id = ?").run(ts, row.id);
+        logEvent(
+          'task_unlocked',
+          'system',
+          ws,
+          `Baton passed: unlocked "${row.title}" after dependencies cleared (${deps.join(', ')})`,
+          { taskId: row.id, dependsOn: deps }
+        );
+        unlockedIds.push(row.id);
+      }
+    }
+
+    let distribution = null;
+    if (unlockedIds.length && autoDistribute) {
+      distribution = distributeTasks({ workspace: ws });
+    }
+
+    return { unlockedIds, distribution };
   }
 
   function checkIn({
@@ -479,6 +555,56 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     };
   }
 
+  function reportRateLimit({
+    agentId,
+    resetsAt,
+    retryAfterSeconds = 3600,
+    reason = 'HTTP 429 rate limit reached',
+    workspace,
+    autoRebalance = true,
+    reservePct = 10,
+  }) {
+    sweepExpired();
+    const id = normalizeAgentId(agentId);
+    const existing = ensureAgentExists(id, workspace || DEFAULT_WORKSPACE);
+    const currentMs = now();
+    const ts = nowIso(currentMs);
+    const computedReset =
+      resetsAt || nowIso(currentMs + Math.max(60, Number(retryAfterSeconds) || 3600) * 1000);
+
+    db.prepare(
+      `UPDATE agents
+       SET status = 'blocked', quota_remaining_pct = 0, quota_resets_at = ?,
+           current_task = ?, last_seen_at = ?
+       WHERE id = ?`
+    ).run(computedReset, `Rate limited: ${reason}`, ts, id);
+
+    const agent = formatAgent(db.prepare('SELECT * FROM agents WHERE id = ?').get(id));
+    logEvent(
+      'rate_limited',
+      id,
+      agent.workspace,
+      `Rate limit (429): ${agent.name} exhausted quota (${reason}); resets at ${computedReset}`,
+      { resetsAt: computedReset, reason, autoRebalance }
+    );
+
+    let rebalance = null;
+    if (autoRebalance) {
+      rebalance = rebalanceTasks({
+        fromAgentId: id,
+        workspace: agent.workspace,
+        reservePct,
+        autoClaim: true,
+      });
+    }
+
+    return {
+      agent,
+      resetsAt: computedReset,
+      rebalance,
+    };
+  }
+
   function checkOut({ agentId, releaseClaims = true, note = '' }) {
     sweepExpired();
     const id = normalizeAgentId(agentId);
@@ -501,7 +627,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       releasedCount = Number(res.changes || 0);
     }
 
-    const suffix = note ? ` — ${note}` : '';
+    const suffix = note ? ` (${note})` : '';
     logEvent(
       'check_out',
       id,
@@ -629,7 +755,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       'claim',
       id,
       ws,
-      `${id} claimed [${uniqueScopes.join(', ')}]${reason ? ` — ${reason}` : ''}`,
+      `${id} claimed [${uniqueScopes.join(', ')}]${reason ? `: ${reason}` : ''}`,
       { scopes: uniqueScopes, reason, force, claimIds: createdOrUpdated }
     );
 
@@ -721,6 +847,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     estimatedUsagePct,
     complexity = 'medium',
     priority = 'normal',
+    dependsOn = [],
+    requiresApproval = false,
     workspace = DEFAULT_WORKSPACE,
     createdBy = 'user',
   }) {
@@ -740,14 +868,21 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const taskId = makeId('tsk');
     const cleanCaps = normalizeStringList(requiredCapabilities);
     const cleanScopes = normalizeStringList(scopes, normalizeScope);
+    const cleanDeps = normalizeStringList(dependsOn);
+    if (cleanDeps.length) {
+      validateDependenciesExist(cleanDeps);
+    }
+
     const estUsage = resolveEstimatedUsagePct(estimatedUsagePct, complexity);
+    const readyNow = areAllPrerequisitesSatisfied(cleanDeps, Boolean(requiresApproval));
+    const initialStatus = readyNow ? 'queued' : 'waiting';
 
     db.prepare(
       `INSERT INTO tasks (
          id, workspace, title, description, required_role, required_capabilities_json, scopes_json,
          estimated_usage_pct, complexity, priority, status, assigned_agent_id, assignment_reason,
-         created_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, '', ?, ?, ?)`
+         depends_on_json, requires_approval, created_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?, ?, ?, ?)`
     ).run(
       taskId,
       ws,
@@ -759,17 +894,21 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       estUsage,
       complexity,
       priority,
+      initialStatus,
+      JSON.stringify(cleanDeps),
+      requiresApproval ? 1 : 0,
       createdBy || 'user',
       ts,
       ts
     );
 
+    const depNote = cleanDeps.length ? ` (waiting on ${cleanDeps.join(', ')})` : '';
     logEvent(
       'task_created',
       createdBy || 'user',
       ws,
-      `Queued task "${title.trim()}" [${priority}, ${complexity}, ~${estUsage}% est. usage]`,
-      { taskId, priority, complexity, estimatedUsagePct: estUsage, requiredRole }
+      `${initialStatus === 'waiting' ? 'Staged' : 'Queued'} task "${title.trim()}" [${priority}, ${complexity}, ~${estUsage}% est. usage]${depNote}`,
+      { taskId, priority, complexity, estimatedUsagePct: estUsage, requiredRole, dependsOn: cleanDeps }
     );
 
     const row = db
@@ -808,7 +947,14 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
          FROM tasks t
          LEFT JOIN agents a ON a.id = t.assigned_agent_id
          ${where}
-         ORDER BY CASE t.status WHEN 'queued' THEN 0 WHEN 'assigned' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END,
+         ORDER BY CASE t.status
+                    WHEN 'queued' THEN 0
+                    WHEN 'assigned' THEN 1
+                    WHEN 'in_progress' THEN 2
+                    WHEN 'waiting' THEN 3
+                    WHEN 'blocked' THEN 4
+                    ELSE 5
+                  END,
                   CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
                   t.created_at ASC
          LIMIT ?`
@@ -818,7 +964,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return rows.map(formatTask);
   }
 
-  function updateTask({ taskId, status, assignedAgentId, assignmentReason }) {
+  function updateTask({ taskId, status, assignedAgentId, assignmentReason, autoDistributeOnUnlock = true }) {
     sweepExpired();
     if (typeof taskId !== 'string' || !taskId.trim()) {
       throw new Error('taskId is required');
@@ -837,7 +983,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         ? null
         : assignedAgentId !== undefined
           ? assignedAgentId
-          : nextStatus === 'queued'
+          : nextStatus === 'queued' || nextStatus === 'waiting'
             ? null
             : existing.assigned_agent_id;
 
@@ -859,6 +1005,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       { taskId: existing.id, status: nextStatus, assignedAgentId: nextAgent }
     );
 
+    let unlocked = null;
+    if (nextStatus === 'done') {
+      unlocked = unlockReadyTasks(existing.workspace, { autoDistribute: autoDistributeOnUnlock });
+    }
+
     const row = db
       .prepare(
         `SELECT t.*, a.name AS assigned_agent_name, a.provider AS assigned_agent_provider
@@ -867,14 +1018,13 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       )
       .get(existing.id);
 
-    return { task: formatTask(row) };
+    return { task: formatTask(row), unlocked };
   }
 
   function distributeTasks({ workspace, reservePct = 10, autoClaim = true, excludeAgentIds = [] } = {}) {
     sweepExpired();
     const wsFilter = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
 
-    // Group queued tasks by workspace so routing stays isolated per project
     const queuedTasks = listTasks({ workspace: wsFilter || undefined, status: 'queued', limit: 200 });
     const byWorkspace = new Map();
     for (const task of queuedTasks) {
@@ -931,7 +1081,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
           'task_distributed',
           item.agent.id,
           ws,
-          `Routed "${item.task.title}" → ${item.agent.name} (${item.reason})`,
+          `Routed "${item.task.title}" to ${item.agent.name} (${item.reason})`,
           {
             taskId: item.task.id,
             agentId: item.agent.id,
@@ -974,7 +1124,6 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     sweepExpired();
     const wsFilter = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
 
-    // Determine which low-quota agent(s) to offload from
     let sourceAgentIds = [];
     if (fromAgentId) {
       sourceAgentIds = [normalizeAgentId(fromAgentId)];
@@ -1006,7 +1155,6 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
            WHERE id = ?`
         ).run(`Rebalanced off ${srcId} (low quota)`, ts, task.id);
 
-        // Release matching claims held by the outgoing agent so the receiving agent can claim them cleanly
         for (const s of task.scopes) {
           releaseScope({ agentId: srcId, scope: s, workspace: task.workspace });
         }
@@ -1035,6 +1183,12 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     files = [],
     checksRun = '',
     openQuestions = '',
+    gitDir,
+    gitBranch = '',
+    gitCommit = '',
+    gitDiffStat = '',
+    gitDiffPatch = '',
+    taskId = null,
     needsReview = true,
     workspace = DEFAULT_WORKSPACE,
     releaseClaims = true,
@@ -1048,18 +1202,38 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       throw new Error('summary is required');
     }
 
+    let resolvedBranch = gitBranch || '';
+    let resolvedCommit = gitCommit || '';
+    let resolvedDiffStat = gitDiffStat || '';
+    let resolvedDiffPatch = gitDiffPatch || '';
+    let inputFiles = Array.isArray(files) ? files : [];
+
+    if (gitDir) {
+      const captured = captureGitEvidence({ cwd: gitDir });
+      resolvedBranch = resolvedBranch || captured.gitBranch;
+      resolvedCommit = resolvedCommit || captured.gitCommit;
+      resolvedDiffStat = resolvedDiffStat || captured.gitDiffStat;
+      resolvedDiffPatch = resolvedDiffPatch || captured.gitDiffPatch;
+      if (!inputFiles.length && captured.changedFiles.length) {
+        inputFiles = captured.changedFiles;
+      }
+    }
+
     const ws = normalizeWorkspace(workspace);
     ensureAgentExists(id, ws);
     const ts = nowIso(now());
     const workId = makeId('wrk');
-    const cleanFiles = Array.isArray(files)
-      ? files.filter((f) => typeof f === 'string' && f.trim()).map((f) => normalizeScope(f))
-      : [];
+    const cleanFiles = inputFiles
+      .filter((f) => typeof f === 'string' && f.trim())
+      .map((f) => normalizeScope(f));
     const status = needsReview ? 'pending_review' : 'completed';
 
     db.prepare(
-      `INSERT INTO work_items (id, agent_id, workspace, title, summary, files_json, checks_run, open_questions, needs_review, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO work_items (
+         id, agent_id, workspace, title, summary, files_json, checks_run, open_questions,
+         git_branch, git_commit, git_diff_stat, git_diff_patch, task_id,
+         needs_review, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       workId,
       id,
@@ -1069,6 +1243,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       JSON.stringify(cleanFiles),
       checksRun || '',
       openQuestions || '',
+      resolvedBranch,
+      resolvedCommit,
+      resolvedDiffStat,
+      resolvedDiffPatch,
+      taskId || null,
       needsReview ? 1 : 0,
       status,
       ts,
@@ -1087,13 +1266,25 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       releasedClaims = Number(res.changes || 0);
     }
 
+    const gitTag = resolvedBranch ? ` [${resolvedBranch}${resolvedCommit ? `@${resolvedCommit}` : ''}]` : '';
     logEvent(
       'work_submitted',
       id,
       ws,
-      `${id} submitted "${title.trim()}" (${needsReview ? 'awaiting peer review' : 'completed'})`,
-      { workItemId: workId, files: cleanFiles, needsReview, releasedClaims }
+      `${id} submitted "${title.trim()}"${gitTag} (${needsReview ? 'awaiting peer review' : 'completed'})`,
+      { workItemId: workId, files: cleanFiles, needsReview, releasedClaims, gitBranch: resolvedBranch, gitCommit: resolvedCommit, taskId }
     );
+
+    let unlocked = null;
+    if (!needsReview) {
+      if (taskId) {
+        const linkedTask = db.prepare('SELECT id FROM tasks WHERE id = ?').get(taskId);
+        if (linkedTask) {
+          db.prepare("UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ?").run(ts, taskId);
+        }
+      }
+      unlocked = unlockReadyTasks(ws, { autoDistribute: true });
+    }
 
     const row = db
       .prepare(
@@ -1106,6 +1297,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return {
       workItem: formatWorkItem(row, []),
       releasedClaims,
+      unlocked,
     };
   }
 
@@ -1142,7 +1334,14 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return hydrateWorkItems(rows);
   }
 
-  function submitReview({ workItemId, reviewerAgentId, verdict, notes, missingItems = [] }) {
+  function submitReview({
+    workItemId,
+    reviewerAgentId,
+    verdict,
+    notes,
+    missingItems = [],
+    autoDistributeOnUnlock = true,
+  }) {
     sweepExpired();
     if (typeof workItemId !== 'string' || !workItemId.trim()) {
       throw new Error('workItemId is required');
@@ -1193,6 +1392,17 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       { workItemId: workRow.id, reviewId, verdict, missingItems: cleanMissing }
     );
 
+    let unlocked = null;
+    if (verdict === 'approved') {
+      if (workRow.task_id) {
+        const linkedTask = db.prepare('SELECT id FROM tasks WHERE id = ?').get(workRow.task_id);
+        if (linkedTask) {
+          db.prepare("UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ?").run(ts, workRow.task_id);
+        }
+      }
+      unlocked = unlockReadyTasks(workRow.workspace, { autoDistribute: autoDistributeOnUnlock });
+    }
+
     const updatedWorkRow = db
       .prepare(
         `SELECT w.*, a.name AS agent_name, a.provider AS agent_provider
@@ -1203,7 +1413,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const workItem = hydrateWorkItems([updatedWorkRow])[0];
     const review = workItem.reviews.find((r) => r.id === reviewId);
 
-    return { review, workItem };
+    return { review, workItem, unlocked };
   }
 
   function getStateVersion() {
@@ -1273,6 +1483,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       (a) => a.status !== 'offline' && (a.quotaHealth === 'low' || a.quotaHealth === 'critical')
     );
     const queuedTasks = tasks.filter((t) => t.status === 'queued');
+    const waitingTasks = tasks.filter((t) => t.status === 'waiting');
 
     const openMissingItems = [];
     for (const item of changesRequested) {
@@ -1298,6 +1509,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         totalAgents: agents.length,
         activeClaims: claims.length,
         queuedTasks: queuedTasks.length,
+        waitingTasks: waitingTasks.length,
         assignedTasks: tasks.filter((t) => t.status === 'assigned' || t.status === 'in_progress').length,
         lowQuotaAgents: lowQuotaAgents.length,
         pendingReviews: pendingReviews.length,
@@ -1328,7 +1540,6 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
 
   function seedDemo() {
     const ws = 'acme-webapp';
-    // Reset prior demo workspace rows so clicking "Load sample fleet" stays idempotent
     db.prepare('DELETE FROM tasks WHERE workspace = ?').run(ws);
     db.prepare('DELETE FROM work_items WHERE workspace = ?').run(ws);
     db.prepare('DELETE FROM claims WHERE workspace = ?').run(ws);
@@ -1416,37 +1627,21 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       workspace: ws,
     });
 
-    // Queue workflow tasks ready to be auto-distributed by remaining usage & fit
-    createTask({
-      title: 'Generate API changelog and onboarding docs',
-      description: 'Draft release notes and update README examples for the new auth endpoints.',
-      requiredRole: 'docs',
-      requiredCapabilities: ['docs'],
-      scopes: ['docs/auth.md'],
-      complexity: 'light',
-      priority: 'normal',
-      workspace: ws,
-    });
-    createTask({
-      title: 'Add rate limiter and reuse detection tests',
-      description: 'Write integration tests covering refresh token replay and rate limits.',
-      requiredRole: 'reviewer',
-      requiredCapabilities: ['tests', 'security'],
-      scopes: ['test/auth-security.test.ts'],
-      complexity: 'heavy',
-      priority: 'high',
-      workspace: ws,
-    });
-    createTask({
-      title: 'Add mobile responsive drawer to settings UI',
-      description: 'Ensure the sessions management drawer works cleanly at 375px width.',
-      requiredRole: 'frontend',
-      requiredCapabilities: ['frontend', 'ui'],
-      scopes: ['src/components/auth/Drawer.tsx'],
-      complexity: 'medium',
-      priority: 'normal',
-      workspace: ws,
-    });
+    const sampleDiffPatch = `diff --git a/src/auth/token.ts b/src/auth/token.ts
+--- a/src/auth/token.ts
++++ b/src/auth/token.ts
+@@ -18,6 +18,14 @@ export async function rotateRefreshToken(tokenHash: string) {
+   const session = await db.sessions.findByHash(tokenHash);
+   if (!session || session.revokedAt) {
++    if (session?.familyId) {
++      await db.sessions.revokeFamily(session.familyId);
++    }
+     throw new AuthError('Invalid refresh token');
+   }
++  const nextToken = generateOpaqueToken();
++  await db.sessions.rotate(session.id, sha256(nextToken));
++  return { refreshToken: nextToken, expiresAt: addDays(14) };
+ }`;
 
     const { workItem: authWork } = submitWork({
       agentId: 'claude-backend',
@@ -1455,6 +1650,10 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       files: ['src/auth/token.ts', 'src/auth/routes.ts', 'src/db/sessions.sql'],
       checksRun: 'npm test (42 passed), typecheck clean',
       openQuestions: 'Should /api/auth/refresh also rotate CSRF cookies on mobile clients?',
+      gitBranch: 'feat/jwt-refresh',
+      gitCommit: '8f3c2a1',
+      gitDiffStat: '3 files changed, 84 insertions(+), 12 deletions(-)',
+      gitDiffPatch: sampleDiffPatch,
       needsReview: true,
       workspace: ws,
       releaseClaims: false,
@@ -1467,7 +1666,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       notes: 'Token rotation logic looks solid, but two security gaps were caught before merge.',
       missingItems: [
         'Add rate limiting on POST /api/auth/refresh to prevent brute-force token probing',
-        'Invalidate entire token family when reuse of a rotated token is detected',
+        'Add integration test proving reused rotated token revokes entire session family',
       ],
     });
 
@@ -1478,9 +1677,45 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       files: ['src/components/auth/SessionsList.tsx', 'src/pages/settings.tsx'],
       checksRun: 'vite build succeeded, responsive check at 375px & 1440px',
       openQuestions: 'Needs backend pagination if a user has >50 historical sessions.',
+      gitBranch: 'feat/security-ui',
+      gitCommit: 'c41d9e0',
+      gitDiffStat: '2 files changed, 142 insertions(+), 9 deletions(-)',
       needsReview: true,
       workspace: ws,
       releaseClaims: false,
+    });
+
+    // Queue workflow tasks: two ready now + one baton-passing task waiting on authWork peer-review approval
+    createTask({
+      title: 'Generate API changelog and onboarding docs',
+      description: 'Draft release notes and update README examples for the new auth endpoints.',
+      requiredRole: 'docs',
+      requiredCapabilities: ['docs'],
+      scopes: ['docs/auth.md'],
+      complexity: 'light',
+      priority: 'normal',
+      workspace: ws,
+    });
+    createTask({
+      title: 'Add mobile responsive drawer to settings UI',
+      description: 'Ensure the sessions management drawer works cleanly at 375px width.',
+      requiredRole: 'frontend',
+      requiredCapabilities: ['frontend', 'ui'],
+      scopes: ['src/components/auth/Drawer.tsx'],
+      complexity: 'medium',
+      priority: 'normal',
+      workspace: ws,
+    });
+    createTask({
+      title: 'Add rate limiter and reuse detection tests',
+      description: 'Automatically unlocks and routes by quota as soon as the JWT refresh handoff is approved in peer review.',
+      requiredRole: 'reviewer',
+      requiredCapabilities: ['tests', 'security'],
+      scopes: ['test/auth-security.test.ts'],
+      complexity: 'heavy',
+      priority: 'high',
+      dependsOn: [authWork.id],
+      workspace: ws,
     });
 
     return getBoard({ workspace: ws });
@@ -1492,6 +1727,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     sweepExpired,
     checkIn,
     reportUsage,
+    reportRateLimit,
     checkOut,
     checkConflicts,
     claimScope,
@@ -1499,6 +1735,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     createTask,
     listTasks,
     updateTask,
+    unlockReadyTasks,
     distributeTasks,
     rebalanceTasks,
     submitWork,

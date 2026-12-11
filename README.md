@@ -16,7 +16,9 @@ When you work with multiple AI agents at once (Claude Code, Cursor, Antigravity,
 
 | Problem | How AgentRelay Solves It |
 | --- | --- |
-| **Uneven AI rate limits & wasted quota** | Every agent reports its remaining quota (`%`, `used/limit`, or `unlimited` for local models), reset time, and cost tier. **Quota-aware routing** distributes queued tasks to agents with the best headroom, matching role/capabilities, and right cost tier—and **rebalances** unfinished tasks off low-quota agents automatically. |
+| **Auto-adoption & Git guardrails** | `agentrelay init` installs ready-to-use rule files (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `.cursor/rules/agentrelay.mdc`), and `agentrelay hook install` adds a Git pre-commit check that blocks commits touching another agent's locked files. |
+| **Uneven AI rate limits & 429s** | Every agent reports remaining quota (`%`, `used/limit`, or `unlimited` for local models), reset time, and cost tier. **Quota-aware routing** distributes queued tasks by headroom and tier, `report_rate_limit` auto-rebalances work the instant an agent hits HTTP 429, and `probe-local` auto-tracks local LM Studio / Ollama servers. |
+| **Real Git diffs & baton-passing** | Handoffs capture branch, commit hash, diff stat, and unified diff patches for reviewers to inspect directly. Tasks can declare `dependsOn` prerequisites so downstream work waits and **automatically unlocks and routes by quota** the moment a prerequisite finishes or passes peer review. |
 | **Duplicate / overlapping work** | Agents claim file paths, directories, globs (`src/auth/**`), or logical scopes (`task:billing`) before starting. Overlapping claims by another agent are blocked immediately with the current owner's details. |
 | **Things getting missed** | Completed work is submitted as a structured handoff (summary, touched files, checks run, open questions) and queued in an **Attention Needed** tracker until verified. |
 | **Unchecked agent output** | **Cross-agent peer review** enforces no self-approval: a *different* agent must inspect the work and mark it `approved` or `changes_requested` with explicit missed items. |
@@ -77,7 +79,8 @@ Add AgentRelay as an MCP server in your AI client config (all connected agents a
 
 - `agent_check_in` — Register or update agent status, remaining quota, cost tier, capabilities, and current task.
 - `report_usage` — Report remaining quota (`quotaRemainingPct`, `quotaUsed`/`quotaLimit`, `quotaUnit: "unlimited"`, `quotaResetsAt`).
-- `create_task` — Add a workflow task to the shared queue with role/capabilities, scopes, complexity, and priority.
+- `report_rate_limit` — Report HTTP 429 / exhausted quota and immediately auto-rebalance unfinished tasks to teammates.
+- `create_task` — Add a workflow task with role/capabilities, scopes, complexity, priority, and optional `dependsOn` baton-passing prerequisites.
 - `distribute_workflow` — Auto-assign queued tasks to the best available agents based on remaining quota, role fit, cost tier, and scope locks.
 - `rebalance_agent_tasks` — Offload unfinished tasks from low-quota agents onto teammates with more remaining usage.
 - `update_task` — Update task status (`queued`, `assigned`, `in_progress`, `done`, `blocked`).
@@ -99,18 +102,24 @@ Add AgentRelay as an MCP server in your AI client config (all connected agents a
 ## CLI Usage
 
 ```bash
-# Check in an agent with remaining quota & cost tier
-node bin/agentrelay.mjs checkin --agent claude-1 --provider claude-code --role backend --remaining 14 --cost high --caps backend,security --workspace myapp
+# Auto-generate coordination rule files for Antigravity, Claude Code, Cursor & Codex
+node bin/agentrelay.mjs init --dir . --workspace myapp
 
-# Report updated remaining usage
-node bin/agentrelay.mjs usage --agent claude-1 --used 44 --limit 50 --unit requests
+# Install Git pre-commit guardrail (blocks commits touching another agent's locked scope)
+node bin/agentrelay.mjs hook install --dir . --workspace myapp
 
-# Queue workflow tasks and auto-distribute them based on remaining quota
-node bin/agentrelay.mjs task-add --title "Write auth integration tests" --role reviewer --complexity heavy --scopes test/auth.test.ts --workspace myapp
-node bin/agentrelay.mjs distribute --workspace myapp
+# Auto-detect local LM Studio / Ollama server and register it as unlimited/free
+node bin/agentrelay.mjs probe-local --url http://127.0.0.1:1234 --agent qwen-local --provider lm-studio --workspace myapp
 
-# Rebalance unfinished tasks off low-quota agents to teammates with headroom
-node bin/agentrelay.mjs rebalance --workspace myapp
+# Report HTTP 429 rate limit and immediately rebalance unfinished tasks to teammates
+node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason "429 RESOURCE_EXHAUSTED"
+
+# Queue a dependent task that waits until a handoff passes peer review
+node bin/agentrelay.mjs task-add --title "Write security tests" --role reviewer --depends-on wrk_xxxxxxxx --workspace myapp
+
+# Submit a handoff capturing live Git branch, commit & unified diff patch automatically
+node bin/agentrelay.mjs handoff --agent claude-1 --title "JWT rotation" --summary "Added refresh token rotation" --git-dir . --workspace myapp
+```
 
 # Claim a scope before editing (exits with code 2 if another agent holds an overlapping scope)
 node bin/agentrelay.mjs claim --agent claude-1 --scope "src/auth/**" --reason "Refresh token rotation" --workspace myapp
@@ -137,6 +146,8 @@ node bin/agentrelay.mjs status --workspace myapp
 | `GET /api/events?workspace=...` | Server-Sent Events (SSE) live board stream |
 | `POST /api/agents/checkin` | Check in or update an agent (including quota & capabilities) |
 | `POST /api/agents/:id/usage` | Report or update remaining usage/quota for an agent |
+| `POST /api/agents/:id/rate-limit` | Report HTTP 429 and immediately rebalance unfinished tasks |
+| `POST /api/watchers/probe-local` | Probe a local LM Studio or Ollama server and sync unlimited status |
 | `POST /api/agents/:id/checkout` | Check out an agent and release claims |
 | `GET /api/tasks` | List workflow tasks |
 | `POST /api/tasks` | Queue a new workflow task |

@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { DEFAULT_HOST, DEFAULT_PORT } from '../src/config.mjs';
+import { checkStagedConflicts, installPreCommitHook, uninstallPreCommitHook } from '../src/hooks.mjs';
 import { createHub } from '../src/hub.mjs';
+import { initProjectRules } from '../src/init.mjs';
 import { startMcpServer } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
+import { probeLocalProvider } from '../src/watchers.mjs';
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -46,16 +49,20 @@ function printHelp() {
 Usage:
   agentrelay serve [--port 4310] [--host 127.0.0.1] [--db <path>] [--demo]
   agentrelay mcp [--db <path>]
+  agentrelay init [--dir .] [--workspace <name>] [--targets all|agents,gemini,claude,cursor]
+  agentrelay hook <install|uninstall|check> [--dir .] [--workspace <name>] [--agent <id>] [--force]
   agentrelay status [--workspace <name>] [--json] [--db <path>]
   agentrelay checkin --agent <id> [--name <n>] [--provider <p>] [--role <r>] [--task <t>] [--remaining <pct>] [--cost <free|low|medium|high>] [--caps a,b] [--workspace <w>]
   agentrelay usage --agent <id> (--remaining <pct> | --used <n> --limit <n> | --unit unlimited) [--resets <iso>] [--cost <free|low|medium|high>]
+  agentrelay rate-limit --agent <id> [--retry-after 3600] [--resets <iso>] [--reason <text>] [--no-rebalance]
+  agentrelay probe-local --url <http://...> [--agent <id>] [--provider lm-studio|ollama] [--workspace <w>] [--watch <sec>]
   agentrelay checkout --agent <id> [--note <text>]
   agentrelay claim --agent <id> --scope <path-or-glob> [--reason <text>] [--workspace <w>] [--force]
   agentrelay release (--id <claimId> | --agent <id> --scope <scope> | --agent <id> --all)
-  agentrelay task-add --title <t> [--desc <d>] [--role <r>] [--caps a,b] [--scopes a,b] [--complexity <light|medium|heavy>] [--weight <pct>] [--priority <low|normal|high|urgent>] [--workspace <w>]
+  agentrelay task-add --title <t> [--desc <d>] [--role <r>] [--caps a,b] [--scopes a,b] [--depends-on id1,id2] [--requires-approval] [--complexity <light|medium|heavy>] [--weight <pct>] [--priority <low|normal|high|urgent>] [--workspace <w>]
   agentrelay distribute [--workspace <w>] [--reserve <pct>]
   agentrelay rebalance [--from <agentId>] [--workspace <w>] [--reserve <pct>]
-  agentrelay handoff --agent <id> --title <t> --summary <s> [--files a,b] [--checks <c>] [--questions <q>] [--workspace <w>] [--keep-claims]
+  agentrelay handoff --agent <id> --title <t> --summary <s> [--files a,b] [--git-dir <path>] [--task <taskId>] [--checks <c>] [--questions <q>] [--workspace <w>] [--keep-claims]
   agentrelay review --work <workId> --agent <reviewerId> --verdict <approved|changes_requested|comment> --notes <text> [--missing "item1;item2"]
   agentrelay demo [--db <path>]
 `);
@@ -119,9 +126,20 @@ function printBoardText(board) {
 }
 
 async function main() {
-  const { command, flags } = parseArgs(process.argv.slice(2));
+  const { command, flags, positional } = parseArgs(process.argv.slice(2));
   if (command === 'help' || command === '--help' || command === '-h') {
     printHelp();
+    return;
+  }
+
+  if (command === 'init') {
+    const targets = flags.targets ? splitList(String(flags.targets), ',') : ['all'];
+    const result = initProjectRules({
+      dir: typeof flags.dir === 'string' ? flags.dir : process.cwd(),
+      workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
+      targets,
+    });
+    console.log(JSON.stringify(result, null, 2));
     return;
   }
 
@@ -207,6 +225,78 @@ async function main() {
         break;
       }
 
+      case 'hook': {
+        const sub = positional[0] || 'check';
+        const dir = typeof flags.dir === 'string' ? flags.dir : process.cwd();
+        const ws = typeof flags.workspace === 'string' ? flags.workspace : undefined;
+        if (sub === 'install') {
+          const result = installPreCommitHook({ dir, workspace: ws, dbPath, force: Boolean(flags.force) });
+          console.log(JSON.stringify(result, null, 2));
+        } else if (sub === 'uninstall') {
+          const result = uninstallPreCommitHook({ dir });
+          console.log(JSON.stringify(result, null, 2));
+        } else if (sub === 'check') {
+          const result = checkStagedConflicts({
+            hub,
+            dir,
+            workspace: ws,
+            agentId: typeof flags.agent === 'string' ? flags.agent : undefined,
+            files: flags.files ? splitList(String(flags.files), ',') : undefined,
+          });
+          console.log(result.message);
+          if (!result.ok) process.exitCode = 2;
+        } else {
+          throw new Error(`Unknown hook subcommand "${sub}". Use install, uninstall, or check.`);
+        }
+        break;
+      }
+
+      case 'rate-limit': {
+        const result = hub.reportRateLimit({
+          agentId: flags.agent,
+          resetsAt: typeof flags.resets === 'string' ? flags.resets : undefined,
+          retryAfterSeconds: flags['retry-after'] !== undefined ? Number(flags['retry-after']) : undefined,
+          reason: typeof flags.reason === 'string' ? flags.reason : undefined,
+          workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
+          autoRebalance: flags['no-rebalance'] !== true,
+        });
+        console.log(JSON.stringify(result, null, 2));
+        break;
+      }
+
+      case 'probe-local': {
+        const runProbe = async () => {
+          const res = await probeLocalProvider({
+            hub,
+            url: flags.url,
+            agentId: typeof flags.agent === 'string' ? flags.agent : 'local-llm',
+            name: typeof flags.name === 'string' ? flags.name : undefined,
+            provider: typeof flags.provider === 'string' ? flags.provider : 'lm-studio',
+            role: typeof flags.role === 'string' ? flags.role : 'docs',
+            capabilities: flags.caps ? splitList(flags.caps, ',') : undefined,
+            workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
+          });
+          console.log(JSON.stringify(res, null, 2));
+        };
+
+        if (flags.watch) {
+          const intervalSec = Math.max(5, Number(flags.watch) || 30);
+          await runProbe();
+          const timer = setInterval(() => {
+            runProbe().catch((err) => console.error(`Probe error: ${err.message}`));
+          }, intervalSec * 1000);
+          await new Promise((resolve) => {
+            process.on('SIGINT', () => {
+              clearInterval(timer);
+              resolve();
+            });
+          });
+        } else {
+          await runProbe();
+        }
+        break;
+      }
+
       case 'task-add': {
         const result = hub.createTask({
           title: flags.title,
@@ -214,6 +304,8 @@ async function main() {
           requiredRole: flags.role || '',
           requiredCapabilities: splitList(flags.caps, ','),
           scopes: splitList(flags.scopes, ','),
+          dependsOn: splitList(flags['depends-on'], ','),
+          requiresApproval: Boolean(flags['requires-approval']),
           estimatedUsagePct: flags.weight !== undefined ? Number(flags.weight) : undefined,
           complexity: flags.complexity || 'medium',
           priority: flags.priority || 'normal',
@@ -286,6 +378,8 @@ async function main() {
           title: flags.title,
           summary: flags.summary,
           files: splitList(flags.files, ','),
+          gitDir: typeof flags['git-dir'] === 'string' ? flags['git-dir'] : undefined,
+          taskId: typeof flags.task === 'string' ? flags.task : null,
           checksRun: flags.checks || '',
           openQuestions: flags.questions || '',
           workspace: flags.workspace,

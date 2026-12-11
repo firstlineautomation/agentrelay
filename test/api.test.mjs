@@ -106,7 +106,7 @@ test('REST API and Web Dashboard end-to-end flow', async () => {
     const usageBody = await usageRes.json();
     assert.equal(usageBody.agent.quotaRemainingPct, 72);
 
-    // Distribute queued demo tasks by quota via REST
+    // Distribute queued demo tasks by quota via REST (2 queued now; 1 waits on auth handoff peer-review approval)
     const distRes = await fetch(`${srv.url}/api/tasks/distribute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -114,7 +114,18 @@ test('REST API and Web Dashboard end-to-end flow', async () => {
     });
     assert.equal(distRes.status, 200);
     const distBody = await distRes.json();
-    assert.equal(distBody.assignedCount, 3);
+    assert.equal(distBody.assignedCount, 2);
+
+    // Trigger instant 429 rate-limit rebalance via REST
+    const rlRes = await fetch(`${srv.url}/api/agents/cursor-frontend/rate-limit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ retryAfterSeconds: 1800, reason: '429 test' }),
+    });
+    assert.equal(rlRes.status, 200);
+    const rlBody = await rlRes.json();
+    assert.equal(rlBody.agent.quotaRemainingPct, 0);
+    assert.equal(rlBody.agent.status, 'blocked');
   } finally {
     await srv.close();
     hub.close();

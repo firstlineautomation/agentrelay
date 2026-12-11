@@ -48,9 +48,26 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'report_rate_limit',
+    description:
+      'Report that this agent hit HTTP 429 or exhausted its quota window. Marks the agent blocked at 0% remaining, records its reset time, and automatically rebalances its unfinished tasks to teammates with remaining headroom.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string' },
+        resetsAt: { type: 'string', description: 'Optional ISO timestamp when the rate limit resets.' },
+        retryAfterSeconds: { type: 'number', description: 'Seconds until reset if resetsAt is omitted (default 3600).' },
+        reason: { type: 'string', description: 'Short explanation (e.g. "HTTP 429 RESOURCE_EXHAUSTED").' },
+        workspace: { type: 'string' },
+        autoRebalance: { type: 'boolean', description: 'Automatically offload unfinished tasks to teammates (default true).' },
+      },
+      required: ['agentId'],
+    },
+  },
+  {
     name: 'create_task',
     description:
-      'Add a workflow task to the shared queue for quota-aware distribution across active agents.',
+      'Add a workflow task to the shared queue for quota-aware distribution across active agents. Optionally specify dependsOn task/work IDs so the task waits and automatically unlocks (baton-passing) when prerequisites complete or pass peer review.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -62,6 +79,8 @@ export const MCP_TOOLS = [
         estimatedUsagePct: { type: 'number', description: 'Estimated quota usage percentage (defaults by complexity).' },
         complexity: { type: 'string', enum: ['light', 'medium', 'heavy'] },
         priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: 'Prerequisite task IDs (tsk_...) or work item IDs (wrk_...) that must finish/approve before unlocking.' },
+        requiresApproval: { type: 'boolean', description: 'When true, prerequisite tasks must also have an approved peer review.' },
         workspace: { type: 'string' },
         createdBy: { type: 'string' },
       },
@@ -179,6 +198,12 @@ export const MCP_TOOLS = [
         files: { type: 'array', items: { type: 'string' } },
         checksRun: { type: 'string', description: 'Tests, builds, or manual checks performed.' },
         openQuestions: { type: 'string', description: 'Edge cases, uncertainties, or follow-up items.' },
+        gitDir: { type: 'string', description: 'Optional repository path to auto-capture branch, commit, diff stat, and unified diff patch.' },
+        gitBranch: { type: 'string' },
+        gitCommit: { type: 'string' },
+        gitDiffStat: { type: 'string' },
+        gitDiffPatch: { type: 'string' },
+        taskId: { type: 'string', description: 'Optional workflow task ID (tsk_...) linked to this handoff for automatic baton-passing on approval.' },
         needsReview: { type: 'boolean', description: 'Queue for cross-agent peer review (default true).' },
         workspace: { type: 'string' },
         releaseClaims: { type: 'boolean', description: 'Auto-release active claims in this workspace (default true).' },
@@ -278,6 +303,9 @@ export function handleMcpRequest(hub, req) {
             break;
           case 'report_usage':
             result = hub.reportUsage(args);
+            break;
+          case 'report_rate_limit':
+            result = hub.reportRateLimit(args);
             break;
           case 'create_task':
             result = hub.createTask(args);

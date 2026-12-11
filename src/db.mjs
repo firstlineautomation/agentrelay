@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL DEFAULT 'queued',
   assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
   assignment_reason TEXT NOT NULL DEFAULT '',
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
+  requires_approval INTEGER NOT NULL DEFAULT 0,
   created_by TEXT NOT NULL DEFAULT 'user',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -71,6 +73,11 @@ CREATE TABLE IF NOT EXISTS work_items (
   files_json TEXT NOT NULL DEFAULT '[]',
   checks_run TEXT NOT NULL DEFAULT '',
   open_questions TEXT NOT NULL DEFAULT '',
+  git_branch TEXT NOT NULL DEFAULT '',
+  git_commit TEXT NOT NULL DEFAULT '',
+  git_diff_stat TEXT NOT NULL DEFAULT '',
+  git_diff_patch TEXT NOT NULL DEFAULT '',
+  task_id TEXT,
   needs_review INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'pending_review',
   created_at TEXT NOT NULL,
@@ -107,21 +114,36 @@ CREATE INDEX IF NOT EXISTS idx_activity_created
   ON activity_log(id DESC);
 `;
 
-const AGENT_MIGRATION_COLUMNS = [
-  ['quota_remaining_pct', 'REAL'],
-  ['quota_used', 'REAL'],
-  ['quota_limit', 'REAL'],
-  ['quota_unit', "TEXT NOT NULL DEFAULT 'percent'"],
-  ['quota_resets_at', 'TEXT'],
-  ['cost_tier', "TEXT NOT NULL DEFAULT 'medium'"],
-  ['capabilities_json', "TEXT NOT NULL DEFAULT '[]'"],
-];
+const TABLE_MIGRATIONS = {
+  agents: [
+    ['quota_remaining_pct', 'REAL'],
+    ['quota_used', 'REAL'],
+    ['quota_limit', 'REAL'],
+    ['quota_unit', "TEXT NOT NULL DEFAULT 'percent'"],
+    ['quota_resets_at', 'TEXT'],
+    ['cost_tier', "TEXT NOT NULL DEFAULT 'medium'"],
+    ['capabilities_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ],
+  tasks: [
+    ['depends_on_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ['requires_approval', 'INTEGER NOT NULL DEFAULT 0'],
+  ],
+  work_items: [
+    ['git_branch', "TEXT NOT NULL DEFAULT ''"],
+    ['git_commit', "TEXT NOT NULL DEFAULT ''"],
+    ['git_diff_stat', "TEXT NOT NULL DEFAULT ''"],
+    ['git_diff_patch', "TEXT NOT NULL DEFAULT ''"],
+    ['task_id', 'TEXT'],
+  ],
+};
 
-function migrateAgentsTable(db) {
-  const existing = new Set(db.prepare('PRAGMA table_info(agents)').all().map((col) => col.name));
-  for (const [name, definition] of AGENT_MIGRATION_COLUMNS) {
-    if (!existing.has(name)) {
-      db.exec(`ALTER TABLE agents ADD COLUMN ${name} ${definition}`);
+function runMigrations(db) {
+  for (const [table, columns] of Object.entries(TABLE_MIGRATIONS)) {
+    const existing = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((col) => col.name));
+    for (const [name, definition] of columns) {
+      if (!existing.has(name)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+      }
     }
   }
 }
@@ -136,7 +158,7 @@ export function openDatabase(overridePath) {
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
-  migrateAgentsTable(db);
+  runMigrations(db);
 
   return { db, dbPath };
 }
