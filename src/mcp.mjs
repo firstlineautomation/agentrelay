@@ -1,0 +1,398 @@
+import readline from 'node:readline';
+
+export const MCP_TOOLS = [
+  {
+    name: 'agent_check_in',
+    description:
+      'Register or update this AI agent on the shared AgentRelay hub. Always call this at the start of a session to see what other agents are doing, which scopes are claimed, and what work needs peer review.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'Unique identifier for this agent session (e.g. claude-backend, cursor-ui).' },
+        name: { type: 'string', description: 'Human-friendly display name.' },
+        provider: { type: 'string', description: 'Tool/model provider (e.g. claude-code, cursor, antigravity, codex, lm-studio).' },
+        role: { type: 'string', description: 'Agent specialty (e.g. backend, frontend, reviewer, qa, general).' },
+        status: { type: 'string', enum: ['active', 'idle', 'blocked', 'offline'] },
+        currentTask: { type: 'string', description: 'Short description of what this agent is currently working on.' },
+        workspace: { type: 'string', description: 'Project or repository name (defaults to "default").' },
+        ttlSeconds: { type: 'number', description: 'Seconds before session auto-expires if inactive (default 1800).' },
+        quotaRemainingPct: { type: 'number', description: 'Remaining usage percentage (0-100) for quota-aware task routing.' },
+        quotaUsed: { type: 'number', description: 'Optional raw usage consumed (paired with quotaLimit).' },
+        quotaLimit: { type: 'number', description: 'Optional raw usage limit (paired with quotaUsed).' },
+        quotaUnit: { type: 'string', description: 'Unit such as percent, requests, tokens, credits, or unlimited.' },
+        quotaResetsAt: { type: 'string', description: 'Optional ISO timestamp when quota resets.' },
+        costTier: { type: 'string', enum: ['free', 'low', 'medium', 'high'], description: 'Relative model/subscription cost tier.' },
+        capabilities: { type: 'array', items: { type: 'string' }, description: 'Skills/specialties for smart routing (e.g. backend, tests, docs).' },
+      },
+      required: ['agentId'],
+    },
+  },
+  {
+    name: 'report_usage',
+    description:
+      'Report or update this agent\'s remaining usage/quota so other agents and the router know how much headroom is left and can redistribute work before hitting rate limits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string' },
+        quotaRemainingPct: { type: 'number', description: 'Remaining usage percentage (0-100).' },
+        quotaUsed: { type: 'number' },
+        quotaLimit: { type: 'number' },
+        quotaUnit: { type: 'string', description: 'percent, requests, tokens, credits, or unlimited.' },
+        quotaResetsAt: { type: 'string', description: 'ISO timestamp when quota resets.' },
+        costTier: { type: 'string', enum: ['free', 'low', 'medium', 'high'] },
+        capabilities: { type: 'array', items: { type: 'string' } },
+        workspace: { type: 'string' },
+      },
+      required: ['agentId'],
+    },
+  },
+  {
+    name: 'create_task',
+    description:
+      'Add a workflow task to the shared queue for quota-aware distribution across active agents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        description: { type: 'string' },
+        requiredRole: { type: 'string', description: 'Preferred agent role (e.g. backend, frontend, reviewer, docs).' },
+        requiredCapabilities: { type: 'array', items: { type: 'string' } },
+        scopes: { type: 'array', items: { type: 'string' }, description: 'File paths/globs this task will touch.' },
+        estimatedUsagePct: { type: 'number', description: 'Estimated quota usage percentage (defaults by complexity).' },
+        complexity: { type: 'string', enum: ['light', 'medium', 'heavy'] },
+        priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+        workspace: { type: 'string' },
+        createdBy: { type: 'string' },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'distribute_workflow',
+    description:
+      'Automatically assign queued tasks to the best available agents based on remaining quota headroom, role/capability fit, cost tier, and scope locks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        reservePct: { type: 'number', description: 'Minimum quota buffer to preserve on each agent (default 10%).' },
+        autoClaim: { type: 'boolean', description: 'Automatically claim task scopes for assigned agents (default true).' },
+      },
+    },
+  },
+  {
+    name: 'rebalance_agent_tasks',
+    description:
+      'Offload unfinished tasks from a low-quota agent (or all agents below 15% quota) and redistribute them to teammates with more remaining usage.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        fromAgentId: { type: 'string', description: 'Optional specific agent to offload from; omit to rebalance all low-quota agents.' },
+        workspace: { type: 'string' },
+        reservePct: { type: 'number' },
+        autoClaim: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'update_task',
+    description: 'Update a workflow task status (queued, assigned, in_progress, done, blocked).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        status: { type: 'string', enum: ['queued', 'assigned', 'in_progress', 'done', 'blocked'] },
+        assignedAgentId: { type: 'string' },
+      },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'agent_check_out',
+    description: 'Mark this agent offline and release any active scope claims so other agents can work freely.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string' },
+        releaseClaims: { type: 'boolean', description: 'Release all active scope claims (default true).' },
+        note: { type: 'string', description: 'Optional sign-off note.' },
+      },
+      required: ['agentId'],
+    },
+  },
+  {
+    name: 'claim_scope',
+    description:
+      'Claim one or more file paths, globs (e.g. src/auth/**), or logical scopes (e.g. task:billing) before editing. Prevents overlap by blocking if another agent already holds a conflicting scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string' },
+        scope: { type: 'string', description: 'Single file path, directory, glob, or task:scope.' },
+        scopes: { type: 'array', items: { type: 'string' }, description: 'Multiple scopes to claim together.' },
+        reason: { type: 'string', description: 'Why this agent needs these files/scopes.' },
+        workspace: { type: 'string' },
+        ttlSeconds: { type: 'number', description: 'Lease duration in seconds (default 1800).' },
+        force: { type: 'boolean', description: 'Override existing conflicts (default false; avoid unless explicitly coordinated).' },
+      },
+      required: ['agentId'],
+    },
+  },
+  {
+    name: 'release_scope',
+    description: 'Release a previously claimed scope by claimId, by scope string, or all claims for an agent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        claimId: { type: 'string' },
+        agentId: { type: 'string' },
+        scope: { type: 'string' },
+        workspace: { type: 'string' },
+        releaseAll: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'check_conflicts',
+    description: 'Dry-run check to see if any other agent currently holds an overlapping scope before starting work.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string' },
+        scope: { type: 'string' },
+        scopes: { type: 'array', items: { type: 'string' } },
+        workspace: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'submit_work',
+    description:
+      'Log a completed task/handoff with summary, touched files, verification checks run, and open questions. Queues the item for another agent to peer-review so nothing gets missed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string' },
+        title: { type: 'string' },
+        summary: { type: 'string' },
+        files: { type: 'array', items: { type: 'string' } },
+        checksRun: { type: 'string', description: 'Tests, builds, or manual checks performed.' },
+        openQuestions: { type: 'string', description: 'Edge cases, uncertainties, or follow-up items.' },
+        needsReview: { type: 'boolean', description: 'Queue for cross-agent peer review (default true).' },
+        workspace: { type: 'string' },
+        releaseClaims: { type: 'boolean', description: 'Auto-release active claims in this workspace (default true).' },
+      },
+      required: ['agentId', 'title', 'summary'],
+    },
+  },
+  {
+    name: 'list_review_queue',
+    description:
+      'List work items awaiting peer review or needing fixes. Pass excludeAgentId to find other agents\' work you can verify.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        status: { type: 'string', enum: ['pending_review', 'changes_requested', 'approved', 'completed'] },
+        excludeAgentId: { type: 'string', description: 'Exclude items authored by this agent.' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'submit_review',
+    description:
+      'Peer-review another agent\'s completed work item. Self-approval is blocked so a second agent always verifies the work and flags anything missed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workItemId: { type: 'string' },
+        reviewerAgentId: { type: 'string' },
+        verdict: { type: 'string', enum: ['approved', 'changes_requested', 'comment'] },
+        notes: { type: 'string', description: 'Review findings and verification details.' },
+        missingItems: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Specific gaps, edge cases, or missed requirements to fix.',
+        },
+      },
+      required: ['workItemId', 'reviewerAgentId', 'verdict', 'notes'],
+    },
+  },
+  {
+    name: 'get_coordination_board',
+    description:
+      'Get the full live coordination snapshot: active agents, claimed scopes, work handoffs, attention items (pending reviews & missed items), and recent activity.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        includeOffline: { type: 'boolean' },
+      },
+    },
+  },
+];
+
+export function handleMcpRequest(hub, req) {
+  const { id, method, params = {} } = req;
+
+  // Notifications have no id and expect no reply
+  if (id === undefined || id === null) {
+    return null;
+  }
+
+  const ok = (result) => ({ jsonrpc: '2.0', id, result });
+  const fail = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+
+  try {
+    switch (method) {
+      case 'initialize':
+        return ok({
+          protocolVersion: params.protocolVersion || '2024-11-05',
+          capabilities: {
+            tools: {},
+            resources: {},
+          },
+          serverInfo: {
+            name: 'agentrelay',
+            version: '0.1.0',
+          },
+        });
+
+      case 'ping':
+        return ok({});
+
+      case 'tools/list':
+        return ok({ tools: MCP_TOOLS });
+
+      case 'tools/call': {
+        const name = params.name;
+        const args = params.arguments || {};
+        let result;
+        let isError = false;
+
+        switch (name) {
+          case 'agent_check_in':
+            result = hub.checkIn(args);
+            break;
+          case 'report_usage':
+            result = hub.reportUsage(args);
+            break;
+          case 'create_task':
+            result = hub.createTask(args);
+            break;
+          case 'distribute_workflow':
+            result = hub.distributeTasks(args);
+            break;
+          case 'rebalance_agent_tasks':
+            result = hub.rebalanceTasks(args);
+            break;
+          case 'update_task':
+            result = hub.updateTask(args);
+            break;
+          case 'agent_check_out':
+            result = hub.checkOut(args);
+            break;
+          case 'claim_scope':
+            result = hub.claimScope(args);
+            isError = Boolean(result.conflict);
+            break;
+          case 'release_scope':
+            result = hub.releaseScope(args);
+            break;
+          case 'check_conflicts':
+            result = hub.checkConflicts(args);
+            break;
+          case 'submit_work':
+            result = hub.submitWork(args);
+            break;
+          case 'list_review_queue':
+            result = { workItems: hub.listWork(args) };
+            break;
+          case 'submit_review':
+            result = hub.submitReview(args);
+            break;
+          case 'get_coordination_board':
+            result = hub.getBoard(args);
+            break;
+          default:
+            return fail(-32601, `Unknown tool: ${name}`);
+        }
+
+        return ok({
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          isError,
+        });
+      }
+
+      case 'resources/list':
+        return ok({
+          resources: [
+            {
+              uri: 'agentrelay://board',
+              name: 'AgentRelay Coordination Board',
+              description: 'Live JSON snapshot of active agents, scope claims, pending peer reviews, and activity.',
+              mimeType: 'application/json',
+            },
+          ],
+        });
+
+      case 'resources/read': {
+        const uri = String(params.uri || '');
+        if (!uri.startsWith('agentrelay://board')) {
+          return fail(-32602, `Unsupported resource URI: ${uri}`);
+        }
+        const suffix = uri.slice('agentrelay://board'.length).replace(/^\/+/, '');
+        const board = hub.getBoard({ workspace: suffix || undefined });
+        return ok({
+          contents: [
+            {
+              uri,
+              mimeType: 'application/json',
+              text: JSON.stringify(board, null, 2),
+            },
+          ],
+        });
+      }
+
+      default:
+        return fail(-32601, `Method not found: ${method}`);
+    }
+  } catch (err) {
+    if (method === 'tools/call') {
+      return ok({
+        content: [{ type: 'text', text: JSON.stringify({ error: err.message }, null, 2) }],
+        isError: true,
+      });
+    }
+    return fail(-32000, err.message || 'Internal error');
+  }
+}
+
+export function startMcpServer({ hub, input = process.stdin, output = process.stdout }) {
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let message;
+    try {
+      message = JSON.parse(trimmed);
+    } catch {
+      output.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`
+      );
+      return;
+    }
+
+    const response = handleMcpRequest(hub, message);
+    if (response) {
+      output.write(`${JSON.stringify(response)}\n`);
+    }
+  });
+
+  return {
+    close: () => rl.close(),
+  };
+}

@@ -1,0 +1,1302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentRelay — Multi-Agent Coordination &amp; Quota Hub</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --surface: #121722;
+      --surface-2: #182030;
+      --border: #253047;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.15);
+      --orange: #fb923c;
+      --orange-soft: rgba(251, 146, 60, 0.16);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.16);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.15);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 14, 20, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 15px;
+      color: #fff;
+    }
+
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand span { display: block; font-size: 12px; color: var(--muted); }
+
+    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--green-soft);
+      color: var(--green);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    select, input, textarea, button { font-family: inherit; font-size: 13px; }
+
+    select, input, textarea {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      outline: none;
+    }
+
+    select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+
+    button {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    button:hover { background: #222d43; border-color: #3a4c6e; }
+    button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    button.primary:hover { background: #1d4ed8; }
+    button.accent { background: rgba(139, 92, 246, 0.2); border-color: rgba(167, 139, 250, 0.45); color: #ddd6fe; }
+    button.accent:hover { background: rgba(139, 92, 246, 0.32); }
+    button.small { padding: 4px 8px; font-size: 12px; }
+    button.danger { color: var(--red); border-color: rgba(248, 113, 113, 0.35); background: var(--red-soft); }
+
+    main {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .attention-banner {
+      background: linear-gradient(90deg, rgba(251, 191, 36, 0.12), rgba(248, 113, 113, 0.1));
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 12px;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .attention-banner h2 {
+      margin: 0;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--amber);
+    }
+
+    .attention-list { margin: 0; padding-left: 18px; color: var(--text); }
+
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 1080px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+
+    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .kpi-value { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: minmax(340px, 1.05fr) minmax(420px, 1.4fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .stack { display: flex; flex-direction: column; gap: 18px; }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .panel-header h3 { margin: 0; font-size: 14px; font-weight: 700; }
+    .panel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    .panel-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-title { font-weight: 700; font-size: 14px; }
+    .meta { font-size: 12px; color: var(--muted); }
+    .mono { font-family: var(--mono); font-size: 12px; }
+
+    .quota-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(11, 14, 20, 0.45);
+      border: 1px solid rgba(37, 48, 71, 0.8);
+    }
+
+    .quota-bar-track {
+      height: 7px;
+      border-radius: 999px;
+      background: #0d121c;
+      overflow: hidden;
+    }
+
+    .quota-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    .quota-healthy, .quota-unlimited { background: linear-gradient(90deg, #10b981, #34d399); }
+    .quota-moderate { background: linear-gradient(90deg, #d97706, #fbbf24); }
+    .quota-low { background: linear-gradient(90deg, #ea580c, #fb923c); }
+    .quota-critical { background: linear-gradient(90deg, #dc2626, #f87171); }
+    .quota-unknown { background: #475569; }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .pill-active, .pill-approved, .pill-done, .pill-free { background: var(--green-soft); color: var(--green); }
+    .pill-idle, .pill-comment, .pill-assigned, .pill-in_progress, .pill-low { background: var(--accent-soft); color: var(--accent); }
+    .pill-pending_review, .pill-queued, .pill-medium, .pill-normal { background: var(--amber-soft); color: var(--amber); }
+    .pill-changes_requested, .pill-high, .pill-low_quota_alert { background: var(--orange-soft); color: var(--orange); }
+    .pill-blocked, .pill-conflict_blocked, .pill-urgent { background: var(--red-soft); color: var(--red); }
+    .pill-offline, .pill-completed, .pill-usage_updated, .pill-task_created, .pill-task_updated { background: rgba(139, 155, 180, 0.16); color: var(--muted); }
+    .pill-provider, .pill-task_distributed { background: var(--purple-soft); color: var(--purple); text-transform: none; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .chip {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      background: rgba(96, 165, 250, 0.1);
+      border: 1px solid rgba(96, 165, 250, 0.25);
+      color: #bfdbfe;
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .routing-reason {
+      font-size: 12px;
+      color: #c4b5fd;
+      background: rgba(167, 139, 250, 0.1);
+      border: 1px solid rgba(167, 139, 250, 0.22);
+      border-radius: 6px;
+      padding: 5px 8px;
+    }
+
+    .review-box {
+      border-left: 3px solid var(--border);
+      padding: 8px 10px;
+      background: rgba(11, 14, 20, 0.45);
+      border-radius: 0 8px 8px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .review-box.approved { border-left-color: var(--green); }
+    .review-box.changes_requested { border-left-color: var(--orange); }
+
+    .missing-list { margin: 4px 0 0; padding-left: 18px; color: #fed7aa; font-size: 12.5px; }
+
+    .activity-item {
+      display: grid;
+      grid-template-columns: 124px 1fr auto;
+      gap: 10px;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+
+    .activity-item.conflict { border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.08); }
+    .activity-item.quota { border-color: rgba(251, 146, 60, 0.45); background: rgba(251, 146, 60, 0.08); }
+
+    .empty {
+      color: var(--muted);
+      text-align: center;
+      padding: 22px 12px;
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      z-index: 50;
+      display: none;
+    }
+
+    dialog {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 0;
+      width: min(520px, 94vw);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    }
+
+    dialog::backdrop { background: rgba(4, 7, 12, 0.72); backdrop-filter: blur(3px); }
+
+    .modal-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .modal-head h3 { margin: 0; font-size: 15px; }
+
+    .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+    .modal-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .error-banner {
+      background: var(--red-soft);
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12.5px;
+      display: none;
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-mark">AR</div>
+      <div>
+        <h1>AgentRelay</h1>
+        <span>Multi-agent check-in, quota-aware workflow routing, scope locks &amp; peer review</span>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <span class="live-pill" id="livePill"><span class="live-dot"></span>Live</span>
+      <select id="workspaceFilter" title="Filter by workspace">
+        <option value="all">All workspaces</option>
+      </select>
+      <button onclick="openModal('checkinDialog')">+ Check In</button>
+      <button onclick="openModal('taskDialog')">+ Queue Task</button>
+      <button onclick="openModal('claimDialog')">+ Claim Scope</button>
+      <button class="primary" onclick="openModal('workDialog')">+ Submit Handoff</button>
+      <button onclick="loadDemo()">Load Demo</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="attentionBanner" class="attention-banner hidden">
+      <h2>Attention Needed — Don't Let These Slip Through</h2>
+      <ul id="attentionList" class="attention-list"></ul>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi">
+        <div class="kpi-label">Active Agents</div>
+        <div class="kpi-value" id="statActiveAgents">0</div>
+        <div class="kpi-sub" id="statLowQuota">0 low on quota</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Workflow Queue</div>
+        <div class="kpi-value" id="statQueuedTasks">0</div>
+        <div class="kpi-sub" id="statAssignedTasks">0 assigned</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Active Scope Claims</div>
+        <div class="kpi-value" id="statActiveClaims">0</div>
+        <div class="kpi-sub">Protected from overlap</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Needs Peer Review</div>
+        <div class="kpi-value" id="statPendingReviews">0</div>
+        <div class="kpi-sub" id="statChangesRequested">0 changes requested</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Overlaps Prevented</div>
+        <div class="kpi-value" id="statConflicts">0</div>
+        <div class="kpi-sub" id="statApproved">0 handoffs approved</div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="stack">
+        <div class="panel">
+          <div class="panel-header">
+            <h3>Checked-In Agents &amp; Remaining Quota</h3>
+            <span class="meta" id="agentsCount"></span>
+          </div>
+          <div class="panel-body" id="agentsList"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h3>Active Scope Claims (Anti-Overlap Locks)</h3>
+            <span class="meta" id="claimsCount"></span>
+          </div>
+          <div class="panel-body" id="claimsList"></div>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="panel">
+          <div class="panel-header">
+            <h3>Workflow Queue &amp; Quota-Aware Distribution</h3>
+            <div class="panel-actions">
+              <button class="small accent" onclick="distributeWorkflow()">Auto-Distribute by Quota</button>
+              <button class="small" onclick="rebalanceLowQuota()">Rebalance Low-Quota</button>
+              <button class="small primary" onclick="openModal('taskDialog')">+ Queue Task</button>
+            </div>
+          </div>
+          <div class="panel-body" id="tasksList"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h3>Work Handoffs &amp; Cross-Agent Reviews</h3>
+            <span class="meta" id="workCount"></span>
+          </div>
+          <div class="panel-body" id="workList"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h3>Live Activity, Quota &amp; Conflict Log</h3>
+        <span class="meta" id="activityCount"></span>
+      </div>
+      <div class="panel-body" id="activityList"></div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- Check-In Dialog -->
+  <dialog id="checkinDialog">
+    <form onsubmit="submitCheckin(event)">
+      <div class="modal-head">
+        <h3>Agent Check-In</h3>
+        <button type="button" class="small" onclick="closeModal('checkinDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="checkinError"></div>
+        <div class="field-row">
+          <div class="field">
+            <label>Agent ID *</label>
+            <input name="agentId" required placeholder="e.g. claude-backend" />
+          </div>
+          <div class="field">
+            <label>Display Name</label>
+            <input name="name" placeholder="e.g. Claude Code (Backend)" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Provider / Tool</label>
+            <input name="provider" value="claude-code" placeholder="claude-code, cursor, antigravity..." />
+          </div>
+          <div class="field">
+            <label>Role</label>
+            <input name="role" value="general" placeholder="backend, frontend, reviewer, docs..." />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Remaining Quota (%)</label>
+            <input name="quotaRemainingPct" type="number" min="0" max="100" step="1" placeholder="e.g. 75 (blank if unknown)" />
+          </div>
+          <div class="field">
+            <label>Cost Tier</label>
+            <select name="costTier">
+              <option value="free">free (local / unlimited)</option>
+              <option value="low">low</option>
+              <option value="medium" selected>medium</option>
+              <option value="high">high (flagship cloud)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Capabilities (comma-separated)</label>
+            <input name="capabilities" placeholder="backend, tests, security" />
+          </div>
+          <div class="field">
+            <label>Workspace</label>
+            <input name="workspace" value="default" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Current Task</label>
+          <input name="currentTask" placeholder="What is this agent working on right now?" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" onclick="closeModal('checkinDialog')">Cancel</button>
+        <button type="submit" class="primary">Check In</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Update Usage Dialog -->
+  <dialog id="usageDialog">
+    <form onsubmit="submitUsage(event)">
+      <div class="modal-head">
+        <h3>Report Agent Usage / Remaining Quota</h3>
+        <button type="button" class="small" onclick="closeModal('usageDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="usageError"></div>
+        <input type="hidden" name="agentId" id="usageAgentId" />
+        <div class="meta" id="usageTargetInfo"></div>
+        <div class="field-row">
+          <div class="field">
+            <label>Remaining Quota (%)</label>
+            <input name="quotaRemainingPct" id="usageRemainingPct" type="number" min="0" max="100" step="0.5" placeholder="0 - 100" />
+          </div>
+          <div class="field">
+            <label>Quota Unit</label>
+            <select name="quotaUnit" id="usageUnit">
+              <option value="percent">percent</option>
+              <option value="requests">requests</option>
+              <option value="tokens">tokens</option>
+              <option value="credits">credits</option>
+              <option value="unlimited">unlimited (local/free)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Used (optional)</label>
+            <input name="quotaUsed" type="number" min="0" step="any" placeholder="e.g. 42" />
+          </div>
+          <div class="field">
+            <label>Limit (optional)</label>
+            <input name="quotaLimit" type="number" min="0" step="any" placeholder="e.g. 50" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Cost Tier</label>
+          <select name="costTier" id="usageCostTier">
+            <option value="free">free</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" onclick="closeModal('usageDialog')">Cancel</button>
+        <button type="submit" class="primary">Update Usage</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Queue Task Dialog -->
+  <dialog id="taskDialog">
+    <form onsubmit="submitTask(event)">
+      <div class="modal-head">
+        <h3>Queue Workflow Task</h3>
+        <button type="button" class="small" onclick="closeModal('taskDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="taskError"></div>
+        <div class="field">
+          <label>Task Title *</label>
+          <input name="title" required placeholder="e.g. Write integration tests for rate limiter" />
+        </div>
+        <div class="field">
+          <label>Description</label>
+          <textarea name="description" rows="2" placeholder="What needs to be done..."></textarea>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Preferred Role</label>
+            <input name="requiredRole" placeholder="backend, frontend, reviewer, docs" />
+          </div>
+          <div class="field">
+            <label>Workspace</label>
+            <input name="workspace" value="default" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Complexity (routes to matching tier)</label>
+            <select name="complexity">
+              <option value="light">light (~5% usage — prefers free/local)</option>
+              <option value="medium" selected>medium (~15% usage)</option>
+              <option value="heavy">heavy (~30% usage — prefers flagship)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Priority</label>
+            <select name="priority">
+              <option value="low">low</option>
+              <option value="normal" selected>normal</option>
+              <option value="high">high</option>
+              <option value="urgent">urgent</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Required Capabilities (comma-separated)</label>
+            <input name="requiredCapabilities" placeholder="tests, security" />
+          </div>
+          <div class="field">
+            <label>Scopes to Auto-Claim (comma-separated)</label>
+            <input name="scopes" placeholder="test/auth.test.ts" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" onclick="closeModal('taskDialog')">Cancel</button>
+        <button type="submit" class="primary">Add to Queue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Claim Scope Dialog -->
+  <dialog id="claimDialog">
+    <form onsubmit="submitClaim(event)">
+      <div class="modal-head">
+        <h3>Claim File or Task Scope</h3>
+        <button type="button" class="small" onclick="closeModal('claimDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="claimError"></div>
+        <div class="field-row">
+          <div class="field">
+            <label>Agent ID *</label>
+            <input name="agentId" required placeholder="e.g. cursor-frontend" />
+          </div>
+          <div class="field">
+            <label>Workspace</label>
+            <input name="workspace" value="default" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Scope (path, glob, or task:name) *</label>
+          <input name="scope" required placeholder="e.g. src/auth/** or src/api/users.ts" />
+        </div>
+        <div class="field">
+          <label>Reason</label>
+          <input name="reason" placeholder="Why is this agent claiming this scope?" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" onclick="closeModal('claimDialog')">Cancel</button>
+        <button type="submit" class="primary">Claim Scope</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Submit Work Dialog -->
+  <dialog id="workDialog">
+    <form onsubmit="submitWork(event)">
+      <div class="modal-head">
+        <h3>Submit Work Handoff</h3>
+        <button type="button" class="small" onclick="closeModal('workDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="workError"></div>
+        <div class="field-row">
+          <div class="field">
+            <label>Agent ID *</label>
+            <input name="agentId" required placeholder="e.g. claude-backend" />
+          </div>
+          <div class="field">
+            <label>Workspace</label>
+            <input name="workspace" value="default" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Title *</label>
+          <input name="title" required placeholder="Short summary of completed work" />
+        </div>
+        <div class="field">
+          <label>Summary *</label>
+          <textarea name="summary" rows="3" required placeholder="What changed and how it works..."></textarea>
+        </div>
+        <div class="field">
+          <label>Touched Files (comma-separated)</label>
+          <input name="files" placeholder="src/auth/token.ts, src/auth/routes.ts" />
+        </div>
+        <div class="field">
+          <label>Checks / Tests Run</label>
+          <input name="checksRun" placeholder="npm test passed (42/42), build clean" />
+        </div>
+        <div class="field">
+          <label>Open Questions / Follow-Ups</label>
+          <input name="openQuestions" placeholder="Anything another agent should double-check?" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" onclick="closeModal('workDialog')">Cancel</button>
+        <button type="submit" class="primary">Submit for Peer Review</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Peer Review Dialog -->
+  <dialog id="reviewDialog">
+    <form onsubmit="submitReview(event)">
+      <div class="modal-head">
+        <h3>Peer Review Handoff</h3>
+        <button type="button" class="small" onclick="closeModal('reviewDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="reviewError"></div>
+        <input type="hidden" name="workItemId" id="reviewWorkItemId" />
+        <div class="meta" id="reviewTargetInfo"></div>
+        <div class="field-row">
+          <div class="field">
+            <label>Reviewer Agent ID *</label>
+            <input name="reviewerAgentId" required placeholder="Must differ from author" />
+          </div>
+          <div class="field">
+            <label>Verdict *</label>
+            <select name="verdict">
+              <option value="approved">approved</option>
+              <option value="changes_requested">changes_requested</option>
+              <option value="comment">comment</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Review Notes *</label>
+          <textarea name="notes" rows="3" required placeholder="What did you verify? What looks good or needs fixing?"></textarea>
+        </div>
+        <div class="field">
+          <label>Missed Items / Gaps (one per line)</label>
+          <textarea name="missingItems" rows="3" placeholder="Optional: list anything missed or untested..."></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" onclick="closeModal('reviewDialog')">Cancel</button>
+        <button type="submit" class="primary">Submit Review</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    let currentWorkspace = 'all';
+    let eventSource = null;
+    let toastTimer = null;
+
+    function esc(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+    }
+
+    function timeAgo(iso) {
+      if (!iso) return '';
+      const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+      if (diffSec < 60) return `${diffSec}s ago`;
+      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+      if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+      return `${Math.floor(diffSec / 86400)}d ago`;
+    }
+
+    function timeUntil(iso) {
+      if (!iso) return '';
+      const diffSec = Math.floor((Date.parse(iso) - Date.now()) / 1000);
+      if (diffSec <= 0) return 'now';
+      if (diffSec < 60) return `${diffSec}s`;
+      if (diffSec < 3600) return `${Math.ceil(diffSec / 60)}m`;
+      return `${Math.round(diffSec / 360) / 10}h`;
+    }
+
+    function openModal(id) {
+      const dialog = document.getElementById(id);
+      const err = dialog.querySelector('.error-banner');
+      if (err) { err.style.display = 'none'; err.textContent = ''; }
+      const wsInput = dialog.querySelector('input[name="workspace"]');
+      if (wsInput && currentWorkspace !== 'all') wsInput.value = currentWorkspace;
+      dialog.showModal();
+    }
+
+    function closeModal(id) {
+      document.getElementById(id).close();
+    }
+
+    function openUsageModal(agentId, name, pct, unit, costTier) {
+      document.getElementById('usageAgentId').value = agentId;
+      document.getElementById('usageTargetInfo').textContent = `Updating remaining quota for ${name} (${agentId}).`;
+      document.getElementById('usageRemainingPct').value = pct !== '' && pct !== 'null' ? pct : '';
+      document.getElementById('usageUnit').value = unit || 'percent';
+      document.getElementById('usageCostTier').value = costTier || 'medium';
+      openModal('usageDialog');
+    }
+
+    function openReviewModal(workItemId, title, authorId) {
+      document.getElementById('reviewWorkItemId').value = workItemId;
+      document.getElementById('reviewTargetInfo').textContent =
+        `Reviewing "${title}" (${workItemId}) authored by ${authorId}. Self-approval is blocked.`;
+      openModal('reviewDialog');
+    }
+
+    async function apiFetch(url, options = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json' },
+        ...options,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || data.error || `Request failed (${res.status})`);
+      }
+      return data;
+    }
+
+    function renderQuotaBar(agent) {
+      const pct = agent.quotaUnit === 'unlimited' ? 100 : agent.quotaRemainingPct;
+      const width = pct === null || pct === undefined ? 0 : Math.max(2, Math.min(100, pct));
+      let label = 'Quota not reported';
+      if (agent.quotaUnit === 'unlimited') {
+        label = 'Unlimited / local headroom';
+      } else if (pct !== null && pct !== undefined) {
+        const detail =
+          agent.quotaLimit != null && agent.quotaUsed != null
+            ? ` (${agent.quotaUsed}/${agent.quotaLimit} ${agent.quotaUnit})`
+            : '';
+        label = `${pct}% remaining${detail}`;
+      }
+      const resetNote = agent.quotaResetsAt ? ` · resets in ${timeUntil(agent.quotaResetsAt)}` : '';
+      return `
+        <div class="quota-wrap">
+          <div class="card-row meta">
+            <span><strong>${esc(label)}</strong>${esc(resetNote)}</span>
+            <span class="pill pill-${esc(agent.costTier || 'medium')}">${esc(agent.costTier || 'medium')} cost</span>
+          </div>
+          <div class="quota-bar-track">
+            <div class="quota-bar-fill quota-${esc(agent.quotaHealth)}" style="width: ${width}%"></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBoard(board) {
+      const wsSelect = document.getElementById('workspaceFilter');
+      const prev = currentWorkspace;
+      const options = ['<option value="all">All workspaces</option>']
+        .concat((board.workspaces || []).map((w) => `<option value="${esc(w)}">${esc(w)}</option>`));
+      wsSelect.innerHTML = options.join('');
+      wsSelect.value = board.workspaces.includes(prev) ? prev : 'all';
+
+      // KPIs
+      document.getElementById('statActiveAgents').textContent = board.stats.activeAgents;
+      document.getElementById('statLowQuota').textContent = `${board.stats.lowQuotaAgents} low on quota`;
+      document.getElementById('statQueuedTasks').textContent = board.stats.queuedTasks;
+      document.getElementById('statAssignedTasks').textContent = `${board.stats.assignedTasks} assigned`;
+      document.getElementById('statActiveClaims').textContent = board.stats.activeClaims;
+      document.getElementById('statPendingReviews').textContent = board.stats.pendingReviews;
+      document.getElementById('statChangesRequested').textContent = `${board.stats.changesRequested} changes requested`;
+      document.getElementById('statConflicts').textContent = board.stats.conflictsPrevented;
+      document.getElementById('statApproved').textContent = `${board.stats.approvedWork} handoffs approved`;
+
+      // Attention banner
+      const attentionItems = [];
+      for (const a of board.attention.lowQuotaAgents || []) {
+        attentionItems.push(
+          `<li><strong>Low quota:</strong> ${esc(a.name)} has only <strong>${esc(a.quotaRemainingPct)}%</strong> left — consider clicking <em>Rebalance Low-Quota</em>.</li>`
+        );
+      }
+      if ((board.attention.queuedTasks || []).length) {
+        attentionItems.push(
+          `<li><strong>${board.attention.queuedTasks.length} queued workflow task(s)</strong> ready for <em>Auto-Distribute by Quota</em>.</li>`
+        );
+      }
+      for (const p of board.attention.pendingReviews) {
+        attentionItems.push(`<li><strong>Needs peer review:</strong> ${esc(p.title)} (by <span class="mono">${esc(p.agentId)}</span>)</li>`);
+      }
+      for (const m of board.attention.openMissingItems) {
+        attentionItems.push(`<li><strong>Flagged gap on "${esc(m.workTitle)}":</strong> ${esc(m.item)} (caught by <span class="mono">${esc(m.flaggedBy)}</span>)</li>`);
+      }
+      for (const b of board.attention.blockedAgents) {
+        attentionItems.push(`<li><strong>Blocked agent:</strong> ${esc(b.name)} — ${esc(b.currentTask || 'no task noted')}</li>`);
+      }
+      const banner = document.getElementById('attentionBanner');
+      if (attentionItems.length) {
+        banner.classList.remove('hidden');
+        document.getElementById('attentionList').innerHTML = attentionItems.join('');
+      } else {
+        banner.classList.add('hidden');
+      }
+
+      // Agents
+      document.getElementById('agentsCount').textContent = `${board.agents.length} total`;
+      const agentsEl = document.getElementById('agentsList');
+      if (!board.agents.length) {
+        agentsEl.innerHTML = '<div class="empty">No agents checked in yet. Click <strong>Load Demo</strong> or <strong>+ Check In</strong>.</div>';
+      } else {
+        agentsEl.innerHTML = board.agents.map((a) => `
+          <div class="card">
+            <div class="card-row">
+              <div>
+                <span class="card-title">${esc(a.name)}</span>
+                <span class="meta mono"> (${esc(a.id)})</span>
+              </div>
+              <div class="chips">
+                <span class="pill pill-provider">${esc(a.provider)}</span>
+                <span class="pill pill-${esc(a.status)}">${esc(a.status)}</span>
+              </div>
+            </div>
+            ${renderQuotaBar(a)}
+            <div>${esc(a.currentTask || 'No active task reported')}</div>
+            ${a.capabilities?.length ? `<div class="chips">${a.capabilities.map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>` : ''}
+            <div class="card-row meta">
+              <span>Role: ${esc(a.role)} · <span class="mono">${esc(a.workspace)}</span> · Seen ${timeAgo(a.lastSeenAt)}</span>
+              <div class="chips">
+                <button class="small" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Update Usage</button>
+                ${a.status !== 'offline' ? `<button class="small" onclick="checkoutAgent('${esc(a.id)}')">Check Out</button>` : ''}
+              </div>
+            </div>
+          </div>
+        `).join('');
+      }
+
+      // Workflow Tasks
+      const tasksEl = document.getElementById('tasksList');
+      const tasks = board.tasks || [];
+      if (!tasks.length) {
+        tasksEl.innerHTML = '<div class="empty">No workflow tasks queued yet. Queue tasks and click <strong>Auto-Distribute by Quota</strong> to route work across agents.</div>';
+      } else {
+        tasksEl.innerHTML = tasks.map((t) => `
+          <div class="card">
+            <div class="card-row">
+              <div class="card-title">${esc(t.title)}</div>
+              <div class="chips">
+                <span class="pill pill-${esc(t.priority)}">${esc(t.priority)}</span>
+                <span class="pill pill-${esc(t.status)}">${esc(t.status.replace('_', ' '))}</span>
+              </div>
+            </div>
+            ${t.description ? `<div>${esc(t.description)}</div>` : ''}
+            <div class="meta">
+              Complexity: <strong>${esc(t.complexity)}</strong> (~${esc(t.estimatedUsagePct)}% est. usage)
+              ${t.requiredRole ? ` · Role: <strong>${esc(t.requiredRole)}</strong>` : ''}
+              · <span class="mono">${esc(t.workspace)}</span>
+            </div>
+            ${t.scopes.length ? `<div class="chips">${t.scopes.map((s) => `<span class="chip">${esc(s)}</span>`).join('')}</div>` : ''}
+            ${t.assignedAgentId ? `
+              <div class="routing-reason">
+                Assigned to <strong>${esc(t.assignedAgentName)}</strong> (<span class="mono">${esc(t.assignedAgentId)}</span>)
+                ${t.assignmentReason ? ` — ${esc(t.assignmentReason)}` : ''}
+              </div>
+            ` : ''}
+            <div class="card-row meta">
+              <span class="mono">${esc(t.id)}</span>
+              <div class="chips">
+                ${t.status === 'assigned' ? `<button class="small" onclick="setTaskStatus('${esc(t.id)}', 'in_progress')">Start</button>` : ''}
+                ${t.status !== 'done' ? `<button class="small primary" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark Done</button>` : ''}
+                ${t.status !== 'queued' && t.status !== 'done' ? `<button class="small" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Requeue</button>` : ''}
+              </div>
+            </div>
+          </div>
+        `).join('');
+      }
+
+      // Claims
+      document.getElementById('claimsCount').textContent = `${board.claims.length} active`;
+      const claimsEl = document.getElementById('claimsList');
+      if (!board.claims.length) {
+        claimsEl.innerHTML = '<div class="empty">No active scope claims. Agents claim files or globs here before editing.</div>';
+      } else {
+        claimsEl.innerHTML = board.claims.map((c) => `
+          <div class="card">
+            <div class="card-row">
+              <span class="chip">${esc(c.scope)}</span>
+              <button class="small danger" onclick="releaseClaim('${esc(c.id)}')">Release</button>
+            </div>
+            <div class="meta">
+              Held by <strong>${esc(c.agentName)}</strong> (<span class="mono">${esc(c.agentId)}</span>) · ${timeUntil(c.expiresAt)} left · <span class="mono">${esc(c.workspace)}</span>
+            </div>
+            ${c.reason ? `<div>${esc(c.reason)}</div>` : ''}
+          </div>
+        `).join('');
+      }
+
+      // Work items
+      document.getElementById('workCount').textContent = `${board.workItems.length} item${board.workItems.length === 1 ? '' : 's'}`;
+      const workEl = document.getElementById('workList');
+      if (!board.workItems.length) {
+        workEl.innerHTML = '<div class="empty">No work handoffs yet. Agents log completed work here so another agent can check it.</div>';
+      } else {
+        workEl.innerHTML = board.workItems.map((w) => `
+          <div class="card">
+            <div class="card-row">
+              <div class="card-title">${esc(w.title)}</div>
+              <div class="chips">
+                <span class="pill pill-${esc(w.status)}">${esc(w.status.replace('_', ' '))}</span>
+                <button class="small primary" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}')">Review</button>
+              </div>
+            </div>
+            <div class="meta">
+              By <strong>${esc(w.agentName)}</strong> (<span class="mono">${esc(w.agentId)}</span>) · <span class="mono">${esc(w.id)}</span> · ${timeAgo(w.updatedAt)}
+            </div>
+            <div>${esc(w.summary)}</div>
+            ${w.files.length ? `<div class="chips">${w.files.map((f) => `<span class="chip">${esc(f)}</span>`).join('')}</div>` : ''}
+            ${w.checksRun ? `<div class="meta"><strong>Checks run:</strong> ${esc(w.checksRun)}</div>` : ''}
+            ${w.openQuestions ? `<div class="meta" style="color: var(--amber);"><strong>Open question:</strong> ${esc(w.openQuestions)}</div>` : ''}
+            ${w.reviews.map((r) => `
+              <div class="review-box ${esc(r.verdict)}">
+                <div class="card-row">
+                  <span class="meta"><strong>${esc(r.reviewerName)}</strong> (<span class="mono">${esc(r.reviewerAgentId)}</span>)</span>
+                  <span class="pill pill-${esc(r.verdict)}">${esc(r.verdict.replace('_', ' '))}</span>
+                </div>
+                <div>${esc(r.notes)}</div>
+                ${r.missingItems.length ? `<ul class="missing-list">${r.missingItems.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        `).join('');
+      }
+
+      // Activity feed
+      document.getElementById('activityCount').textContent = `Latest ${board.activity.length}`;
+      const actEl = document.getElementById('activityList');
+      if (!board.activity.length) {
+        actEl.innerHTML = '<div class="empty">Activity will stream here live from MCP agents, CLI commands, and REST calls.</div>';
+      } else {
+        actEl.innerHTML = board.activity.map((ev) => `
+          <div class="activity-item ${ev.eventType === 'conflict_blocked' ? 'conflict' : ev.eventType === 'low_quota_alert' ? 'quota' : ''}">
+            <span class="pill pill-${esc(ev.eventType)}">${esc(ev.eventType.replace(/_/g, ' '))}</span>
+            <span>${esc(ev.summary)}</span>
+            <span class="meta">${timeAgo(ev.createdAt)}</span>
+          </div>
+        `).join('');
+      }
+    }
+
+    function connectStream() {
+      if (eventSource) eventSource.close();
+      const qs = currentWorkspace && currentWorkspace !== 'all'
+        ? `?workspace=${encodeURIComponent(currentWorkspace)}`
+        : '';
+      eventSource = new EventSource(`/api/events${qs}`);
+      eventSource.addEventListener('board', (ev) => {
+        renderBoard(JSON.parse(ev.data));
+        document.getElementById('livePill').innerHTML = '<span class="live-dot"></span>Live';
+      });
+      eventSource.onerror = () => {
+        document.getElementById('livePill').textContent = 'Reconnecting...';
+      };
+    }
+
+    document.getElementById('workspaceFilter').addEventListener('change', (e) => {
+      currentWorkspace = e.target.value;
+      connectStream();
+    });
+
+    async function submitCheckin(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      if (payload.quotaRemainingPct === '') delete payload.quotaRemainingPct;
+      else payload.quotaRemainingPct = Number(payload.quotaRemainingPct);
+      payload.capabilities = (payload.capabilities || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const errEl = document.getElementById('checkinError');
+      try {
+        await apiFetch('/api/agents/checkin', { method: 'POST', body: JSON.stringify(payload) });
+        e.target.reset();
+        closeModal('checkinDialog');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function submitUsage(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      const agentId = payload.agentId;
+      delete payload.agentId;
+      for (const k of ['quotaRemainingPct', 'quotaUsed', 'quotaLimit']) {
+        if (payload[k] === '') delete payload[k];
+        else payload[k] = Number(payload[k]);
+      }
+      const errEl = document.getElementById('usageError');
+      try {
+        const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/usage`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        closeModal('usageDialog');
+        showToast(res.lowQuota ? `${res.agent.name} is low on quota (${res.agent.quotaRemainingPct}% left).` : `Updated quota for ${res.agent.name}.`);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function submitTask(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      payload.requiredCapabilities = (payload.requiredCapabilities || '').split(',').map((s) => s.trim()).filter(Boolean);
+      payload.scopes = (payload.scopes || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const errEl = document.getElementById('taskError');
+      try {
+        await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
+        e.target.reset();
+        closeModal('taskDialog');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function distributeWorkflow() {
+      const payload = currentWorkspace !== 'all' ? { workspace: currentWorkspace } : {};
+      const res = await apiFetch('/api/tasks/distribute', { method: 'POST', body: JSON.stringify(payload) });
+      showToast(`Distributed ${res.assignedCount} task(s) by remaining quota${res.unassignedCount ? ` (${res.unassignedCount} left queued)` : ''}.`);
+    }
+
+    async function rebalanceLowQuota() {
+      const payload = currentWorkspace !== 'all' ? { workspace: currentWorkspace } : {};
+      const res = await apiFetch('/api/tasks/rebalance', { method: 'POST', body: JSON.stringify(payload) });
+      if (!res.requeuedCount) {
+        showToast('No assigned tasks on low-quota agents needed rebalancing.');
+      } else {
+        showToast(`Rebalanced ${res.assignedCount} of ${res.requeuedCount} task(s) off low-quota agent(s).`);
+      }
+    }
+
+    async function setTaskStatus(taskId, status) {
+      await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+    }
+
+    async function submitClaim(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const errEl = document.getElementById('claimError');
+      try {
+        await apiFetch('/api/claims', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+        e.target.reset();
+        closeModal('claimDialog');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function submitWork(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      payload.files = (payload.files || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const errEl = document.getElementById('workError');
+      try {
+        await apiFetch('/api/work', { method: 'POST', body: JSON.stringify(payload) });
+        e.target.reset();
+        closeModal('workDialog');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function submitReview(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      const workItemId = payload.workItemId;
+      delete payload.workItemId;
+      payload.missingItems = (payload.missingItems || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const errEl = document.getElementById('reviewError');
+      try {
+        await apiFetch(`/api/work/${encodeURIComponent(workItemId)}/reviews`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        e.target.reset();
+        closeModal('reviewDialog');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function releaseClaim(claimId) {
+      await apiFetch(`/api/claims/${encodeURIComponent(claimId)}`, { method: 'DELETE' });
+    }
+
+    async function checkoutAgent(agentId) {
+      await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/checkout`, {
+        method: 'POST',
+        body: JSON.stringify({ releaseClaims: true }),
+      });
+    }
+
+    async function loadDemo() {
+      await apiFetch('/api/demo', { method: 'POST' });
+      showToast('Demo loaded — click "Auto-Distribute by Quota" to route the 3 queued tasks!');
+    }
+
+    connectStream();
+  </script>
+</body>
+</html>

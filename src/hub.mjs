@@ -1,0 +1,1506 @@
+import crypto from 'node:crypto';
+import {
+  DEFAULT_AGENT_TTL_SECONDS,
+  DEFAULT_CLAIM_TTL_SECONDS,
+  DEFAULT_WORKSPACE,
+} from './config.mjs';
+import { openDatabase } from './db.mjs';
+import {
+  VALID_COMPLEXITIES,
+  VALID_COST_TIERS,
+  VALID_PRIORITIES,
+  computeQuotaRemainingPct,
+  getQuotaHealth,
+  planDistribution,
+  resolveEstimatedUsagePct,
+} from './router.mjs';
+import { normalizeScope, scopesOverlap } from './scope.mjs';
+
+const VALID_AGENT_STATUSES = new Set(['active', 'idle', 'blocked', 'offline']);
+const VALID_VERDICTS = new Set(['approved', 'changes_requested', 'comment']);
+const VALID_TASK_STATUSES = new Set(['queued', 'assigned', 'in_progress', 'done', 'blocked']);
+
+function makeId(prefix) {
+  return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function nowIso(nowMs = Date.now()) {
+  return new Date(nowMs).toISOString();
+}
+
+function normalizeWorkspace(workspace) {
+  const w = typeof workspace === 'string' ? workspace.trim() : '';
+  return w || DEFAULT_WORKSPACE;
+}
+
+function normalizeAgentId(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('agentId is required');
+  }
+  return raw.trim();
+}
+
+function parseJsonArray(text) {
+  try {
+    const parsed = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseJsonObject(text) {
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeStringList(items, normalizer = (s) => s.trim()) {
+  if (!Array.isArray(items)) return [];
+  return [...new Set(items.filter((s) => typeof s === 'string' && s.trim()).map(normalizer))];
+}
+
+function formatAgent(row) {
+  const agent = {
+    id: row.id,
+    name: row.name,
+    provider: row.provider,
+    role: row.role,
+    status: row.status,
+    currentTask: row.current_task,
+    workspace: row.workspace,
+    checkedInAt: row.checked_in_at,
+    lastSeenAt: row.last_seen_at,
+    ttlSeconds: row.ttl_seconds,
+    quotaRemainingPct: row.quota_remaining_pct ?? null,
+    quotaUsed: row.quota_used ?? null,
+    quotaLimit: row.quota_limit ?? null,
+    quotaUnit: row.quota_unit || 'percent',
+    quotaResetsAt: row.quota_resets_at ?? null,
+    costTier: row.cost_tier || 'medium',
+    capabilities: parseJsonArray(row.capabilities_json || '[]'),
+  };
+  agent.quotaHealth = getQuotaHealth(agent);
+  return agent;
+}
+
+function formatClaim(row) {
+  return {
+    id: row.id,
+    agentId: row.agent_id,
+    agentName: row.agent_name ?? row.agent_id,
+    agentProvider: row.agent_provider ?? 'custom',
+    agentTask: row.agent_task ?? '',
+    workspace: row.workspace,
+    scope: row.scope,
+    reason: row.reason,
+    status: row.status,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    releasedAt: row.released_at ?? null,
+  };
+}
+
+function formatTask(row) {
+  return {
+    id: row.id,
+    workspace: row.workspace,
+    title: row.title,
+    description: row.description,
+    requiredRole: row.required_role,
+    requiredCapabilities: parseJsonArray(row.required_capabilities_json || '[]'),
+    scopes: parseJsonArray(row.scopes_json || '[]'),
+    estimatedUsagePct: row.estimated_usage_pct,
+    complexity: row.complexity || 'medium',
+    priority: row.priority || 'normal',
+    status: row.status,
+    assignedAgentId: row.assigned_agent_id ?? null,
+    assignedAgentName: row.assigned_agent_name ?? row.assigned_agent_id ?? null,
+    assignedAgentProvider: row.assigned_agent_provider ?? null,
+    assignmentReason: row.assignment_reason || '',
+    createdBy: row.created_by || 'user',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function formatReview(row) {
+  return {
+    id: row.id,
+    workItemId: row.work_item_id,
+    reviewerAgentId: row.reviewer_agent_id,
+    reviewerName: row.reviewer_name ?? row.reviewer_agent_id,
+    reviewerProvider: row.reviewer_provider ?? 'custom',
+    verdict: row.verdict,
+    notes: row.notes,
+    missingItems: parseJsonArray(row.missing_items_json),
+    createdAt: row.created_at,
+  };
+}
+
+function formatWorkItem(row, reviews = []) {
+  return {
+    id: row.id,
+    agentId: row.agent_id,
+    agentName: row.agent_name ?? row.agent_id,
+    agentProvider: row.agent_provider ?? 'custom',
+    workspace: row.workspace,
+    title: row.title,
+    summary: row.summary,
+    files: parseJsonArray(row.files_json),
+    checksRun: row.checks_run,
+    openQuestions: row.open_questions,
+    needsReview: Boolean(row.needs_review),
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    reviews,
+  };
+}
+
+function formatActivity(row) {
+  return {
+    id: row.id,
+    eventType: row.event_type,
+    agentId: row.agent_id,
+    workspace: row.workspace,
+    summary: row.summary,
+    metadata: parseJsonObject(row.metadata_json),
+    createdAt: row.created_at,
+  };
+}
+
+export function createHub({ dbPath, now = () => Date.now() } = {}) {
+  const { db, dbPath: resolvedDbPath } = openDatabase(dbPath);
+
+  function logEvent(eventType, agentId, workspace, summary, metadata = {}) {
+    db.prepare(
+      `INSERT INTO activity_log (event_type, agent_id, workspace, summary, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      eventType,
+      agentId,
+      normalizeWorkspace(workspace),
+      summary,
+      JSON.stringify(metadata),
+      nowIso(now())
+    );
+  }
+
+  function ensureAgentExists(agentId, workspace = DEFAULT_WORKSPACE) {
+    const existing = db.prepare('SELECT * FROM agents WHERE id = ?').get(agentId);
+    const ts = nowIso(now());
+    if (existing) {
+      db.prepare('UPDATE agents SET last_seen_at = ? WHERE id = ?').run(ts, agentId);
+      return existing;
+    }
+    const ws = normalizeWorkspace(workspace);
+    db.prepare(
+      `INSERT INTO agents (id, name, provider, role, status, current_task, workspace, checked_in_at, last_seen_at, ttl_seconds)
+       VALUES (?, ?, 'custom', 'general', 'active', '', ?, ?, ?, ?)`
+    ).run(agentId, agentId, ws, ts, ts, DEFAULT_AGENT_TTL_SECONDS);
+    return db.prepare('SELECT * FROM agents WHERE id = ?').get(agentId);
+  }
+
+  function sweepExpired() {
+    const currentMs = now();
+    const ts = nowIso(currentMs);
+
+    db.prepare(
+      `UPDATE claims
+       SET status = 'expired', released_at = ?
+       WHERE status = 'active' AND expires_at <= ?`
+    ).run(ts, ts);
+
+    const liveAgents = db
+      .prepare("SELECT id, last_seen_at, ttl_seconds FROM agents WHERE status != 'offline'")
+      .all();
+
+    for (const agent of liveAgents) {
+      const lastSeenMs = Date.parse(agent.last_seen_at);
+      const ttlMs = (agent.ttl_seconds || DEFAULT_AGENT_TTL_SECONDS) * 1000;
+      if (Number.isFinite(lastSeenMs) && currentMs - lastSeenMs >= ttlMs) {
+        db.prepare("UPDATE agents SET status = 'offline' WHERE id = ?").run(agent.id);
+        db.prepare(
+          `UPDATE claims
+           SET status = 'expired', released_at = ?
+           WHERE agent_id = ? AND status = 'active'`
+        ).run(ts, agent.id);
+      }
+    }
+  }
+
+  function getActiveClaims(workspace) {
+    const sql = workspace
+      ? `SELECT c.*, a.name AS agent_name, a.provider AS agent_provider, a.current_task AS agent_task
+         FROM claims c
+         LEFT JOIN agents a ON a.id = c.agent_id
+         WHERE c.status = 'active' AND c.workspace = ?
+         ORDER BY c.created_at DESC`
+      : `SELECT c.*, a.name AS agent_name, a.provider AS agent_provider, a.current_task AS agent_task
+         FROM claims c
+         LEFT JOIN agents a ON a.id = c.agent_id
+         WHERE c.status = 'active'
+         ORDER BY c.created_at DESC`;
+    const rows = workspace ? db.prepare(sql).all(workspace) : db.prepare(sql).all();
+    return rows.map(formatClaim);
+  }
+
+  function hydrateWorkItems(rows) {
+    if (!rows.length) return [];
+    const reviewStmt = db.prepare(
+      `SELECT r.*, a.name AS reviewer_name, a.provider AS reviewer_provider
+       FROM reviews r
+       LEFT JOIN agents a ON a.id = r.reviewer_agent_id
+       WHERE r.work_item_id = ?
+       ORDER BY r.created_at ASC`
+    );
+    return rows.map((row) => {
+      const reviews = reviewStmt.all(row.id).map(formatReview);
+      return formatWorkItem(row, reviews);
+    });
+  }
+
+  function checkIn({
+    agentId,
+    name,
+    provider = 'custom',
+    role = 'general',
+    status = 'active',
+    currentTask = '',
+    workspace = DEFAULT_WORKSPACE,
+    ttlSeconds = DEFAULT_AGENT_TTL_SECONDS,
+    quotaRemainingPct,
+    quotaUsed,
+    quotaLimit,
+    quotaUnit,
+    quotaResetsAt,
+    costTier,
+    capabilities,
+  }) {
+    sweepExpired();
+    const id = normalizeAgentId(agentId);
+    if (!VALID_AGENT_STATUSES.has(status)) {
+      throw new Error(`Invalid status "${status}". Expected one of: ${[...VALID_AGENT_STATUSES].join(', ')}`);
+    }
+    if (costTier && !VALID_COST_TIERS.has(costTier)) {
+      throw new Error(`Invalid costTier "${costTier}". Expected one of: ${[...VALID_COST_TIERS].join(', ')}`);
+    }
+
+    const ws = normalizeWorkspace(workspace);
+    const ts = nowIso(now());
+    const ttl = Math.max(60, Number(ttlSeconds) || DEFAULT_AGENT_TTL_SECONDS);
+    const displayName = (typeof name === 'string' && name.trim()) || id;
+    const computedPct = computeQuotaRemainingPct({ quotaRemainingPct, quotaUsed, quotaLimit, quotaUnit });
+
+    const existing = db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    const finalPct = computedPct !== null ? computedPct : existing?.quota_remaining_pct ?? null;
+    const finalUsed = quotaUsed !== undefined && quotaUsed !== '' ? Number(quotaUsed) : existing?.quota_used ?? null;
+    const finalLimit = quotaLimit !== undefined && quotaLimit !== '' ? Number(quotaLimit) : existing?.quota_limit ?? null;
+    const finalUnit = quotaUnit || existing?.quota_unit || 'percent';
+    const finalResetsAt = quotaResetsAt !== undefined ? quotaResetsAt || null : existing?.quota_resets_at ?? null;
+    const finalCostTier = costTier || existing?.cost_tier || 'medium';
+    const finalCapsJson =
+      capabilities !== undefined
+        ? JSON.stringify(normalizeStringList(capabilities))
+        : existing?.capabilities_json || '[]';
+
+    if (existing) {
+      db.prepare(
+        `UPDATE agents
+         SET name = ?, provider = ?, role = ?, status = ?, current_task = ?, workspace = ?,
+             last_seen_at = ?, ttl_seconds = ?, quota_remaining_pct = ?, quota_used = ?,
+             quota_limit = ?, quota_unit = ?, quota_resets_at = ?, cost_tier = ?, capabilities_json = ?
+         WHERE id = ?`
+      ).run(
+        displayName,
+        provider || existing.provider,
+        role || existing.role,
+        status,
+        currentTask ?? existing.current_task,
+        ws,
+        ts,
+        ttl,
+        finalPct,
+        finalUsed,
+        finalLimit,
+        finalUnit,
+        finalResetsAt,
+        finalCostTier,
+        finalCapsJson,
+        id
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO agents (
+           id, name, provider, role, status, current_task, workspace, checked_in_at, last_seen_at,
+           ttl_seconds, quota_remaining_pct, quota_used, quota_limit, quota_unit, quota_resets_at,
+           cost_tier, capabilities_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        displayName,
+        provider || 'custom',
+        role || 'general',
+        status,
+        currentTask || '',
+        ws,
+        ts,
+        ts,
+        ttl,
+        finalPct,
+        finalUsed,
+        finalLimit,
+        finalUnit,
+        finalResetsAt,
+        finalCostTier,
+        finalCapsJson
+      );
+    }
+
+    const quotaNote =
+      finalUnit === 'unlimited'
+        ? ' [unlimited]'
+        : finalPct !== null
+          ? ` [${finalPct}% quota left]`
+          : '';
+    const summary = currentTask
+      ? `${displayName} (${provider}) checked in [${status}]${quotaNote}: ${currentTask}`
+      : `${displayName} (${provider}) checked in [${status}]${quotaNote}`;
+    logEvent('check_in', id, ws, summary, {
+      provider,
+      role,
+      status,
+      currentTask,
+      quotaRemainingPct: finalPct,
+      costTier: finalCostTier,
+    });
+
+    const agent = formatAgent(db.prepare('SELECT * FROM agents WHERE id = ?').get(id));
+    const activeClaims = getActiveClaims(ws);
+    const pendingReviews = listWork({ workspace: ws, status: 'pending_review', excludeAgentId: id });
+    const assignedTasks = listTasks({ workspace: ws, assignedAgentId: id }).filter((t) => t.status !== 'done');
+    const otherActiveAgents = db
+      .prepare("SELECT * FROM agents WHERE workspace = ? AND status != 'offline' AND id != ? ORDER BY last_seen_at DESC")
+      .all(ws, id)
+      .map(formatAgent);
+
+    return {
+      agent,
+      context: {
+        otherActiveAgents,
+        activeClaims,
+        pendingReviewsForYou: pendingReviews,
+        yourAssignedTasks: assignedTasks,
+      },
+    };
+  }
+
+  function reportUsage({
+    agentId,
+    quotaRemainingPct,
+    quotaUsed,
+    quotaLimit,
+    quotaUnit,
+    quotaResetsAt,
+    costTier,
+    capabilities,
+    workspace,
+  }) {
+    sweepExpired();
+    const id = normalizeAgentId(agentId);
+    if (costTier && !VALID_COST_TIERS.has(costTier)) {
+      throw new Error(`Invalid costTier "${costTier}". Expected one of: ${[...VALID_COST_TIERS].join(', ')}`);
+    }
+
+    const existing = ensureAgentExists(id, workspace || DEFAULT_WORKSPACE);
+    const finalUnit = quotaUnit || existing.quota_unit || 'percent';
+    const computedPct = computeQuotaRemainingPct({
+      quotaRemainingPct,
+      quotaUsed,
+      quotaLimit,
+      quotaUnit: finalUnit,
+    });
+
+    if (computedPct === null && !costTier && capabilities === undefined && quotaResetsAt === undefined) {
+      throw new Error('Provide quotaRemainingPct, quotaUsed + quotaLimit, or quotaUnit="unlimited"');
+    }
+
+    const ts = nowIso(now());
+    const finalPct = computedPct !== null ? computedPct : existing.quota_remaining_pct;
+    const finalUsed = quotaUsed !== undefined && quotaUsed !== '' ? Number(quotaUsed) : existing.quota_used;
+    const finalLimit = quotaLimit !== undefined && quotaLimit !== '' ? Number(quotaLimit) : existing.quota_limit;
+    const finalResetsAt = quotaResetsAt !== undefined ? quotaResetsAt || null : existing.quota_resets_at;
+    const finalCostTier = costTier || existing.cost_tier || 'medium';
+    const finalCapsJson =
+      capabilities !== undefined
+        ? JSON.stringify(normalizeStringList(capabilities))
+        : existing.capabilities_json || '[]';
+
+    db.prepare(
+      `UPDATE agents
+       SET last_seen_at = ?, quota_remaining_pct = ?, quota_used = ?, quota_limit = ?,
+           quota_unit = ?, quota_resets_at = ?, cost_tier = ?, capabilities_json = ?
+       WHERE id = ?`
+    ).run(ts, finalPct, finalUsed, finalLimit, finalUnit, finalResetsAt, finalCostTier, finalCapsJson, id);
+
+    const agent = formatAgent(db.prepare('SELECT * FROM agents WHERE id = ?').get(id));
+    const isLow = agent.quotaHealth === 'low' || agent.quotaHealth === 'critical';
+    const assignedOpen = listTasks({ workspace: agent.workspace, assignedAgentId: id }).filter(
+      (t) => t.status === 'assigned' || t.status === 'in_progress'
+    );
+
+    const label =
+      agent.quotaUnit === 'unlimited'
+        ? 'unlimited quota'
+        : `${agent.quotaRemainingPct}% remaining${agent.quotaLimit ? ` (${agent.quotaUsed ?? 0}/${agent.quotaLimit} ${agent.quotaUnit})` : ''}`;
+
+    logEvent(
+      isLow ? 'low_quota_alert' : 'usage_updated',
+      id,
+      agent.workspace,
+      isLow
+        ? `Low quota alert: ${agent.name} has ${label}${assignedOpen.length ? ` with ${assignedOpen.length} open task(s) eligible for rebalance` : ''}`
+        : `${agent.name} reported ${label}`,
+      {
+        quotaRemainingPct: agent.quotaRemainingPct,
+        quotaHealth: agent.quotaHealth,
+        openAssignedTasks: assignedOpen.length,
+      }
+    );
+
+    return {
+      agent,
+      lowQuota: isLow,
+      openAssignedTasks: assignedOpen.length,
+    };
+  }
+
+  function checkOut({ agentId, releaseClaims = true, note = '' }) {
+    sweepExpired();
+    const id = normalizeAgentId(agentId);
+    const existing = db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    if (!existing) {
+      throw new Error(`Agent "${id}" not found`);
+    }
+    const ts = nowIso(now());
+    db.prepare("UPDATE agents SET status = 'offline', last_seen_at = ? WHERE id = ?").run(ts, id);
+
+    let releasedCount = 0;
+    if (releaseClaims) {
+      const res = db
+        .prepare(
+          `UPDATE claims
+           SET status = 'released', released_at = ?
+           WHERE agent_id = ? AND status = 'active'`
+        )
+        .run(ts, id);
+      releasedCount = Number(res.changes || 0);
+    }
+
+    const suffix = note ? ` — ${note}` : '';
+    logEvent(
+      'check_out',
+      id,
+      existing.workspace,
+      `${existing.name} checked out (released ${releasedCount} claim${releasedCount === 1 ? '' : 's'})${suffix}`,
+      { releasedCount, note }
+    );
+
+    return {
+      agent: formatAgent(db.prepare('SELECT * FROM agents WHERE id = ?').get(id)),
+      releasedCount,
+    };
+  }
+
+  function checkConflicts({ agentId, scope, scopes, workspace = DEFAULT_WORKSPACE }) {
+    sweepExpired();
+    const ws = normalizeWorkspace(workspace);
+    const requested = [];
+    if (typeof scope === 'string' && scope.trim()) requested.push(normalizeScope(scope));
+    if (Array.isArray(scopes)) {
+      for (const s of scopes) {
+        if (typeof s === 'string' && s.trim()) requested.push(normalizeScope(s));
+      }
+    }
+    if (!requested.length) {
+      throw new Error('At least one scope is required');
+    }
+
+    const activeClaims = getActiveClaims(ws);
+    const conflicts = [];
+    for (const reqScope of requested) {
+      for (const claim of activeClaims) {
+        if (agentId && claim.agentId === agentId) continue;
+        if (scopesOverlap(reqScope, claim.scope)) {
+          conflicts.push({
+            requestedScope: reqScope,
+            conflictingClaim: claim,
+          });
+        }
+      }
+    }
+
+    return {
+      hasConflicts: conflicts.length > 0,
+      conflicts,
+    };
+  }
+
+  function claimScope({
+    agentId,
+    scope,
+    scopes,
+    reason = '',
+    workspace = DEFAULT_WORKSPACE,
+    ttlSeconds = DEFAULT_CLAIM_TTL_SECONDS,
+    force = false,
+  }) {
+    sweepExpired();
+    const id = normalizeAgentId(agentId);
+    const ws = normalizeWorkspace(workspace);
+    ensureAgentExists(id, ws);
+
+    const requested = [];
+    if (typeof scope === 'string' && scope.trim()) requested.push(normalizeScope(scope));
+    if (Array.isArray(scopes)) {
+      for (const s of scopes) {
+        if (typeof s === 'string' && s.trim()) requested.push(normalizeScope(s));
+      }
+    }
+    const uniqueScopes = [...new Set(requested)];
+    if (!uniqueScopes.length) {
+      throw new Error('At least one scope is required');
+    }
+
+    const { hasConflicts, conflicts } = checkConflicts({ agentId: id, scopes: uniqueScopes, workspace: ws });
+    if (hasConflicts && !force) {
+      const holders = [...new Set(conflicts.map((c) => `${c.conflictingClaim.agentId} (${c.conflictingClaim.scope})`))];
+      logEvent(
+        'conflict_blocked',
+        id,
+        ws,
+        `Overlap prevented: ${id} tried to claim [${uniqueScopes.join(', ')}], blocked by ${holders.join(', ')}`,
+        { requestedScopes: uniqueScopes, conflicts }
+      );
+      return {
+        ok: false,
+        conflict: true,
+        conflicts,
+        message: `Scope overlap detected with ${holders.join(', ')}. Coordinate or wait until released.`,
+      };
+    }
+
+    const currentMs = now();
+    const ts = nowIso(currentMs);
+    const ttl = Math.max(60, Number(ttlSeconds) || DEFAULT_CLAIM_TTL_SECONDS);
+    const expiresAt = nowIso(currentMs + ttl * 1000);
+    const createdOrUpdated = [];
+
+    for (const normScope of uniqueScopes) {
+      const existingOwn = db
+        .prepare(
+          `SELECT id FROM claims
+           WHERE agent_id = ? AND workspace = ? AND scope = ? AND status = 'active'`
+        )
+        .get(id, ws, normScope);
+
+      if (existingOwn) {
+        db.prepare('UPDATE claims SET reason = ?, expires_at = ? WHERE id = ?').run(
+          reason || '',
+          expiresAt,
+          existingOwn.id
+        );
+        createdOrUpdated.push(existingOwn.id);
+      } else {
+        const claimId = makeId('clm');
+        db.prepare(
+          `INSERT INTO claims (id, agent_id, workspace, scope, reason, status, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`
+        ).run(claimId, id, ws, normScope, reason || '', ts, expiresAt);
+        createdOrUpdated.push(claimId);
+      }
+    }
+
+    logEvent(
+      'claim',
+      id,
+      ws,
+      `${id} claimed [${uniqueScopes.join(', ')}]${reason ? ` — ${reason}` : ''}`,
+      { scopes: uniqueScopes, reason, force, claimIds: createdOrUpdated }
+    );
+
+    const claims = createdOrUpdated.map((cid) =>
+      formatClaim(
+        db
+          .prepare(
+            `SELECT c.*, a.name AS agent_name, a.provider AS agent_provider, a.current_task AS agent_task
+             FROM claims c LEFT JOIN agents a ON a.id = c.agent_id
+             WHERE c.id = ?`
+          )
+          .get(cid)
+      )
+    );
+
+    return {
+      ok: true,
+      conflict: false,
+      claims,
+      overriddenConflicts: force ? conflicts : [],
+    };
+  }
+
+  function releaseScope({ claimId, agentId, scope, workspace, releaseAll = false }) {
+    sweepExpired();
+    const ts = nowIso(now());
+
+    if (claimId) {
+      const existing = db.prepare("SELECT * FROM claims WHERE id = ? AND status = 'active'").get(claimId);
+      if (!existing) {
+        return { releasedCount: 0, message: `Active claim "${claimId}" not found` };
+      }
+      db.prepare("UPDATE claims SET status = 'released', released_at = ? WHERE id = ?").run(ts, claimId);
+      logEvent(
+        'release',
+        existing.agent_id,
+        existing.workspace,
+        `${existing.agent_id} released scope [${existing.scope}]`,
+        { claimId, scope: existing.scope }
+      );
+      return { releasedCount: 1, scope: existing.scope };
+    }
+
+    const id = normalizeAgentId(agentId);
+    const ws = workspace ? normalizeWorkspace(workspace) : null;
+
+    if (releaseAll) {
+      const res = ws
+        ? db
+            .prepare("UPDATE claims SET status = 'released', released_at = ? WHERE agent_id = ? AND workspace = ? AND status = 'active'")
+            .run(ts, id, ws)
+        : db
+            .prepare("UPDATE claims SET status = 'released', released_at = ? WHERE agent_id = ? AND status = 'active'")
+            .run(ts, id);
+      const count = Number(res.changes || 0);
+      if (count > 0) {
+        logEvent('release', id, ws || DEFAULT_WORKSPACE, `${id} released all ${count} active claim(s)`, { releasedCount: count });
+      }
+      return { releasedCount: count };
+    }
+
+    if (!scope) {
+      throw new Error('Provide claimId, scope, or releaseAll=true');
+    }
+
+    const norm = normalizeScope(scope);
+    const res = ws
+      ? db
+          .prepare(
+            "UPDATE claims SET status = 'released', released_at = ? WHERE agent_id = ? AND workspace = ? AND scope = ? AND status = 'active'"
+          )
+          .run(ts, id, ws, norm)
+      : db
+          .prepare("UPDATE claims SET status = 'released', released_at = ? WHERE agent_id = ? AND scope = ? AND status = 'active'")
+          .run(ts, id, norm);
+    const count = Number(res.changes || 0);
+    if (count > 0) {
+      logEvent('release', id, ws || DEFAULT_WORKSPACE, `${id} released scope [${norm}]`, { scope: norm });
+    }
+    return { releasedCount: count, scope: norm };
+  }
+
+  function createTask({
+    title,
+    description = '',
+    requiredRole = '',
+    requiredCapabilities = [],
+    scopes = [],
+    estimatedUsagePct,
+    complexity = 'medium',
+    priority = 'normal',
+    workspace = DEFAULT_WORKSPACE,
+    createdBy = 'user',
+  }) {
+    sweepExpired();
+    if (typeof title !== 'string' || !title.trim()) {
+      throw new Error('title is required');
+    }
+    if (!VALID_COMPLEXITIES.has(complexity)) {
+      throw new Error(`Invalid complexity "${complexity}". Expected one of: ${[...VALID_COMPLEXITIES].join(', ')}`);
+    }
+    if (!VALID_PRIORITIES.has(priority)) {
+      throw new Error(`Invalid priority "${priority}". Expected one of: ${[...VALID_PRIORITIES].join(', ')}`);
+    }
+
+    const ws = normalizeWorkspace(workspace);
+    const ts = nowIso(now());
+    const taskId = makeId('tsk');
+    const cleanCaps = normalizeStringList(requiredCapabilities);
+    const cleanScopes = normalizeStringList(scopes, normalizeScope);
+    const estUsage = resolveEstimatedUsagePct(estimatedUsagePct, complexity);
+
+    db.prepare(
+      `INSERT INTO tasks (
+         id, workspace, title, description, required_role, required_capabilities_json, scopes_json,
+         estimated_usage_pct, complexity, priority, status, assigned_agent_id, assignment_reason,
+         created_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, '', ?, ?, ?)`
+    ).run(
+      taskId,
+      ws,
+      title.trim(),
+      description.trim(),
+      requiredRole.trim(),
+      JSON.stringify(cleanCaps),
+      JSON.stringify(cleanScopes),
+      estUsage,
+      complexity,
+      priority,
+      createdBy || 'user',
+      ts,
+      ts
+    );
+
+    logEvent(
+      'task_created',
+      createdBy || 'user',
+      ws,
+      `Queued task "${title.trim()}" [${priority}, ${complexity}, ~${estUsage}% est. usage]`,
+      { taskId, priority, complexity, estimatedUsagePct: estUsage, requiredRole }
+    );
+
+    const row = db
+      .prepare(
+        `SELECT t.*, a.name AS assigned_agent_name, a.provider AS assigned_agent_provider
+         FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id
+         WHERE t.id = ?`
+      )
+      .get(taskId);
+
+    return { task: formatTask(row) };
+  }
+
+  function listTasks({ workspace, status, assignedAgentId, limit = 100 } = {}) {
+    sweepExpired();
+    const clauses = [];
+    const params = [];
+
+    if (workspace && workspace !== 'all') {
+      clauses.push('t.workspace = ?');
+      params.push(normalizeWorkspace(workspace));
+    }
+    if (status) {
+      clauses.push('t.status = ?');
+      params.push(status);
+    }
+    if (assignedAgentId) {
+      clauses.push('t.assigned_agent_id = ?');
+      params.push(assignedAgentId);
+    }
+
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT t.*, a.name AS assigned_agent_name, a.provider AS assigned_agent_provider
+         FROM tasks t
+         LEFT JOIN agents a ON a.id = t.assigned_agent_id
+         ${where}
+         ORDER BY CASE t.status WHEN 'queued' THEN 0 WHEN 'assigned' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END,
+                  CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+                  t.created_at ASC
+         LIMIT ?`
+      )
+      .all(...params, Math.max(1, Math.min(200, Number(limit) || 100)));
+
+    return rows.map(formatTask);
+  }
+
+  function updateTask({ taskId, status, assignedAgentId, assignmentReason }) {
+    sweepExpired();
+    if (typeof taskId !== 'string' || !taskId.trim()) {
+      throw new Error('taskId is required');
+    }
+    const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId.trim());
+    if (!existing) {
+      throw new Error(`Task "${taskId}" not found`);
+    }
+    const nextStatus = status || existing.status;
+    if (!VALID_TASK_STATUSES.has(nextStatus)) {
+      throw new Error(`Invalid task status "${nextStatus}". Expected one of: ${[...VALID_TASK_STATUSES].join(', ')}`);
+    }
+
+    const nextAgent =
+      assignedAgentId === null
+        ? null
+        : assignedAgentId !== undefined
+          ? assignedAgentId
+          : nextStatus === 'queued'
+            ? null
+            : existing.assigned_agent_id;
+
+    if (nextAgent) {
+      ensureAgentExists(nextAgent, existing.workspace);
+    }
+
+    const ts = nowIso(now());
+    const nextReason = assignmentReason !== undefined ? assignmentReason : existing.assignment_reason;
+    db.prepare(
+      `UPDATE tasks SET status = ?, assigned_agent_id = ?, assignment_reason = ?, updated_at = ? WHERE id = ?`
+    ).run(nextStatus, nextAgent, nextReason, ts, existing.id);
+
+    logEvent(
+      'task_updated',
+      nextAgent || 'system',
+      existing.workspace,
+      `Task "${existing.title}" marked ${nextStatus}${nextAgent ? ` (${nextAgent})` : ''}`,
+      { taskId: existing.id, status: nextStatus, assignedAgentId: nextAgent }
+    );
+
+    const row = db
+      .prepare(
+        `SELECT t.*, a.name AS assigned_agent_name, a.provider AS assigned_agent_provider
+         FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id
+         WHERE t.id = ?`
+      )
+      .get(existing.id);
+
+    return { task: formatTask(row) };
+  }
+
+  function distributeTasks({ workspace, reservePct = 10, autoClaim = true, excludeAgentIds = [] } = {}) {
+    sweepExpired();
+    const wsFilter = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
+
+    // Group queued tasks by workspace so routing stays isolated per project
+    const queuedTasks = listTasks({ workspace: wsFilter || undefined, status: 'queued', limit: 200 });
+    const byWorkspace = new Map();
+    for (const task of queuedTasks) {
+      if (!byWorkspace.has(task.workspace)) byWorkspace.set(task.workspace, []);
+      byWorkspace.get(task.workspace).push(task);
+    }
+
+    const assignedResults = [];
+    const unassignedResults = [];
+    const excludeSet = new Set(excludeAgentIds);
+
+    for (const [ws, wsTasks] of byWorkspace.entries()) {
+      const wsAgents = db
+        .prepare("SELECT * FROM agents WHERE workspace = ? AND status IN ('active', 'idle')")
+        .all(ws)
+        .map(formatAgent);
+      const wsClaims = getActiveClaims(ws);
+
+      const existingAssignedCounts = new Map();
+      const openTasks = db
+        .prepare("SELECT assigned_agent_id FROM tasks WHERE workspace = ? AND status IN ('assigned', 'in_progress') AND assigned_agent_id IS NOT NULL")
+        .all(ws);
+      for (const row of openTasks) {
+        existingAssignedCounts.set(row.assigned_agent_id, (existingAssignedCounts.get(row.assigned_agent_id) || 0) + 1);
+      }
+
+      const plan = planDistribution({
+        tasks: wsTasks,
+        agents: wsAgents,
+        activeClaims: wsClaims,
+        existingAssignedCounts,
+        excludeAgentIds: excludeSet,
+        reservePct: Number(reservePct) || 0,
+      });
+
+      const ts = nowIso(now());
+      for (const item of plan.assignments) {
+        db.prepare(
+          `UPDATE tasks
+           SET status = 'assigned', assigned_agent_id = ?, assignment_reason = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(item.agent.id, item.reason, ts, item.task.id);
+
+        if (autoClaim && item.task.scopes.length) {
+          claimScope({
+            agentId: item.agent.id,
+            scopes: item.task.scopes,
+            reason: `Auto-claimed for task ${item.task.id}: ${item.task.title}`,
+            workspace: ws,
+          });
+        }
+
+        logEvent(
+          'task_distributed',
+          item.agent.id,
+          ws,
+          `Routed "${item.task.title}" → ${item.agent.name} (${item.reason})`,
+          {
+            taskId: item.task.id,
+            agentId: item.agent.id,
+            score: item.score,
+            projectedRemainingAfterPct: item.projectedRemainingAfterPct,
+          }
+        );
+
+        const updatedRow = db
+          .prepare(
+            `SELECT t.*, a.name AS assigned_agent_name, a.provider AS assigned_agent_provider
+             FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id
+             WHERE t.id = ?`
+          )
+          .get(item.task.id);
+
+        assignedResults.push({
+          task: formatTask(updatedRow),
+          agent: item.agent,
+          score: item.score,
+          projectedRemainingAfterPct: item.projectedRemainingAfterPct,
+          reason: item.reason,
+        });
+      }
+
+      for (const u of plan.unassigned) {
+        unassignedResults.push(u);
+      }
+    }
+
+    return {
+      assignedCount: assignedResults.length,
+      unassignedCount: unassignedResults.length,
+      assigned: assignedResults,
+      unassigned: unassignedResults,
+    };
+  }
+
+  function rebalanceTasks({ fromAgentId, workspace, reservePct = 10, autoClaim = true } = {}) {
+    sweepExpired();
+    const wsFilter = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
+
+    // Determine which low-quota agent(s) to offload from
+    let sourceAgentIds = [];
+    if (fromAgentId) {
+      sourceAgentIds = [normalizeAgentId(fromAgentId)];
+    } else {
+      const agents = wsFilter
+        ? db.prepare("SELECT * FROM agents WHERE workspace = ? AND status != 'offline'").all(wsFilter).map(formatAgent)
+        : db.prepare("SELECT * FROM agents WHERE status != 'offline'").all().map(formatAgent);
+      sourceAgentIds = agents
+        .filter((a) => a.quotaHealth === 'low' || a.quotaHealth === 'critical')
+        .map((a) => a.id);
+    }
+
+    if (!sourceAgentIds.length) {
+      return { rebalancedFrom: [], requeuedCount: 0, assignedCount: 0, unassignedCount: 0, assigned: [], unassigned: [] };
+    }
+
+    const ts = nowIso(now());
+    let requeuedCount = 0;
+
+    for (const srcId of sourceAgentIds) {
+      const movable = listTasks({ workspace: wsFilter || undefined, assignedAgentId: srcId }).filter(
+        (t) => t.status === 'assigned' || t.status === 'in_progress'
+      );
+
+      for (const task of movable) {
+        db.prepare(
+          `UPDATE tasks
+           SET status = 'queued', assigned_agent_id = NULL, assignment_reason = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(`Rebalanced off ${srcId} (low quota)`, ts, task.id);
+
+        // Release matching claims held by the outgoing agent so the receiving agent can claim them cleanly
+        for (const s of task.scopes) {
+          releaseScope({ agentId: srcId, scope: s, workspace: task.workspace });
+        }
+        requeuedCount++;
+      }
+    }
+
+    const dist = distributeTasks({
+      workspace: wsFilter || undefined,
+      reservePct,
+      autoClaim,
+      excludeAgentIds: sourceAgentIds,
+    });
+
+    return {
+      rebalancedFrom: sourceAgentIds,
+      requeuedCount,
+      ...dist,
+    };
+  }
+
+  function submitWork({
+    agentId,
+    title,
+    summary,
+    files = [],
+    checksRun = '',
+    openQuestions = '',
+    needsReview = true,
+    workspace = DEFAULT_WORKSPACE,
+    releaseClaims = true,
+  }) {
+    sweepExpired();
+    const id = normalizeAgentId(agentId);
+    if (typeof title !== 'string' || !title.trim()) {
+      throw new Error('title is required');
+    }
+    if (typeof summary !== 'string' || !summary.trim()) {
+      throw new Error('summary is required');
+    }
+
+    const ws = normalizeWorkspace(workspace);
+    ensureAgentExists(id, ws);
+    const ts = nowIso(now());
+    const workId = makeId('wrk');
+    const cleanFiles = Array.isArray(files)
+      ? files.filter((f) => typeof f === 'string' && f.trim()).map((f) => normalizeScope(f))
+      : [];
+    const status = needsReview ? 'pending_review' : 'completed';
+
+    db.prepare(
+      `INSERT INTO work_items (id, agent_id, workspace, title, summary, files_json, checks_run, open_questions, needs_review, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      workId,
+      id,
+      ws,
+      title.trim(),
+      summary.trim(),
+      JSON.stringify(cleanFiles),
+      checksRun || '',
+      openQuestions || '',
+      needsReview ? 1 : 0,
+      status,
+      ts,
+      ts
+    );
+
+    let releasedClaims = 0;
+    if (releaseClaims) {
+      const res = db
+        .prepare(
+          `UPDATE claims
+           SET status = 'released', released_at = ?
+           WHERE agent_id = ? AND workspace = ? AND status = 'active'`
+        )
+        .run(ts, id, ws);
+      releasedClaims = Number(res.changes || 0);
+    }
+
+    logEvent(
+      'work_submitted',
+      id,
+      ws,
+      `${id} submitted "${title.trim()}" (${needsReview ? 'awaiting peer review' : 'completed'})`,
+      { workItemId: workId, files: cleanFiles, needsReview, releasedClaims }
+    );
+
+    const row = db
+      .prepare(
+        `SELECT w.*, a.name AS agent_name, a.provider AS agent_provider
+         FROM work_items w LEFT JOIN agents a ON a.id = w.agent_id
+         WHERE w.id = ?`
+      )
+      .get(workId);
+
+    return {
+      workItem: formatWorkItem(row, []),
+      releasedClaims,
+    };
+  }
+
+  function listWork({ workspace, status, excludeAgentId, limit = 50 } = {}) {
+    sweepExpired();
+    const clauses = [];
+    const params = [];
+
+    if (workspace) {
+      clauses.push('w.workspace = ?');
+      params.push(normalizeWorkspace(workspace));
+    }
+    if (status) {
+      clauses.push('w.status = ?');
+      params.push(status);
+    }
+    if (excludeAgentId) {
+      clauses.push('w.agent_id != ?');
+      params.push(excludeAgentId);
+    }
+
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT w.*, a.name AS agent_name, a.provider AS agent_provider
+         FROM work_items w
+         LEFT JOIN agents a ON a.id = w.agent_id
+         ${where}
+         ORDER BY w.updated_at DESC
+         LIMIT ?`
+      )
+      .all(...params, Math.max(1, Math.min(200, Number(limit) || 50)));
+
+    return hydrateWorkItems(rows);
+  }
+
+  function submitReview({ workItemId, reviewerAgentId, verdict, notes, missingItems = [] }) {
+    sweepExpired();
+    if (typeof workItemId !== 'string' || !workItemId.trim()) {
+      throw new Error('workItemId is required');
+    }
+    const reviewerId = normalizeAgentId(reviewerAgentId);
+    if (!VALID_VERDICTS.has(verdict)) {
+      throw new Error(`Invalid verdict "${verdict}". Expected one of: ${[...VALID_VERDICTS].join(', ')}`);
+    }
+    if (typeof notes !== 'string' || !notes.trim()) {
+      throw new Error('Review notes are required');
+    }
+
+    const workRow = db.prepare('SELECT * FROM work_items WHERE id = ?').get(workItemId.trim());
+    if (!workRow) {
+      throw new Error(`Work item "${workItemId}" not found`);
+    }
+
+    if (workRow.agent_id === reviewerId && verdict !== 'comment') {
+      throw new Error(
+        `Self-review blocked: "${reviewerId}" authored "${workRow.id}". A different agent must approve or request changes.`
+      );
+    }
+
+    ensureAgentExists(reviewerId, workRow.workspace);
+    const ts = nowIso(now());
+    const reviewId = makeId('rev');
+    const cleanMissing = Array.isArray(missingItems)
+      ? missingItems.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
+      : [];
+
+    db.prepare(
+      `INSERT INTO reviews (id, work_item_id, reviewer_agent_id, verdict, notes, missing_items_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(reviewId, workRow.id, reviewerId, verdict, notes.trim(), JSON.stringify(cleanMissing), ts);
+
+    let nextStatus = workRow.status;
+    if (verdict === 'approved') nextStatus = 'approved';
+    if (verdict === 'changes_requested') nextStatus = 'changes_requested';
+
+    db.prepare('UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, ts, workRow.id);
+
+    const verdictLabel = verdict.replace('_', ' ');
+    logEvent(
+      'review_submitted',
+      reviewerId,
+      workRow.workspace,
+      `${reviewerId} marked "${workRow.title}" as ${verdictLabel}${cleanMissing.length ? ` (${cleanMissing.length} missed item${cleanMissing.length === 1 ? '' : 's'} flagged)` : ''}`,
+      { workItemId: workRow.id, reviewId, verdict, missingItems: cleanMissing }
+    );
+
+    const updatedWorkRow = db
+      .prepare(
+        `SELECT w.*, a.name AS agent_name, a.provider AS agent_provider
+         FROM work_items w LEFT JOIN agents a ON a.id = w.agent_id
+         WHERE w.id = ?`
+      )
+      .get(workRow.id);
+    const workItem = hydrateWorkItems([updatedWorkRow])[0];
+    const review = workItem.reviews.find((r) => r.id === reviewId);
+
+    return { review, workItem };
+  }
+
+  function getStateVersion() {
+    const row = db
+      .prepare(
+        `SELECT
+          COALESCE((SELECT MAX(id) FROM activity_log), 0) AS max_activity_id,
+          (SELECT COUNT(*) FROM claims WHERE status = 'active') AS active_claims,
+          (SELECT COUNT(*) FROM agents WHERE status != 'offline') AS active_agents,
+          (SELECT COUNT(*) FROM tasks) AS task_count,
+          (SELECT COUNT(*) FROM work_items) AS work_count`
+      )
+      .get();
+    return `${row.max_activity_id}:${row.active_claims}:${row.active_agents}:${row.task_count}:${row.work_count}`;
+  }
+
+  function getBoard({ workspace, includeOffline = true, activityLimit = 40 } = {}) {
+    sweepExpired();
+    const wsFilter = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
+
+    const workspacesRows = db
+      .prepare(
+        `SELECT DISTINCT workspace FROM (
+           SELECT workspace FROM agents
+           UNION SELECT workspace FROM claims
+           UNION SELECT workspace FROM tasks
+           UNION SELECT workspace FROM work_items
+           UNION SELECT workspace FROM activity_log
+         ) ORDER BY workspace ASC`
+      )
+      .all();
+    const workspaces = workspacesRows.map((r) => r.workspace);
+
+    const agentClauses = [];
+    const agentParams = [];
+    if (wsFilter) {
+      agentClauses.push('workspace = ?');
+      agentParams.push(wsFilter);
+    }
+    if (!includeOffline) {
+      agentClauses.push("status != 'offline'");
+    }
+    const agentsSql = `SELECT * FROM agents ${agentClauses.length ? 'WHERE ' + agentClauses.join(' AND ') : ''} ORDER BY CASE status WHEN 'blocked' THEN 0 WHEN 'active' THEN 1 WHEN 'idle' THEN 2 ELSE 3 END, last_seen_at DESC`;
+    const agents = db.prepare(agentsSql).all(...agentParams).map(formatAgent);
+
+    const claims = getActiveClaims(wsFilter);
+    const tasks = listTasks({ workspace: wsFilter || undefined, limit: 100 });
+    const workItems = listWork({ workspace: wsFilter || undefined, limit: 60 });
+
+    const activityRows = wsFilter
+      ? db
+          .prepare('SELECT * FROM activity_log WHERE workspace = ? ORDER BY id DESC LIMIT ?')
+          .all(wsFilter, activityLimit)
+      : db.prepare('SELECT * FROM activity_log ORDER BY id DESC LIMIT ?').all(activityLimit);
+    const activity = activityRows.map(formatActivity);
+
+    const conflictsPreventedRow = wsFilter
+      ? db
+          .prepare("SELECT COUNT(*) AS count FROM activity_log WHERE event_type = 'conflict_blocked' AND workspace = ?")
+          .get(wsFilter)
+      : db.prepare("SELECT COUNT(*) AS count FROM activity_log WHERE event_type = 'conflict_blocked'").get();
+
+    const pendingReviews = workItems.filter((w) => w.status === 'pending_review');
+    const changesRequested = workItems.filter((w) => w.status === 'changes_requested');
+    const blockedAgents = agents.filter((a) => a.status === 'blocked');
+    const lowQuotaAgents = agents.filter(
+      (a) => a.status !== 'offline' && (a.quotaHealth === 'low' || a.quotaHealth === 'critical')
+    );
+    const queuedTasks = tasks.filter((t) => t.status === 'queued');
+
+    const openMissingItems = [];
+    for (const item of changesRequested) {
+      const latestReview = [...item.reviews].reverse().find((r) => r.verdict === 'changes_requested');
+      if (latestReview?.missingItems?.length) {
+        for (const missing of latestReview.missingItems) {
+          openMissingItems.push({
+            workItemId: item.id,
+            workTitle: item.title,
+            flaggedBy: latestReview.reviewerAgentId,
+            item: missing,
+          });
+        }
+      }
+    }
+
+    return {
+      workspace: wsFilter || 'all',
+      workspaces,
+      version: getStateVersion(),
+      stats: {
+        activeAgents: agents.filter((a) => a.status !== 'offline').length,
+        totalAgents: agents.length,
+        activeClaims: claims.length,
+        queuedTasks: queuedTasks.length,
+        assignedTasks: tasks.filter((t) => t.status === 'assigned' || t.status === 'in_progress').length,
+        lowQuotaAgents: lowQuotaAgents.length,
+        pendingReviews: pendingReviews.length,
+        changesRequested: changesRequested.length,
+        approvedWork: workItems.filter((w) => w.status === 'approved').length,
+        conflictsPrevented: Number(conflictsPreventedRow?.count || 0),
+      },
+      attention: {
+        lowQuotaAgents: lowQuotaAgents.map((a) => ({
+          id: a.id,
+          name: a.name,
+          quotaRemainingPct: a.quotaRemainingPct,
+          quotaResetsAt: a.quotaResetsAt,
+        })),
+        queuedTasks: queuedTasks.map((t) => ({ id: t.id, title: t.title, priority: t.priority })),
+        pendingReviews: pendingReviews.map((w) => ({ id: w.id, title: w.title, agentId: w.agentId })),
+        changesRequested: changesRequested.map((w) => ({ id: w.id, title: w.title, agentId: w.agentId })),
+        blockedAgents: blockedAgents.map((a) => ({ id: a.id, name: a.name, currentTask: a.currentTask })),
+        openMissingItems,
+      },
+      agents,
+      claims,
+      tasks,
+      workItems,
+      activity,
+    };
+  }
+
+  function seedDemo() {
+    const ws = 'acme-webapp';
+    const resetSoon = nowIso(now() + 2 * 60 * 60 * 1000);
+    const resetTomorrow = nowIso(now() + 18 * 60 * 60 * 1000);
+
+    checkIn({
+      agentId: 'claude-backend',
+      name: 'Claude Code (Backend)',
+      provider: 'claude-code',
+      role: 'backend',
+      status: 'active',
+      currentTask: 'Implementing JWT refresh tokens and session revocation',
+      workspace: ws,
+      quotaRemainingPct: 12,
+      quotaUsed: 44,
+      quotaLimit: 50,
+      quotaUnit: 'requests',
+      quotaResetsAt: resetSoon,
+      costTier: 'high',
+      capabilities: ['backend', 'architecture', 'security'],
+    });
+    checkIn({
+      agentId: 'cursor-frontend',
+      name: 'Cursor (Frontend)',
+      provider: 'cursor',
+      role: 'frontend',
+      status: 'active',
+      currentTask: 'Building login & account security settings page',
+      workspace: ws,
+      quotaRemainingPct: 68,
+      quotaUsed: 160,
+      quotaLimit: 500,
+      quotaUnit: 'requests',
+      quotaResetsAt: resetTomorrow,
+      costTier: 'medium',
+      capabilities: ['frontend', 'ui', 'tests'],
+    });
+    checkIn({
+      agentId: 'antigravity-qa',
+      name: 'Antigravity (Reviewer)',
+      provider: 'antigravity',
+      role: 'reviewer',
+      status: 'active',
+      currentTask: 'Auditing completed handoffs and checking edge cases',
+      workspace: ws,
+      quotaRemainingPct: 86,
+      quotaUnit: 'percent',
+      quotaResetsAt: resetTomorrow,
+      costTier: 'medium',
+      capabilities: ['reviewer', 'backend', 'security', 'tests'],
+    });
+    checkIn({
+      agentId: 'qwen-local',
+      name: 'Local Qwen (LM Studio)',
+      provider: 'lm-studio',
+      role: 'docs',
+      status: 'idle',
+      currentTask: 'Standing by for summaries, docs, and boilerplate generation',
+      workspace: ws,
+      quotaUnit: 'unlimited',
+      costTier: 'free',
+      capabilities: ['docs', 'summaries', 'boilerplate', 'tests'],
+    });
+
+    claimScope({
+      agentId: 'claude-backend',
+      scopes: ['src/auth/**', 'src/db/sessions.sql'],
+      reason: 'Auth token rotation and session table',
+      workspace: ws,
+    });
+    claimScope({
+      agentId: 'cursor-frontend',
+      scopes: ['src/components/auth/*', 'src/pages/settings.tsx'],
+      reason: 'Login form and security settings UI',
+      workspace: ws,
+    });
+
+    // Demonstrate overlap prevention
+    claimScope({
+      agentId: 'cursor-frontend',
+      scope: 'src/auth/token.ts',
+      reason: 'Wanted to tweak token response shape',
+      workspace: ws,
+    });
+
+    // Queue workflow tasks ready to be auto-distributed by remaining usage & fit
+    createTask({
+      title: 'Generate API changelog and onboarding docs',
+      description: 'Draft release notes and update README examples for the new auth endpoints.',
+      requiredRole: 'docs',
+      requiredCapabilities: ['docs'],
+      scopes: ['docs/auth.md'],
+      complexity: 'light',
+      priority: 'normal',
+      workspace: ws,
+    });
+    createTask({
+      title: 'Add rate limiter and reuse detection tests',
+      description: 'Write integration tests covering refresh token replay and rate limits.',
+      requiredRole: 'reviewer',
+      requiredCapabilities: ['tests', 'security'],
+      scopes: ['test/auth-security.test.ts'],
+      complexity: 'heavy',
+      priority: 'high',
+      workspace: ws,
+    });
+    createTask({
+      title: 'Add mobile responsive drawer to settings UI',
+      description: 'Ensure the sessions management drawer works cleanly at 375px width.',
+      requiredRole: 'frontend',
+      requiredCapabilities: ['frontend', 'ui'],
+      scopes: ['src/components/auth/Drawer.tsx'],
+      complexity: 'medium',
+      priority: 'normal',
+      workspace: ws,
+    });
+
+    const { workItem: authWork } = submitWork({
+      agentId: 'claude-backend',
+      title: 'Add JWT refresh rotation & logout revocation',
+      summary: 'Implemented rotating refresh tokens stored as SHA-256 hashes in sessions table, plus POST /api/auth/logout endpoint.',
+      files: ['src/auth/token.ts', 'src/auth/routes.ts', 'src/db/sessions.sql'],
+      checksRun: 'npm test (42 passed), typecheck clean',
+      openQuestions: 'Should /api/auth/refresh also rotate CSRF cookies on mobile clients?',
+      needsReview: true,
+      workspace: ws,
+      releaseClaims: false,
+    });
+
+    submitReview({
+      workItemId: authWork.id,
+      reviewerAgentId: 'antigravity-qa',
+      verdict: 'changes_requested',
+      notes: 'Token rotation logic looks solid, but two security gaps were caught before merge.',
+      missingItems: [
+        'Add rate limiting on POST /api/auth/refresh to prevent brute-force token probing',
+        'Invalidate entire token family when reuse of a rotated token is detected',
+      ],
+    });
+
+    submitWork({
+      agentId: 'cursor-frontend',
+      title: 'Build account security settings UI',
+      summary: 'Added active sessions table, sign-out-all button, and inline error states matching design tokens.',
+      files: ['src/components/auth/SessionsList.tsx', 'src/pages/settings.tsx'],
+      checksRun: 'vite build succeeded, responsive check at 375px & 1440px',
+      openQuestions: 'Needs backend pagination if a user has >50 historical sessions.',
+      needsReview: true,
+      workspace: ws,
+      releaseClaims: false,
+    });
+
+    return getBoard({ workspace: ws });
+  }
+
+  return {
+    dbPath: resolvedDbPath,
+    close: () => db.close(),
+    sweepExpired,
+    checkIn,
+    reportUsage,
+    checkOut,
+    checkConflicts,
+    claimScope,
+    releaseScope,
+    createTask,
+    listTasks,
+    updateTask,
+    distributeTasks,
+    rebalanceTasks,
+    submitWork,
+    listWork,
+    submitReview,
+    getBoard,
+    getStateVersion,
+    seedDemo,
+  };
+}

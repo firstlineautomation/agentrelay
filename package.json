@@ -1,0 +1,27 @@
+{
+  "name": "agentrelay",
+  "version": "0.1.0",
+  "description": "Single point of contact for AI agents to check in, claim scopes to prevent overlap, hand off work, and peer-review each other.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "agentrelay": "./bin/agentrelay.mjs"
+  },
+  "scripts": {
+    "start": "node bin/agentrelay.mjs serve",
+    "mcp": "node bin/agentrelay.mjs mcp",
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "multi-agent",
+    "coordination",
+    "code-review",
+    "developer-tools",
+    "sqlite"
+  ]
+}
