@@ -1328,6 +1328,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
 
   function seedDemo() {
     const ws = 'acme-webapp';
+    // Reset prior demo workspace rows so clicking "Load sample fleet" stays idempotent
+    db.prepare('DELETE FROM tasks WHERE workspace = ?').run(ws);
+    db.prepare('DELETE FROM work_items WHERE workspace = ?').run(ws);
+    db.prepare('DELETE FROM claims WHERE workspace = ?').run(ws);
+
     const resetSoon = nowIso(now() + 2 * 60 * 60 * 1000);
     const resetTomorrow = nowIso(now() + 18 * 60 * 60 * 1000);
 

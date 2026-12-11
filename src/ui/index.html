@@ -3,834 +3,1410 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgentRelay — Multi-Agent Coordination &amp; Quota Hub</title>
+  <title>AgentRelay: Multi-Agent Dispatch &amp; Quota Desk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0b0e14;
-      --surface: #121722;
-      --surface-2: #182030;
-      --border: #253047;
-      --text: #e6edf7;
-      --muted: #8b9bb4;
-      --accent: #60a5fa;
-      --accent-soft: rgba(96, 165, 250, 0.14);
-      --green: #34d399;
-      --green-soft: rgba(52, 211, 153, 0.14);
-      --amber: #fbbf24;
-      --amber-soft: rgba(251, 191, 36, 0.15);
-      --orange: #fb923c;
-      --orange-soft: rgba(251, 146, 60, 0.16);
-      --red: #f87171;
-      --red-soft: rgba(248, 113, 113, 0.16);
-      --purple: #a78bfa;
-      --purple-soft: rgba(167, 139, 250, 0.15);
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --bg: #f4f5f2;
+      --surface: #ffffff;
+      --surface-subtle: #f8f9f7;
+      --surface-tint: #eef0ec;
+      --border: #d9dde2;
+      --border-strong: #bfc5cd;
+      --ink: #111418;
+      --ink-secondary: #4c5561;
+      --ink-muted: #5d6673;
+      --accent: #d9461f;
+      --accent-hover: #bd3815;
+      --accent-soft: #fdf0ec;
+      --green: #166534;
+      --green-bar: #15803d;
+      --amber: #9a5404;
+      --amber-bar: #d97706;
+      --red: #b91c1c;
+      --red-soft: #fef2f2;
+      --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      /* Strict 3-size body scale (navbar wordmark & page title exempt) */
+      --text-heading: 1.125rem;
+      --text-body: 0.9375rem;
+      --text-sm: 0.8125rem;
     }
 
-    * { box-sizing: border-box; }
+    * {
+      box-sizing: border-box;
+    }
 
-    body {
+    html, body {
       margin: 0;
+      padding: 0;
       background: var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 14px;
-      line-height: 1.45;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
 
-    header {
+    button, input, select, textarea {
+      font-family: inherit;
+      font-size: var(--text-sm);
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+    }
+
+    /* Masthead */
+    .masthead {
       position: sticky;
       top: 0;
-      z-index: 20;
-      background: rgba(11, 14, 20, 0.92);
-      backdrop-filter: blur(10px);
+      z-index: 30;
+      background: rgba(244, 245, 242, 0.94);
+      backdrop-filter: blur(8px);
       border-bottom: 1px solid var(--border);
-      padding: 12px 24px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
     }
 
-    .brand { display: flex; align-items: center; gap: 10px; }
-
-    .brand-mark {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
-      display: grid;
-      place-items: center;
-      font-weight: 800;
-      font-size: 15px;
-      color: #fff;
-    }
-
-    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
-    .brand span { display: block; font-size: 12px; color: var(--muted); }
-
-    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-    .live-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      background: var(--green-soft);
-      color: var(--green);
-      border: 1px solid rgba(52, 211, 153, 0.3);
-    }
-
-    .live-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--green);
-      animation: pulse 2s infinite;
-    }
-
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.35; }
-    }
-
-    select, input, textarea, button { font-family: inherit; font-size: 13px; }
-
-    select, input, textarea {
-      background: var(--surface-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 7px 10px;
-      outline: none;
-    }
-
-    select:focus, input:focus, textarea:focus { border-color: var(--accent); }
-
-    button {
-      background: var(--surface-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 7px 12px;
-      cursor: pointer;
-      font-weight: 600;
-      transition: background 0.15s, border-color 0.15s;
-    }
-
-    button:hover { background: #222d43; border-color: #3a4c6e; }
-    button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
-    button.primary:hover { background: #1d4ed8; }
-    button.accent { background: rgba(139, 92, 246, 0.2); border-color: rgba(167, 139, 250, 0.45); color: #ddd6fe; }
-    button.accent:hover { background: rgba(139, 92, 246, 0.32); }
-    button.small { padding: 4px 8px; font-size: 12px; }
-    button.danger { color: var(--red); border-color: rgba(248, 113, 113, 0.35); background: var(--red-soft); }
-
-    main {
+    .masthead-inner {
       max-width: 1440px;
       margin: 0 auto;
-      padding: 20px 24px 48px;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-
-    .attention-banner {
-      background: linear-gradient(90deg, rgba(251, 191, 36, 0.12), rgba(248, 113, 113, 0.1));
-      border: 1px solid rgba(251, 191, 36, 0.35);
-      border-radius: 12px;
-      padding: 12px 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .attention-banner h2 {
-      margin: 0;
-      font-size: 13px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--amber);
-    }
-
-    .attention-list { margin: 0; padding-left: 18px; color: var(--text); }
-
-    .kpis {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 14px;
-    }
-
-    @media (max-width: 1080px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-
-    .kpi {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px 16px;
-    }
-
-    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-    .kpi-value { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
-    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-
-    .grid-2 {
-      display: grid;
-      grid-template-columns: minmax(340px, 1.05fr) minmax(420px, 1.4fr);
-      gap: 18px;
-      align-items: start;
-    }
-
-    @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } }
-
-    .stack { display: flex; flex-direction: column; gap: 18px; }
-
-    .panel {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow: hidden;
-    }
-
-    .panel-header {
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
+      padding: 0.875rem 1.5rem;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
+      gap: 1rem;
     }
 
-    .panel-header h3 { margin: 0; font-size: 14px; font-weight: 700; }
-    .panel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
-    .panel-body {
-      padding: 14px 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .card {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .card-row {
+    .brand {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
+      gap: 0.625rem;
+      text-decoration: none;
+      color: var(--ink);
+      flex-shrink: 0;
     }
 
-    .card-title { font-weight: 700; font-size: 14px; }
-    .meta { font-size: 12px; color: var(--muted); }
-    .mono { font-family: var(--mono); font-size: 12px; }
+    .brand-wordmark {
+      font-size: 1.375rem;
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      line-height: 1;
+    }
 
-    .quota-wrap {
+    .masthead-controls {
       display: flex;
-      flex-direction: column;
-      gap: 4px;
-      padding: 8px 10px;
-      border-radius: 8px;
-      background: rgba(11, 14, 20, 0.45);
-      border: 1px solid rgba(37, 48, 71, 0.8);
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      justify-content: flex-end;
     }
 
-    .quota-bar-track {
-      height: 7px;
-      border-radius: 999px;
-      background: #0d121c;
-      overflow: hidden;
+    /* Connected segmented view control */
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-tint);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
     }
 
-    .quota-bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      transition: width 0.25s ease;
+    .segmented button {
+      border: 0;
+      background: transparent;
+      color: var(--ink-secondary);
+      padding: 0.375rem 0.75rem;
+      border-radius: 4px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .quota-healthy, .quota-unlimited { background: linear-gradient(90deg, #10b981, #34d399); }
-    .quota-moderate { background: linear-gradient(90deg, #d97706, #fbbf24); }
-    .quota-low { background: linear-gradient(90deg, #ea580c, #fb923c); }
-    .quota-critical { background: linear-gradient(90deg, #dc2626, #f87171); }
-    .quota-unknown { background: #475569; }
+    .segmented button:hover {
+      color: var(--ink);
+    }
 
-    .pill {
+    .segmented button[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 20, 24, 0.08);
+    }
+
+    .workspace-select {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.4375rem 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .workspace-select:hover {
+      border-color: var(--border-strong);
+    }
+
+    /* Single calm action menu in masthead */
+    .action-menu {
+      position: relative;
+    }
+
+    .action-menu summary {
+      list-style: none;
+      background: var(--ink);
+      color: #ffffff;
+      padding: 0.4375rem 0.875rem;
+      border-radius: 6px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
+      gap: 0.375rem;
+      user-select: none;
+      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .pill-active, .pill-approved, .pill-done, .pill-free { background: var(--green-soft); color: var(--green); }
-    .pill-idle, .pill-comment, .pill-assigned, .pill-in_progress, .pill-low { background: var(--accent-soft); color: var(--accent); }
-    .pill-pending_review, .pill-queued, .pill-medium, .pill-normal { background: var(--amber-soft); color: var(--amber); }
-    .pill-changes_requested, .pill-high, .pill-low_quota_alert { background: var(--orange-soft); color: var(--orange); }
-    .pill-blocked, .pill-conflict_blocked, .pill-urgent { background: var(--red-soft); color: var(--red); }
-    .pill-offline, .pill-completed, .pill-usage_updated, .pill-task_created, .pill-task_updated { background: rgba(139, 155, 180, 0.16); color: var(--muted); }
-    .pill-provider, .pill-task_distributed { background: var(--purple-soft); color: var(--purple); text-transform: none; }
-
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-
-    .chip {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      background: rgba(96, 165, 250, 0.1);
-      border: 1px solid rgba(96, 165, 250, 0.25);
-      color: #bfdbfe;
-      padding: 2px 7px;
-      border-radius: 6px;
-    }
-
-    .routing-reason {
-      font-size: 12px;
-      color: #c4b5fd;
-      background: rgba(167, 139, 250, 0.1);
-      border: 1px solid rgba(167, 139, 250, 0.22);
-      border-radius: 6px;
-      padding: 5px 8px;
-    }
-
-    .review-box {
-      border-left: 3px solid var(--border);
-      padding: 8px 10px;
-      background: rgba(11, 14, 20, 0.45);
-      border-radius: 0 8px 8px 0;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .review-box.approved { border-left-color: var(--green); }
-    .review-box.changes_requested { border-left-color: var(--orange); }
-
-    .missing-list { margin: 4px 0 0; padding-left: 18px; color: #fed7aa; font-size: 12.5px; }
-
-    .activity-item {
-      display: grid;
-      grid-template-columns: 124px 1fr auto;
-      gap: 10px;
-      align-items: center;
-      padding: 8px 10px;
-      border-radius: 8px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      font-size: 13px;
-    }
-
-    .activity-item.conflict { border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.08); }
-    .activity-item.quota { border-color: rgba(251, 146, 60, 0.45); background: rgba(251, 146, 60, 0.08); }
-
-    .empty {
-      color: var(--muted);
-      text-align: center;
-      padding: 22px 12px;
-      border: 1px dashed var(--border);
-      border-radius: 10px;
-    }
-
-    .toast {
-      position: fixed;
-      bottom: 20px;
-      right: 20px;
-      background: #1e293b;
-      color: var(--text);
-      border: 1px solid var(--accent);
-      border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 13px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-      z-index: 50;
+    .action-menu summary::-webkit-details-marker {
       display: none;
     }
 
-    dialog {
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 0;
-      width: min(520px, 94vw);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    .action-menu summary:hover {
+      background: #262c34;
     }
 
-    dialog::backdrop { background: rgba(4, 7, 12, 0.72); backdrop-filter: blur(3px); }
+    .action-dropdown {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      width: 210px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.12);
+      padding: 0.375rem;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 40;
+    }
+
+    .action-dropdown button {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      color: var(--ink);
+      padding: 0.5rem 0.625rem;
+      border-radius: 5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .action-dropdown button:hover {
+      background: var(--surface-tint);
+    }
+
+    .action-dropdown hr {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 0.25rem 0;
+    }
+
+    /* Main container */
+    .shell {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 1.5rem 1.5rem 4rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+
+    /* Page intro & fleet telemetry header (opens immediately into live data) */
+    .desk-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      padding-bottom: 1rem;
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .desk-header h1 {
+      margin: 0;
+      font-size: clamp(1.75rem, 2.8vw, 2.375rem);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.1;
+    }
+
+    .desk-summary {
+      display: flex;
+      align-items: baseline;
+      gap: 1.5rem;
+      flex-wrap: wrap;
+      color: var(--ink-secondary);
+      font-size: var(--text-sm);
+    }
+
+    .desk-summary strong {
+      color: var(--ink);
+      font-weight: 700;
+    }
+
+    /* Inline attention strip (replaces noisy alert box) */
+    .attention-strip {
+      background: var(--accent-soft);
+      border-left: 3px solid var(--accent);
+      border-top: 1px solid rgba(217, 70, 31, 0.22);
+      border-right: 1px solid rgba(217, 70, 31, 0.22);
+      border-bottom: 1px solid rgba(217, 70, 31, 0.22);
+      padding: 0.875rem 1.125rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .attention-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .attention-title {
+      margin: 0;
+      font-size: var(--text-body);
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .attention-items {
+      margin: 0;
+      padding-left: 1.125rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: var(--text-body);
+    }
+
+    /* Fleet Quota Bay Strip (signature horizontal instrument console) */
+    .fleet-sheet {
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .sheet-bar {
+      padding: 0.875rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .sheet-bar h2 {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .sheet-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .fleet-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    }
+
+    .agent-bay {
+      padding: 1.125rem 1.25rem;
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      background: var(--surface);
+      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .agent-bay:hover {
+      background: var(--surface-subtle);
+    }
+
+    .agent-bay.low-quota {
+      background: #fff9f7;
+    }
+
+    .agent-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .agent-name {
+      font-size: var(--text-body);
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+
+    .agent-sub {
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      margin-top: 2px;
+    }
+
+    .status-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      background: var(--ink-muted);
+    }
+
+    .dot-active { background: var(--green-bar); }
+    .dot-idle { background: #3b82f6; }
+    .dot-blocked { background: var(--red); }
+    .dot-offline { background: var(--border-strong); }
+
+    /* Mechanical 10-tick segmented fuel gauge */
+    .fuel-block {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+    }
+
+    .fuel-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.625rem;
+    }
+
+    .fuel-pct {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .fuel-pct.health-healthy, .fuel-pct.health-unlimited { color: var(--green); }
+    .fuel-pct.health-moderate { color: var(--amber); }
+    .fuel-pct.health-low, .fuel-pct.health-critical { color: var(--accent); }
+    .fuel-pct.health-unknown { color: var(--ink-muted); }
+
+    .fuel-meta {
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      text-align: right;
+    }
+
+    .fuel-submeta {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      line-height: 1.35;
+    }
+
+    .fuel-ticks {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      gap: 3px;
+      height: 8px;
+    }
+
+    .tick {
+      background: var(--surface-tint);
+      border-radius: 1px;
+    }
+
+    .tick.filled.health-healthy, .tick.filled.health-unlimited { background: var(--green-bar); }
+    .tick.filled.health-moderate { background: var(--amber-bar); }
+    .tick.filled.health-low, .tick.filled.health-critical { background: var(--accent); }
+
+    .agent-task {
+      font-size: var(--text-sm);
+      color: var(--ink);
+      margin: 0;
+      max-width: 60ch;
+    }
+
+    .agent-footer {
+      margin-top: auto;
+      padding-top: 0.5rem;
+      border-top: 1px solid var(--surface-tint);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+
+    /* Main asymmetric editorial workbench */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+      gap: 1.5rem;
+      align-items: start;
+    }
+
+    @media (max-width: 1024px) {
+      .workbench {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .column {
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+      min-width: 0;
+    }
+
+    .sheet {
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    /* Ledger rows (zero nested cards) */
+    .ledger {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .ledger-row {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .ledger-row:last-child {
+      border-bottom: 0;
+    }
+
+    .ledger-row:hover {
+      background: var(--surface-subtle);
+    }
+
+    .ledger-row.conflict-row {
+      border-left: 3px solid var(--red);
+      background: var(--red-soft);
+    }
+
+    .ledger-row.quota-row {
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .row-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .row-title {
+      font-size: var(--text-body);
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0;
+    }
+
+    .row-status {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+
+    .row-status.st-pending_review, .row-status.st-queued { color: var(--amber); }
+    .row-status.st-changes_requested, .row-status.st-blocked { color: var(--accent); }
+    .row-status.st-approved, .row-status.st-done { color: var(--green); }
+    .row-status.st-assigned, .row-status.st-in_progress { color: var(--ink); }
+
+    .row-body {
+      margin: 0;
+      font-size: var(--text-body);
+      color: var(--ink-secondary);
+      max-width: 65ch;
+    }
+
+    .row-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+
+    .path-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem 0.875rem;
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      color: var(--ink);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .routing-note {
+      padding: 0.5rem 0.75rem;
+      background: var(--surface-subtle);
+      border-left: 2px solid var(--ink);
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+    }
+
+    .routing-note strong {
+      color: var(--ink);
+    }
+
+    .open-question {
+      padding: 0.5rem 0.75rem;
+      background: var(--accent-soft);
+      border-left: 2px solid var(--accent);
+      font-size: var(--text-sm);
+      color: var(--ink);
+    }
+
+    .review-entry {
+      padding: 0.625rem 0.875rem;
+      background: var(--surface-subtle);
+      border-left: 2px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: var(--text-sm);
+    }
+
+    .review-entry.approved { border-left-color: var(--green-bar); }
+    .review-entry.changes_requested { border-left-color: var(--accent); }
+
+    .missing-list {
+      margin: 0.25rem 0 0;
+      padding-left: 1.125rem;
+      color: var(--ink);
+    }
+
+    /* Buttons: one strong accent CTA, subtle unbordered text actions elsewhere */
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+      border: 1px solid var(--accent);
+      border-radius: 6px;
+      padding: 0.4375rem 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-subtle {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.375rem 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .btn-subtle:hover {
+      background: var(--surface-tint);
+      border-color: var(--border-strong);
+    }
+
+    .btn-link {
+      background: transparent;
+      border: 0;
+      padding: 0.125rem 0.25rem;
+      color: var(--ink-secondary);
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-color: var(--border-strong);
+      transition: color 140ms cubic-bezier(0.22, 1, 0.36, 1), text-decoration-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .btn-link:hover {
+      color: var(--ink);
+      text-decoration-color: var(--ink);
+    }
+
+    .btn-link.accent {
+      color: var(--accent);
+      text-decoration-color: rgba(217, 70, 31, 0.45);
+    }
+
+    .btn-link.accent:hover {
+      color: var(--accent-hover);
+      text-decoration-color: var(--accent-hover);
+    }
+
+    .inline-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    /* Activity row layout */
+    .activity-row {
+      padding: 0.75rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 112px minmax(0, 1fr) auto;
+      gap: 0.75rem;
+      align-items: baseline;
+      font-size: var(--text-sm);
+    }
+
+    .activity-row:last-child {
+      border-bottom: 0;
+    }
+
+    .activity-kind {
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+
+    .activity-row.conflict-row {
+      border-left: 3px solid var(--red);
+      background: var(--red-soft);
+    }
+
+    .activity-row.conflict-row .activity-kind { color: var(--red); }
+
+    .activity-row.quota-row {
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .activity-row.quota-row .activity-kind { color: var(--accent); }
+
+    /* Empty state */
+    .empty-state {
+      padding: 2rem 1.25rem;
+      color: var(--ink-secondary);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.75rem;
+    }
+
+    .empty-state p {
+      margin: 0;
+      max-width: 56ch;
+    }
+
+    /* Footer */
+    .desk-footer {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 0 1.5rem 2.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+
+    /* Toast notification */
+    .toast {
+      position: fixed;
+      bottom: 1.25rem;
+      right: 1.25rem;
+      background: var(--ink);
+      color: #ffffff;
+      border-radius: 6px;
+      padding: 0.75rem 1rem;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.22);
+      z-index: 60;
+      display: none;
+    }
+
+    /* Accessible native dialogs */
+    dialog {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 0;
+      width: min(520px, 94vw);
+      box-shadow: 0 24px 60px rgba(17, 20, 24, 0.24);
+    }
+
+    dialog::backdrop {
+      background: rgba(17, 20, 24, 0.45);
+      backdrop-filter: blur(2px);
+    }
 
     .modal-head {
-      padding: 14px 18px;
+      padding: 1rem 1.25rem;
       border-bottom: 1px solid var(--border);
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 1rem;
     }
 
-    .modal-head h3 { margin: 0; font-size: 15px; }
+    .modal-head h3 {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 700;
+    }
 
-    .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
-    .field { display: flex; flex-direction: column; gap: 5px; }
-    .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
-    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .modal-body {
+      padding: 1.125rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.875rem;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3125rem;
+    }
+
+    .field label {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .field input, .field select, .field textarea {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 0.5rem 0.625rem;
+      font-size: var(--text-body);
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem;
+    }
 
     .modal-foot {
-      padding: 12px 18px;
+      padding: 0.875rem 1.25rem;
       border-top: 1px solid var(--border);
+      background: var(--surface-subtle);
       display: flex;
       justify-content: flex-end;
-      gap: 8px;
+      gap: 0.625rem;
     }
 
     .error-banner {
       background: var(--red-soft);
-      border: 1px solid rgba(248, 113, 113, 0.45);
-      color: #fecaca;
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 12.5px;
+      border-left: 3px solid var(--red);
+      color: var(--red);
+      padding: 0.625rem 0.75rem;
+      font-size: var(--text-sm);
+      font-weight: 500;
       display: none;
     }
 
-    .hidden { display: none !important; }
+    .hidden {
+      display: none !important;
+    }
+
+    @media (max-width: 720px) {
+      .masthead-inner {
+        padding: 0.75rem 1rem;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.625rem;
+      }
+
+      .masthead-controls {
+        justify-content: space-between;
+        gap: 0.5rem;
+        width: 100%;
+      }
+
+      .segmented {
+        order: 3;
+        width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+
+      .segmented button {
+        white-space: nowrap;
+        flex: 1 0 auto;
+      }
+
+      .workspace-select {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .shell {
+        padding: 1rem 1rem 3rem;
+      }
+
+      .fleet-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .agent-bay {
+        border-right: 0;
+      }
+
+      .field-row {
+        grid-template-columns: 1fr;
+      }
+
+      .activity-row {
+        grid-template-columns: 1fr;
+        gap: 0.25rem;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <div class="brand-mark">AR</div>
-      <div>
-        <h1>AgentRelay</h1>
-        <span>Multi-agent check-in, quota-aware workflow routing, scope locks &amp; peer review</span>
-      </div>
-    </div>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a href="/" class="brand" aria-label="AgentRelay home">
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="24" height="24" rx="4" stroke="#111418" stroke-width="2" />
+          <circle cx="8" cy="13" r="2.75" fill="#111418" />
+          <circle cx="18" cy="8" r="2.75" fill="#D9461F" />
+          <circle cx="18" cy="18" r="2.75" fill="#111418" />
+          <path d="M10.5 11.75L15.5 9.25M10.5 14.25L15.5 16.75" stroke="#111418" stroke-width="1.75" stroke-linecap="round" />
+        </svg>
+        <span class="brand-wordmark">AgentRelay</span>
+      </a>
 
-    <div class="toolbar">
-      <span class="live-pill" id="livePill"><span class="live-dot"></span>Live</span>
-      <select id="workspaceFilter" title="Filter by workspace">
-        <option value="all">All workspaces</option>
-      </select>
-      <button onclick="openModal('checkinDialog')">+ Check In</button>
-      <button onclick="openModal('taskDialog')">+ Queue Task</button>
-      <button onclick="openModal('claimDialog')">+ Claim Scope</button>
-      <button class="primary" onclick="openModal('workDialog')">+ Submit Handoff</button>
-      <button onclick="loadDemo()">Load Demo</button>
+      <div class="masthead-controls">
+        <div class="segmented" role="group" aria-label="Filter sections">
+          <button type="button" data-view="all" aria-pressed="true" onclick="setView('all')">Overview</button>
+          <button type="button" data-view="queue" aria-pressed="false" onclick="setView('queue')">Dispatch queue</button>
+          <button type="button" data-view="reviews" aria-pressed="false" onclick="setView('reviews')">Peer reviews</button>
+          <button type="button" data-view="locks" aria-pressed="false" onclick="setView('locks')">Scope locks</button>
+        </div>
+
+        <select id="workspaceFilter" class="workspace-select" aria-label="Filter by workspace">
+          <option value="all">All workspaces</option>
+        </select>
+
+        <details class="action-menu" id="actionMenu">
+          <summary id="actionSummary" aria-expanded="false">+ Dispatch</summary>
+          <div class="action-dropdown" role="menu">
+            <button type="button" role="menuitem" onclick="triggerAction('checkinDialog')">Check in agent</button>
+            <button type="button" role="menuitem" onclick="triggerAction('taskDialog')">Queue workflow task</button>
+            <button type="button" role="menuitem" onclick="triggerAction('claimDialog')">Claim file scope</button>
+            <button type="button" role="menuitem" onclick="triggerAction('workDialog')">Submit work handoff</button>
+            <hr />
+            <button type="button" role="menuitem" onclick="closeActionMenu(); loadDemo();">Load sample fleet</button>
+          </div>
+        </details>
+      </div>
     </div>
   </header>
 
-  <main>
-    <section id="attentionBanner" class="attention-banner hidden">
-      <h2>Attention Needed — Don't Let These Slip Through</h2>
-      <ul id="attentionList" class="attention-list"></ul>
-    </section>
-
-    <section class="kpis">
-      <div class="kpi">
-        <div class="kpi-label">Active Agents</div>
-        <div class="kpi-value" id="statActiveAgents">0</div>
-        <div class="kpi-sub" id="statLowQuota">0 low on quota</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Workflow Queue</div>
-        <div class="kpi-value" id="statQueuedTasks">0</div>
-        <div class="kpi-sub" id="statAssignedTasks">0 assigned</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Active Scope Claims</div>
-        <div class="kpi-value" id="statActiveClaims">0</div>
-        <div class="kpi-sub">Protected from overlap</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Needs Peer Review</div>
-        <div class="kpi-value" id="statPendingReviews">0</div>
-        <div class="kpi-sub" id="statChangesRequested">0 changes requested</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Overlaps Prevented</div>
-        <div class="kpi-value" id="statConflicts">0</div>
-        <div class="kpi-sub" id="statApproved">0 handoffs approved</div>
+  <main class="shell">
+    <section class="desk-header">
+      <h1>Multi-agent dispatch desk</h1>
+      <div class="desk-summary tabular">
+        <span><strong id="statActiveAgents">0</strong> active agents (<span id="statLowQuota">0</span> low quota)</span>
+        <span><strong id="statQueuedTasks">0</strong> queued · <strong id="statAssignedTasks">0</strong> assigned</span>
+        <span><strong id="statActiveClaims">0</strong> scope locks</span>
+        <span><strong id="statPendingReviews">0</strong> awaiting review</span>
+        <span><strong id="statConflicts">0</strong> overlaps blocked</span>
       </div>
     </section>
 
-    <section class="grid-2">
-      <div class="stack">
-        <div class="panel">
-          <div class="panel-header">
-            <h3>Checked-In Agents &amp; Remaining Quota</h3>
-            <span class="meta" id="agentsCount"></span>
-          </div>
-          <div class="panel-body" id="agentsList"></div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header">
-            <h3>Active Scope Claims (Anti-Overlap Locks)</h3>
-            <span class="meta" id="claimsCount"></span>
-          </div>
-          <div class="panel-body" id="claimsList"></div>
+    <section id="attentionBanner" class="attention-strip hidden" aria-live="polite">
+      <div class="attention-head">
+        <h2 class="attention-title">Items needing attention</h2>
+        <div class="inline-actions">
+          <button type="button" class="btn-link accent" onclick="rebalanceLowQuota()">Rebalance low quota</button>
+          <button type="button" class="btn-link" onclick="distributeWorkflow()">Distribute queued tasks</button>
         </div>
       </div>
+      <ul id="attentionList" class="attention-items"></ul>
+    </section>
 
-      <div class="stack">
-        <div class="panel">
-          <div class="panel-header">
-            <h3>Workflow Queue &amp; Quota-Aware Distribution</h3>
-            <div class="panel-actions">
-              <button class="small accent" onclick="distributeWorkflow()">Auto-Distribute by Quota</button>
-              <button class="small" onclick="rebalanceLowQuota()">Rebalance Low-Quota</button>
-              <button class="small primary" onclick="openModal('taskDialog')">+ Queue Task</button>
+    <!-- Fleet & Quota Bay Strip -->
+    <section class="fleet-sheet" id="fleetSection">
+      <div class="sheet-bar">
+        <h2>Checked-in fleet and remaining quota</h2>
+        <div class="sheet-actions">
+          <span class="fuel-meta tabular" id="agentsCount">0 agents</span>
+          <button type="button" class="btn-link" onclick="openModal('checkinDialog')">Check in agent</button>
+        </div>
+      </div>
+      <div class="fleet-grid" id="agentsList"></div>
+    </section>
+
+    <!-- Asymmetric Workbench -->
+    <section class="workbench" id="workbenchGrid">
+      <div class="column">
+        <!-- Dispatch Queue -->
+        <section class="sheet" id="queueSection">
+          <div class="sheet-bar">
+            <h2>Workflow dispatch queue</h2>
+            <div class="sheet-actions">
+              <button type="button" class="btn-link" onclick="openModal('taskDialog')">Add task</button>
+              <button type="button" class="btn-link" onclick="rebalanceLowQuota()">Rebalance low quota</button>
+              <button type="button" class="btn-primary" onclick="distributeWorkflow()">Auto-distribute by quota</button>
             </div>
           </div>
-          <div class="panel-body" id="tasksList"></div>
-        </div>
+          <div class="ledger" id="tasksList"></div>
+        </section>
 
-        <div class="panel">
-          <div class="panel-header">
-            <h3>Work Handoffs &amp; Cross-Agent Reviews</h3>
-            <span class="meta" id="workCount"></span>
+        <!-- Peer Reviews -->
+        <section class="sheet" id="reviewsSection">
+          <div class="sheet-bar">
+            <h2>Work handoffs and peer review</h2>
+            <div class="sheet-actions">
+              <span class="fuel-meta tabular" id="workCount">0 items</span>
+              <button type="button" class="btn-link" onclick="openModal('workDialog')">Submit handoff</button>
+            </div>
           </div>
-          <div class="panel-body" id="workList"></div>
-        </div>
+          <div class="ledger" id="workList"></div>
+        </section>
       </div>
-    </section>
 
-    <section class="panel">
-      <div class="panel-header">
-        <h3>Live Activity, Quota &amp; Conflict Log</h3>
-        <span class="meta" id="activityCount"></span>
+      <div class="column">
+        <!-- Active Scope Locks -->
+        <section class="sheet" id="locksSection">
+          <div class="sheet-bar">
+            <h2>Active scope locks</h2>
+            <div class="sheet-actions">
+              <span class="fuel-meta tabular" id="claimsCount">0 locks</span>
+              <button type="button" class="btn-link" onclick="openModal('claimDialog')">Claim scope</button>
+            </div>
+          </div>
+          <div class="ledger" id="claimsList"></div>
+        </section>
+
+        <!-- Live Relay Activity -->
+        <section class="sheet" id="activitySection">
+          <div class="sheet-bar">
+            <h2>Relay log</h2>
+            <span class="fuel-meta tabular" id="activityCount">Latest 0</span>
+          </div>
+          <div class="ledger" id="activityList"></div>
+        </section>
       </div>
-      <div class="panel-body" id="activityList"></div>
     </section>
   </main>
 
-  <div class="toast" id="toast"></div>
+  <footer class="desk-footer">
+    <span>AgentRelay local coordination hub · Shared SQLite WAL store for MCP, CLI, and REST agents</span>
+    <span id="connectionStatus" class="tabular">Syncing stream...</span>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <!-- Check-In Dialog -->
-  <dialog id="checkinDialog">
+  <dialog id="checkinDialog" aria-labelledby="checkinHeading">
     <form onsubmit="submitCheckin(event)">
       <div class="modal-head">
-        <h3>Agent Check-In</h3>
-        <button type="button" class="small" onclick="closeModal('checkinDialog')">Close</button>
+        <h3 id="checkinHeading">Check in agent</h3>
+        <button type="button" class="btn-link" onclick="closeModal('checkinDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="checkinError"></div>
         <div class="field-row">
           <div class="field">
-            <label>Agent ID *</label>
-            <input name="agentId" required placeholder="e.g. claude-backend" />
+            <label for="ci-agentId">Agent ID</label>
+            <input id="ci-agentId" name="agentId" required placeholder="claude-backend" />
           </div>
           <div class="field">
-            <label>Display Name</label>
-            <input name="name" placeholder="e.g. Claude Code (Backend)" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label>Provider / Tool</label>
-            <input name="provider" value="claude-code" placeholder="claude-code, cursor, antigravity..." />
-          </div>
-          <div class="field">
-            <label>Role</label>
-            <input name="role" value="general" placeholder="backend, frontend, reviewer, docs..." />
+            <label for="ci-name">Display name</label>
+            <input id="ci-name" name="name" placeholder="Claude Code (Backend)" />
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Remaining Quota (%)</label>
-            <input name="quotaRemainingPct" type="number" min="0" max="100" step="1" placeholder="e.g. 75 (blank if unknown)" />
+            <label for="ci-provider">Provider or tool</label>
+            <input id="ci-provider" name="provider" value="claude-code" placeholder="claude-code, cursor, antigravity" />
           </div>
           <div class="field">
-            <label>Cost Tier</label>
-            <select name="costTier">
-              <option value="free">free (local / unlimited)</option>
-              <option value="low">low</option>
-              <option value="medium" selected>medium</option>
-              <option value="high">high (flagship cloud)</option>
+            <label for="ci-role">Role</label>
+            <input id="ci-role" name="role" value="general" placeholder="backend, frontend, reviewer, docs" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ci-quota">Remaining quota (%)</label>
+            <input id="ci-quota" name="quotaRemainingPct" type="number" min="0" max="100" step="1" placeholder="75" />
+          </div>
+          <div class="field">
+            <label for="ci-cost">Cost tier</label>
+            <select id="ci-cost" name="costTier">
+              <option value="free">Free (local or unlimited)</option>
+              <option value="low">Low</option>
+              <option value="medium" selected>Medium</option>
+              <option value="high">High (flagship cloud)</option>
             </select>
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Capabilities (comma-separated)</label>
-            <input name="capabilities" placeholder="backend, tests, security" />
+            <label for="ci-caps">Capabilities (comma-separated)</label>
+            <input id="ci-caps" name="capabilities" placeholder="backend, tests, security" />
           </div>
           <div class="field">
-            <label>Workspace</label>
-            <input name="workspace" value="default" />
+            <label for="ci-ws">Workspace</label>
+            <input id="ci-ws" name="workspace" value="default" />
           </div>
         </div>
         <div class="field">
-          <label>Current Task</label>
-          <input name="currentTask" placeholder="What is this agent working on right now?" />
+          <label for="ci-task">Current task</label>
+          <input id="ci-task" name="currentTask" placeholder="What is this agent working on right now?" />
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" onclick="closeModal('checkinDialog')">Cancel</button>
-        <button type="submit" class="primary">Check In</button>
+        <button type="button" class="btn-subtle" onclick="closeModal('checkinDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Check in</button>
       </div>
     </form>
   </dialog>
 
   <!-- Update Usage Dialog -->
-  <dialog id="usageDialog">
+  <dialog id="usageDialog" aria-labelledby="usageHeading">
     <form onsubmit="submitUsage(event)">
       <div class="modal-head">
-        <h3>Report Agent Usage / Remaining Quota</h3>
-        <button type="button" class="small" onclick="closeModal('usageDialog')">Close</button>
+        <h3 id="usageHeading">Report remaining quota</h3>
+        <button type="button" class="btn-link" onclick="closeModal('usageDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="usageError"></div>
         <input type="hidden" name="agentId" id="usageAgentId" />
-        <div class="meta" id="usageTargetInfo"></div>
+        <p class="row-body" id="usageTargetInfo"></p>
         <div class="field-row">
           <div class="field">
-            <label>Remaining Quota (%)</label>
-            <input name="quotaRemainingPct" id="usageRemainingPct" type="number" min="0" max="100" step="0.5" placeholder="0 - 100" />
+            <label for="us-pct">Remaining quota (%)</label>
+            <input id="us-pct" name="quotaRemainingPct" type="number" min="0" max="100" step="0.5" placeholder="0 to 100" />
           </div>
           <div class="field">
-            <label>Quota Unit</label>
-            <select name="quotaUnit" id="usageUnit">
-              <option value="percent">percent</option>
-              <option value="requests">requests</option>
-              <option value="tokens">tokens</option>
-              <option value="credits">credits</option>
-              <option value="unlimited">unlimited (local/free)</option>
+            <label for="us-unit">Quota unit</label>
+            <select id="us-unit" name="quotaUnit">
+              <option value="percent">Percent</option>
+              <option value="requests">Requests</option>
+              <option value="tokens">Tokens</option>
+              <option value="credits">Credits</option>
+              <option value="unlimited">Unlimited (local/free)</option>
             </select>
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Used (optional)</label>
-            <input name="quotaUsed" type="number" min="0" step="any" placeholder="e.g. 42" />
+            <label for="us-used">Used (optional)</label>
+            <input id="us-used" name="quotaUsed" type="number" min="0" step="any" placeholder="42" />
           </div>
           <div class="field">
-            <label>Limit (optional)</label>
-            <input name="quotaLimit" type="number" min="0" step="any" placeholder="e.g. 50" />
+            <label for="us-limit">Limit (optional)</label>
+            <input id="us-limit" name="quotaLimit" type="number" min="0" step="any" placeholder="50" />
           </div>
         </div>
         <div class="field">
-          <label>Cost Tier</label>
-          <select name="costTier" id="usageCostTier">
-            <option value="free">free</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
+          <label for="us-tier">Cost tier</label>
+          <select id="us-tier" name="costTier">
+            <option value="free">Free</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
           </select>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" onclick="closeModal('usageDialog')">Cancel</button>
-        <button type="submit" class="primary">Update Usage</button>
+        <button type="button" class="btn-subtle" onclick="closeModal('usageDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Save quota</button>
       </div>
     </form>
   </dialog>
 
   <!-- Queue Task Dialog -->
-  <dialog id="taskDialog">
+  <dialog id="taskDialog" aria-labelledby="taskHeading">
     <form onsubmit="submitTask(event)">
       <div class="modal-head">
-        <h3>Queue Workflow Task</h3>
-        <button type="button" class="small" onclick="closeModal('taskDialog')">Close</button>
+        <h3 id="taskHeading">Queue workflow task</h3>
+        <button type="button" class="btn-link" onclick="closeModal('taskDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="taskError"></div>
         <div class="field">
-          <label>Task Title *</label>
-          <input name="title" required placeholder="e.g. Write integration tests for rate limiter" />
+          <label for="tk-title">Task title</label>
+          <input id="tk-title" name="title" required placeholder="Write integration tests for rate limiter" />
         </div>
         <div class="field">
-          <label>Description</label>
-          <textarea name="description" rows="2" placeholder="What needs to be done..."></textarea>
+          <label for="tk-desc">Description</label>
+          <textarea id="tk-desc" name="description" rows="2" placeholder="Describe expected behavior and edge cases"></textarea>
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Preferred Role</label>
-            <input name="requiredRole" placeholder="backend, frontend, reviewer, docs" />
+            <label for="tk-role">Preferred role</label>
+            <input id="tk-role" name="requiredRole" placeholder="backend, frontend, reviewer, docs" />
           </div>
           <div class="field">
-            <label>Workspace</label>
-            <input name="workspace" value="default" />
+            <label for="tk-ws">Workspace</label>
+            <input id="tk-ws" name="workspace" value="default" />
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Complexity (routes to matching tier)</label>
-            <select name="complexity">
-              <option value="light">light (~5% usage — prefers free/local)</option>
-              <option value="medium" selected>medium (~15% usage)</option>
-              <option value="heavy">heavy (~30% usage — prefers flagship)</option>
+            <label for="tk-comp">Complexity</label>
+            <select id="tk-comp" name="complexity">
+              <option value="light">Light (~5% usage, prefers local/free)</option>
+              <option value="medium" selected>Medium (~15% usage)</option>
+              <option value="heavy">Heavy (~30% usage, prefers flagship)</option>
             </select>
           </div>
           <div class="field">
-            <label>Priority</label>
-            <select name="priority">
-              <option value="low">low</option>
-              <option value="normal" selected>normal</option>
-              <option value="high">high</option>
-              <option value="urgent">urgent</option>
+            <label for="tk-prio">Priority</label>
+            <select id="tk-prio" name="priority">
+              <option value="low">Low</option>
+              <option value="normal" selected>Normal</option>
+              <option value="high">High</option>
+              <option value="urgent">Urgent</option>
             </select>
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Required Capabilities (comma-separated)</label>
-            <input name="requiredCapabilities" placeholder="tests, security" />
+            <label for="tk-caps">Required capabilities</label>
+            <input id="tk-caps" name="requiredCapabilities" placeholder="tests, security" />
           </div>
           <div class="field">
-            <label>Scopes to Auto-Claim (comma-separated)</label>
-            <input name="scopes" placeholder="test/auth.test.ts" />
+            <label for="tk-scopes">Scopes to auto-claim</label>
+            <input id="tk-scopes" name="scopes" placeholder="test/auth.test.ts" />
           </div>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" onclick="closeModal('taskDialog')">Cancel</button>
-        <button type="submit" class="primary">Add to Queue</button>
+        <button type="button" class="btn-subtle" onclick="closeModal('taskDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Add to queue</button>
       </div>
     </form>
   </dialog>
 
   <!-- Claim Scope Dialog -->
-  <dialog id="claimDialog">
+  <dialog id="claimDialog" aria-labelledby="claimHeading">
     <form onsubmit="submitClaim(event)">
       <div class="modal-head">
-        <h3>Claim File or Task Scope</h3>
-        <button type="button" class="small" onclick="closeModal('claimDialog')">Close</button>
+        <h3 id="claimHeading">Claim file or task scope</h3>
+        <button type="button" class="btn-link" onclick="closeModal('claimDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="claimError"></div>
         <div class="field-row">
           <div class="field">
-            <label>Agent ID *</label>
-            <input name="agentId" required placeholder="e.g. cursor-frontend" />
+            <label for="cl-agent">Agent ID</label>
+            <input id="cl-agent" name="agentId" required placeholder="cursor-frontend" />
           </div>
           <div class="field">
-            <label>Workspace</label>
-            <input name="workspace" value="default" />
+            <label for="cl-ws">Workspace</label>
+            <input id="cl-ws" name="workspace" value="default" />
           </div>
         </div>
         <div class="field">
-          <label>Scope (path, glob, or task:name) *</label>
-          <input name="scope" required placeholder="e.g. src/auth/** or src/api/users.ts" />
+          <label for="cl-scope">Scope (path, glob, or task:name)</label>
+          <input id="cl-scope" name="scope" required placeholder="src/auth/** or src/api/users.ts" />
         </div>
         <div class="field">
-          <label>Reason</label>
-          <input name="reason" placeholder="Why is this agent claiming this scope?" />
+          <label for="cl-reason">Reason</label>
+          <input id="cl-reason" name="reason" placeholder="Why is this agent locking this territory?" />
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" onclick="closeModal('claimDialog')">Cancel</button>
-        <button type="submit" class="primary">Claim Scope</button>
+        <button type="button" class="btn-subtle" onclick="closeModal('claimDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Lock scope</button>
       </div>
     </form>
   </dialog>
 
   <!-- Submit Work Dialog -->
-  <dialog id="workDialog">
+  <dialog id="workDialog" aria-labelledby="workHeading">
     <form onsubmit="submitWork(event)">
       <div class="modal-head">
-        <h3>Submit Work Handoff</h3>
-        <button type="button" class="small" onclick="closeModal('workDialog')">Close</button>
+        <h3 id="workHeading">Submit work handoff</h3>
+        <button type="button" class="btn-link" onclick="closeModal('workDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="workError"></div>
         <div class="field-row">
           <div class="field">
-            <label>Agent ID *</label>
-            <input name="agentId" required placeholder="e.g. claude-backend" />
+            <label for="wk-agent">Agent ID</label>
+            <input id="wk-agent" name="agentId" required placeholder="claude-backend" />
           </div>
           <div class="field">
-            <label>Workspace</label>
-            <input name="workspace" value="default" />
+            <label for="wk-ws">Workspace</label>
+            <input id="wk-ws" name="workspace" value="default" />
           </div>
         </div>
         <div class="field">
-          <label>Title *</label>
-          <input name="title" required placeholder="Short summary of completed work" />
+          <label for="wk-title">Title</label>
+          <input id="wk-title" name="title" required placeholder="Short summary of completed work" />
         </div>
         <div class="field">
-          <label>Summary *</label>
-          <textarea name="summary" rows="3" required placeholder="What changed and how it works..."></textarea>
+          <label for="wk-summary">Summary</label>
+          <textarea id="wk-summary" name="summary" rows="3" required placeholder="What changed and how it works"></textarea>
         </div>
         <div class="field">
-          <label>Touched Files (comma-separated)</label>
-          <input name="files" placeholder="src/auth/token.ts, src/auth/routes.ts" />
+          <label for="wk-files">Touched files (comma-separated)</label>
+          <input id="wk-files" name="files" placeholder="src/auth/token.ts, src/auth/routes.ts" />
         </div>
         <div class="field">
-          <label>Checks / Tests Run</label>
-          <input name="checksRun" placeholder="npm test passed (42/42), build clean" />
+          <label for="wk-checks">Checks and tests run</label>
+          <input id="wk-checks" name="checksRun" placeholder="npm test passed (42/42), build clean" />
         </div>
         <div class="field">
-          <label>Open Questions / Follow-Ups</label>
-          <input name="openQuestions" placeholder="Anything another agent should double-check?" />
+          <label for="wk-open">Open questions or follow-ups</label>
+          <input id="wk-open" name="openQuestions" placeholder="Anything another agent should verify?" />
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" onclick="closeModal('workDialog')">Cancel</button>
-        <button type="submit" class="primary">Submit for Peer Review</button>
+        <button type="button" class="btn-subtle" onclick="closeModal('workDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Submit for review</button>
       </div>
     </form>
   </dialog>
 
   <!-- Peer Review Dialog -->
-  <dialog id="reviewDialog">
+  <dialog id="reviewDialog" aria-labelledby="reviewHeading">
     <form onsubmit="submitReview(event)">
       <div class="modal-head">
-        <h3>Peer Review Handoff</h3>
-        <button type="button" class="small" onclick="closeModal('reviewDialog')">Close</button>
+        <h3 id="reviewHeading">Submit peer review</h3>
+        <button type="button" class="btn-link" onclick="closeModal('reviewDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="reviewError"></div>
         <input type="hidden" name="workItemId" id="reviewWorkItemId" />
-        <div class="meta" id="reviewTargetInfo"></div>
+        <p class="row-body" id="reviewTargetInfo"></p>
         <div class="field-row">
           <div class="field">
-            <label>Reviewer Agent ID *</label>
-            <input name="reviewerAgentId" required placeholder="Must differ from author" />
+            <label for="rv-agent">Reviewer agent ID</label>
+            <input id="rv-agent" name="reviewerAgentId" required placeholder="Must differ from author" />
           </div>
           <div class="field">
-            <label>Verdict *</label>
-            <select name="verdict">
-              <option value="approved">approved</option>
-              <option value="changes_requested">changes_requested</option>
-              <option value="comment">comment</option>
+            <label for="rv-verdict">Verdict</label>
+            <select id="rv-verdict" name="verdict">
+              <option value="approved">Approved</option>
+              <option value="changes_requested">Changes requested</option>
+              <option value="comment">Comment</option>
             </select>
           </div>
         </div>
         <div class="field">
-          <label>Review Notes *</label>
-          <textarea name="notes" rows="3" required placeholder="What did you verify? What looks good or needs fixing?"></textarea>
+          <label for="rv-notes">Review notes</label>
+          <textarea id="rv-notes" name="notes" rows="3" required placeholder="What did you verify, and what needs attention?"></textarea>
         </div>
         <div class="field">
-          <label>Missed Items / Gaps (one per line)</label>
-          <textarea name="missingItems" rows="3" placeholder="Optional: list anything missed or untested..."></textarea>
+          <label for="rv-missing">Missed items or gaps (one per line)</label>
+          <textarea id="rv-missing" name="missingItems" rows="3" placeholder="Optional: list anything untested or omitted"></textarea>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" onclick="closeModal('reviewDialog')">Cancel</button>
-        <button type="submit" class="primary">Submit Review</button>
+        <button type="button" class="btn-subtle" onclick="closeModal('reviewDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Post review</button>
       </div>
     </form>
   </dialog>
 
   <script>
     let currentWorkspace = 'all';
+    let currentView = 'all';
     let eventSource = null;
     let toastTimer = null;
+
+    const STATUS_LABELS = {
+      queued: 'Queued',
+      assigned: 'Assigned',
+      in_progress: 'In progress',
+      done: 'Done',
+      blocked: 'Blocked',
+      pending_review: 'Awaiting review',
+      changes_requested: 'Changes requested',
+      approved: 'Approved',
+      completed: 'Completed',
+      comment: 'Comment',
+    };
+
+    const EVENT_LABELS = {
+      check_in: 'Check in',
+      check_out: 'Check out',
+      usage_updated: 'Quota update',
+      low_quota_alert: 'Low quota',
+      claim: 'Scope locked',
+      release: 'Scope released',
+      conflict_blocked: 'Overlap blocked',
+      task_created: 'Task queued',
+      task_distributed: 'Task routed',
+      task_updated: 'Task updated',
+      work_submitted: 'Handoff posted',
+      review_submitted: 'Peer review',
+    };
 
     function esc(value) {
       return String(value ?? '')
@@ -867,10 +1443,62 @@
       return `${Math.round(diffSec / 360) / 10}h`;
     }
 
+    function closeActionMenu() {
+      const menu = document.getElementById('actionMenu');
+      menu.open = false;
+      document.getElementById('actionSummary').setAttribute('aria-expanded', 'false');
+    }
+
+    function triggerAction(dialogId) {
+      closeActionMenu();
+      openModal(dialogId);
+    }
+
+    document.getElementById('actionMenu').addEventListener('toggle', (e) => {
+      document.getElementById('actionSummary').setAttribute('aria-expanded', e.target.open ? 'true' : 'false');
+    });
+
+    document.addEventListener('click', (e) => {
+      const menu = document.getElementById('actionMenu');
+      if (menu.open && !menu.contains(e.target)) {
+        closeActionMenu();
+      }
+    });
+
+    function setView(view) {
+      currentView = view;
+      document.querySelectorAll('.segmented button').forEach((btn) => {
+        btn.setAttribute('aria-pressed', btn.dataset.view === view ? 'true' : 'false');
+      });
+
+      const queueSec = document.getElementById('queueSection');
+      const reviewsSec = document.getElementById('reviewsSection');
+      const locksSec = document.getElementById('locksSection');
+      const activitySec = document.getElementById('activitySection');
+      const grid = document.getElementById('workbenchGrid');
+
+      if (view === 'all') {
+        queueSec.classList.remove('hidden');
+        reviewsSec.classList.remove('hidden');
+        locksSec.classList.remove('hidden');
+        activitySec.classList.remove('hidden');
+        grid.style.gridTemplateColumns = '';
+      } else {
+        queueSec.classList.toggle('hidden', view !== 'queue');
+        reviewsSec.classList.toggle('hidden', view !== 'reviews');
+        locksSec.classList.toggle('hidden', view !== 'locks');
+        activitySec.classList.toggle('hidden', view !== 'locks');
+        grid.style.gridTemplateColumns = '1fr';
+      }
+    }
+
     function openModal(id) {
       const dialog = document.getElementById(id);
       const err = dialog.querySelector('.error-banner');
-      if (err) { err.style.display = 'none'; err.textContent = ''; }
+      if (err) {
+        err.style.display = 'none';
+        err.textContent = '';
+      }
       const wsInput = dialog.querySelector('input[name="workspace"]');
       if (wsInput && currentWorkspace !== 'all') wsInput.value = currentWorkspace;
       dialog.showModal();
@@ -882,17 +1510,17 @@
 
     function openUsageModal(agentId, name, pct, unit, costTier) {
       document.getElementById('usageAgentId').value = agentId;
-      document.getElementById('usageTargetInfo').textContent = `Updating remaining quota for ${name} (${agentId}).`;
-      document.getElementById('usageRemainingPct').value = pct !== '' && pct !== 'null' ? pct : '';
-      document.getElementById('usageUnit').value = unit || 'percent';
-      document.getElementById('usageCostTier').value = costTier || 'medium';
+      document.getElementById('usageTargetInfo').textContent = `Updating remaining usage for ${name} (${agentId}).`;
+      document.getElementById('us-pct').value = pct !== '' && pct !== 'null' ? pct : '';
+      document.getElementById('us-unit').value = unit || 'percent';
+      document.getElementById('us-tier').value = costTier || 'medium';
       openModal('usageDialog');
     }
 
     function openReviewModal(workItemId, title, authorId) {
       document.getElementById('reviewWorkItemId').value = workItemId;
       document.getElementById('reviewTargetInfo').textContent =
-        `Reviewing "${title}" (${workItemId}) authored by ${authorId}. Self-approval is blocked.`;
+        `Reviewing "${title}" (${workItemId}) by ${authorId}. Self-approval is blocked.`;
       openModal('reviewDialog');
     }
 
@@ -908,29 +1536,39 @@
       return data;
     }
 
-    function renderQuotaBar(agent) {
-      const pct = agent.quotaUnit === 'unlimited' ? 100 : agent.quotaRemainingPct;
-      const width = pct === null || pct === undefined ? 0 : Math.max(2, Math.min(100, pct));
-      let label = 'Quota not reported';
-      if (agent.quotaUnit === 'unlimited') {
-        label = 'Unlimited / local headroom';
+    function renderFuelGauge(agent) {
+      const isUnlimited = agent.quotaUnit === 'unlimited';
+      const pct = isUnlimited ? 100 : agent.quotaRemainingPct;
+      const filledCount = pct === null || pct === undefined ? 0 : Math.round(Math.max(0, Math.min(100, pct)) / 10);
+      const ticks = Array.from({ length: 10 }, (_, i) => {
+        const cls = i < filledCount ? `tick filled health-${esc(agent.quotaHealth)}` : 'tick';
+        return `<span class="${cls}"></span>`;
+      }).join('');
+
+      let headline = 'No quota data';
+      if (isUnlimited) {
+        headline = 'Unlimited';
       } else if (pct !== null && pct !== undefined) {
-        const detail =
-          agent.quotaLimit != null && agent.quotaUsed != null
-            ? ` (${agent.quotaUsed}/${agent.quotaLimit} ${agent.quotaUnit})`
-            : '';
-        label = `${pct}% remaining${detail}`;
+        headline = `${pct}% left`;
       }
-      const resetNote = agent.quotaResetsAt ? ` · resets in ${timeUntil(agent.quotaResetsAt)}` : '';
+
+      const details = [];
+      if (agent.quotaLimit != null && agent.quotaUsed != null) {
+        details.push(`${agent.quotaUsed}/${agent.quotaLimit} ${agent.quotaUnit}`);
+      }
+      if (agent.quotaResetsAt) {
+        const until = timeUntil(agent.quotaResetsAt);
+        details.push(until === 'now' ? 'reset window ready' : `resets in ${until}`);
+      }
+
       return `
-        <div class="quota-wrap">
-          <div class="card-row meta">
-            <span><strong>${esc(label)}</strong>${esc(resetNote)}</span>
-            <span class="pill pill-${esc(agent.costTier || 'medium')}">${esc(agent.costTier || 'medium')} cost</span>
+        <div class="fuel-block">
+          <div class="fuel-row">
+            <span class="fuel-pct tabular health-${esc(agent.quotaHealth)}">${esc(headline)}</span>
+            <span class="fuel-meta tabular">${esc(`${agent.costTier || 'medium'} tier`)}</span>
           </div>
-          <div class="quota-bar-track">
-            <div class="quota-bar-fill quota-${esc(agent.quotaHealth)}" style="width: ${width}%"></div>
-          </div>
+          <div class="fuel-ticks" aria-hidden="true">${ticks}</div>
+          ${details.length ? `<div class="fuel-submeta tabular">${esc(details.join(' · '))}</div>` : ''}
         </div>
       `;
     }
@@ -943,38 +1581,43 @@
       wsSelect.innerHTML = options.join('');
       wsSelect.value = board.workspaces.includes(prev) ? prev : 'all';
 
-      // KPIs
+      // Top dispatch summary counts
       document.getElementById('statActiveAgents').textContent = board.stats.activeAgents;
-      document.getElementById('statLowQuota').textContent = `${board.stats.lowQuotaAgents} low on quota`;
+      document.getElementById('statLowQuota').textContent = board.stats.lowQuotaAgents;
       document.getElementById('statQueuedTasks').textContent = board.stats.queuedTasks;
-      document.getElementById('statAssignedTasks').textContent = `${board.stats.assignedTasks} assigned`;
+      document.getElementById('statAssignedTasks').textContent = board.stats.assignedTasks;
       document.getElementById('statActiveClaims').textContent = board.stats.activeClaims;
       document.getElementById('statPendingReviews').textContent = board.stats.pendingReviews;
-      document.getElementById('statChangesRequested').textContent = `${board.stats.changesRequested} changes requested`;
       document.getElementById('statConflicts').textContent = board.stats.conflictsPrevented;
-      document.getElementById('statApproved').textContent = `${board.stats.approvedWork} handoffs approved`;
 
-      // Attention banner
+      // Attention strip
       const attentionItems = [];
       for (const a of board.attention.lowQuotaAgents || []) {
         attentionItems.push(
-          `<li><strong>Low quota:</strong> ${esc(a.name)} has only <strong>${esc(a.quotaRemainingPct)}%</strong> left — consider clicking <em>Rebalance Low-Quota</em>.</li>`
+          `<li><strong>Low quota:</strong> ${esc(a.name)} has ${esc(a.quotaRemainingPct)}% remaining. Rebalance unfinished tasks before it hits its limit.</li>`
         );
       }
       if ((board.attention.queuedTasks || []).length) {
         attentionItems.push(
-          `<li><strong>${board.attention.queuedTasks.length} queued workflow task(s)</strong> ready for <em>Auto-Distribute by Quota</em>.</li>`
+          `<li><strong>Unassigned queue:</strong> ${board.attention.queuedTasks.length} workflow task(s) waiting for quota-aware distribution.</li>`
         );
       }
       for (const p of board.attention.pendingReviews) {
-        attentionItems.push(`<li><strong>Needs peer review:</strong> ${esc(p.title)} (by <span class="mono">${esc(p.agentId)}</span>)</li>`);
+        attentionItems.push(
+          `<li><strong>Peer review needed:</strong> ${esc(p.title)} submitted by <span class="mono">${esc(p.agentId)}</span>.</li>`
+        );
       }
       for (const m of board.attention.openMissingItems) {
-        attentionItems.push(`<li><strong>Flagged gap on "${esc(m.workTitle)}":</strong> ${esc(m.item)} (caught by <span class="mono">${esc(m.flaggedBy)}</span>)</li>`);
+        attentionItems.push(
+          `<li><strong>Flagged gap on "${esc(m.workTitle)}":</strong> ${esc(m.item)} (noted by <span class="mono">${esc(m.flaggedBy)}</span>).</li>`
+        );
       }
       for (const b of board.attention.blockedAgents) {
-        attentionItems.push(`<li><strong>Blocked agent:</strong> ${esc(b.name)} — ${esc(b.currentTask || 'no task noted')}</li>`);
+        attentionItems.push(
+          `<li><strong>Blocked agent:</strong> ${esc(b.name)}: ${esc(b.currentTask || 'no active note')}.</li>`
+        );
       }
+
       const banner = document.getElementById('attentionBanner');
       if (attentionItems.length) {
         banner.classList.remove('hidden');
@@ -983,147 +1626,170 @@
         banner.classList.add('hidden');
       }
 
-      // Agents
-      document.getElementById('agentsCount').textContent = `${board.agents.length} total`;
+      // Fleet strip
+      document.getElementById('agentsCount').textContent = `${board.agents.length} registered`;
       const agentsEl = document.getElementById('agentsList');
       if (!board.agents.length) {
-        agentsEl.innerHTML = '<div class="empty">No agents checked in yet. Click <strong>Load Demo</strong> or <strong>+ Check In</strong>.</div>';
-      } else {
-        agentsEl.innerHTML = board.agents.map((a) => `
-          <div class="card">
-            <div class="card-row">
-              <div>
-                <span class="card-title">${esc(a.name)}</span>
-                <span class="meta mono"> (${esc(a.id)})</span>
-              </div>
-              <div class="chips">
-                <span class="pill pill-provider">${esc(a.provider)}</span>
-                <span class="pill pill-${esc(a.status)}">${esc(a.status)}</span>
-              </div>
-            </div>
-            ${renderQuotaBar(a)}
-            <div>${esc(a.currentTask || 'No active task reported')}</div>
-            ${a.capabilities?.length ? `<div class="chips">${a.capabilities.map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>` : ''}
-            <div class="card-row meta">
-              <span>Role: ${esc(a.role)} · <span class="mono">${esc(a.workspace)}</span> · Seen ${timeAgo(a.lastSeenAt)}</span>
-              <div class="chips">
-                <button class="small" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Update Usage</button>
-                ${a.status !== 'offline' ? `<button class="small" onclick="checkoutAgent('${esc(a.id)}')">Check Out</button>` : ''}
-              </div>
-            </div>
+        agentsEl.innerHTML = `
+          <div class="empty-state">
+            <p>No agents have checked in yet. Load the sample fleet to explore quota-aware routing and peer reviews, or connect an MCP client.</p>
+            <button type="button" class="btn-primary" onclick="loadDemo()">Load sample fleet</button>
           </div>
-        `).join('');
+        `;
+      } else {
+        agentsEl.innerHTML = board.agents.map((a) => {
+          const isLow = a.quotaHealth === 'low' || a.quotaHealth === 'critical';
+          const capLine = a.capabilities?.length ? `Skills: ${a.capabilities.join(', ')}` : `Role: ${a.role}`;
+          return `
+            <article class="agent-bay ${isLow ? 'low-quota' : ''}">
+              <div class="agent-head">
+                <div>
+                  <div class="agent-name">${esc(a.name)}</div>
+                  <div class="agent-sub">${esc(a.provider)} · <span class="mono">${esc(a.id)}</span></div>
+                </div>
+                <span class="status-indicator">
+                  <span class="dot dot-${esc(a.status)}" aria-hidden="true"></span>
+                  ${esc(a.status.charAt(0).toUpperCase() + a.status.slice(1))}
+                </span>
+              </div>
+              ${renderFuelGauge(a)}
+              <p class="agent-task">${esc(a.currentTask || 'Standing by for assignment.')}</p>
+              <div class="agent-footer">
+                <span>${esc(capLine)} · ${timeAgo(a.lastSeenAt)}</span>
+                <span class="inline-actions">
+                  <button type="button" class="btn-link" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Update quota</button>
+                  ${a.status !== 'offline' ? `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(a.id)}')">Check out</button>` : ''}
+                </span>
+              </div>
+            </article>
+          `;
+        }).join('');
       }
 
-      // Workflow Tasks
+      // Workflow Dispatch Queue
       const tasksEl = document.getElementById('tasksList');
       const tasks = board.tasks || [];
       if (!tasks.length) {
-        tasksEl.innerHTML = '<div class="empty">No workflow tasks queued yet. Queue tasks and click <strong>Auto-Distribute by Quota</strong> to route work across agents.</div>';
+        tasksEl.innerHTML = `
+          <div class="empty-state">
+            <p>No workflow tasks queued. Add tasks with roles, scopes, and complexity weights, then route them across agents by remaining quota.</p>
+          </div>
+        `;
       } else {
         tasksEl.innerHTML = tasks.map((t) => `
-          <div class="card">
-            <div class="card-row">
-              <div class="card-title">${esc(t.title)}</div>
-              <div class="chips">
-                <span class="pill pill-${esc(t.priority)}">${esc(t.priority)}</span>
-                <span class="pill pill-${esc(t.status)}">${esc(t.status.replace('_', ' '))}</span>
-              </div>
+          <article class="ledger-row">
+            <div class="row-top">
+              <h3 class="row-title">${esc(t.title)}</h3>
+              <span class="row-status st-${esc(t.status)}">${esc(STATUS_LABELS[t.status] || t.status)}</span>
             </div>
-            ${t.description ? `<div>${esc(t.description)}</div>` : ''}
-            <div class="meta">
-              Complexity: <strong>${esc(t.complexity)}</strong> (~${esc(t.estimatedUsagePct)}% est. usage)
-              ${t.requiredRole ? ` · Role: <strong>${esc(t.requiredRole)}</strong>` : ''}
-              · <span class="mono">${esc(t.workspace)}</span>
-            </div>
-            ${t.scopes.length ? `<div class="chips">${t.scopes.map((s) => `<span class="chip">${esc(s)}</span>`).join('')}</div>` : ''}
+            ${t.description ? `<p class="row-body">${esc(t.description)}</p>` : ''}
+            ${t.scopes.length ? `<div class="path-list">${t.scopes.map((s) => `<span>${esc(s)}</span>`).join('')}</div>` : ''}
             ${t.assignedAgentId ? `
-              <div class="routing-reason">
-                Assigned to <strong>${esc(t.assignedAgentName)}</strong> (<span class="mono">${esc(t.assignedAgentId)}</span>)
-                ${t.assignmentReason ? ` — ${esc(t.assignmentReason)}` : ''}
+              <div class="routing-note">
+                Routed to <strong>${esc(t.assignedAgentName)}</strong> (<span class="mono">${esc(t.assignedAgentId)}</span>)${t.assignmentReason ? `: ${esc(t.assignmentReason)}` : ''}
               </div>
             ` : ''}
-            <div class="card-row meta">
-              <span class="mono">${esc(t.id)}</span>
-              <div class="chips">
-                ${t.status === 'assigned' ? `<button class="small" onclick="setTaskStatus('${esc(t.id)}', 'in_progress')">Start</button>` : ''}
-                ${t.status !== 'done' ? `<button class="small primary" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark Done</button>` : ''}
-                ${t.status !== 'queued' && t.status !== 'done' ? `<button class="small" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Requeue</button>` : ''}
-              </div>
+            <div class="row-meta tabular">
+              <span>${esc(t.priority.charAt(0).toUpperCase() + t.priority.slice(1))} priority · ${esc(t.complexity)} (~${esc(t.estimatedUsagePct)}% est. usage)${t.requiredRole ? ` · Role: ${esc(t.requiredRole)}` : ''} · <span class="mono">${esc(t.id)}</span></span>
+              <span class="inline-actions">
+                ${t.status === 'assigned' ? `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'in_progress')">Start</button>` : ''}
+                ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>` : ''}
+                ${t.status !== 'queued' && t.status !== 'done' ? `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Requeue</button>` : ''}
+              </span>
             </div>
-          </div>
+          </article>
         `).join('');
       }
 
-      // Claims
-      document.getElementById('claimsCount').textContent = `${board.claims.length} active`;
-      const claimsEl = document.getElementById('claimsList');
-      if (!board.claims.length) {
-        claimsEl.innerHTML = '<div class="empty">No active scope claims. Agents claim files or globs here before editing.</div>';
-      } else {
-        claimsEl.innerHTML = board.claims.map((c) => `
-          <div class="card">
-            <div class="card-row">
-              <span class="chip">${esc(c.scope)}</span>
-              <button class="small danger" onclick="releaseClaim('${esc(c.id)}')">Release</button>
-            </div>
-            <div class="meta">
-              Held by <strong>${esc(c.agentName)}</strong> (<span class="mono">${esc(c.agentId)}</span>) · ${timeUntil(c.expiresAt)} left · <span class="mono">${esc(c.workspace)}</span>
-            </div>
-            ${c.reason ? `<div>${esc(c.reason)}</div>` : ''}
-          </div>
-        `).join('');
-      }
-
-      // Work items
+      // Work Handoffs & Peer Reviews
       document.getElementById('workCount').textContent = `${board.workItems.length} item${board.workItems.length === 1 ? '' : 's'}`;
       const workEl = document.getElementById('workList');
       if (!board.workItems.length) {
-        workEl.innerHTML = '<div class="empty">No work handoffs yet. Agents log completed work here so another agent can check it.</div>';
+        workEl.innerHTML = `
+          <div class="empty-state">
+            <p>No handoffs logged yet. Completed agent work enters this desk for cross-agent peer review so edge cases are caught before merge.</p>
+          </div>
+        `;
       } else {
         workEl.innerHTML = board.workItems.map((w) => `
-          <div class="card">
-            <div class="card-row">
-              <div class="card-title">${esc(w.title)}</div>
-              <div class="chips">
-                <span class="pill pill-${esc(w.status)}">${esc(w.status.replace('_', ' '))}</span>
-                <button class="small primary" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}')">Review</button>
-              </div>
+          <article class="ledger-row">
+            <div class="row-top">
+              <h3 class="row-title">${esc(w.title)}</h3>
+              <span class="row-status st-${esc(w.status)}">${esc(STATUS_LABELS[w.status] || w.status)}</span>
             </div>
-            <div class="meta">
-              By <strong>${esc(w.agentName)}</strong> (<span class="mono">${esc(w.agentId)}</span>) · <span class="mono">${esc(w.id)}</span> · ${timeAgo(w.updatedAt)}
-            </div>
-            <div>${esc(w.summary)}</div>
-            ${w.files.length ? `<div class="chips">${w.files.map((f) => `<span class="chip">${esc(f)}</span>`).join('')}</div>` : ''}
-            ${w.checksRun ? `<div class="meta"><strong>Checks run:</strong> ${esc(w.checksRun)}</div>` : ''}
-            ${w.openQuestions ? `<div class="meta" style="color: var(--amber);"><strong>Open question:</strong> ${esc(w.openQuestions)}</div>` : ''}
+            <p class="row-body">${esc(w.summary)}</p>
+            ${w.files.length ? `<div class="path-list">${w.files.map((f) => `<span>${esc(f)}</span>`).join('')}</div>` : ''}
+            ${w.checksRun ? `<div class="row-meta"><span>Checks run: ${esc(w.checksRun)}</span></div>` : ''}
+            ${w.openQuestions ? `<div class="open-question"><strong>Open question:</strong> ${esc(w.openQuestions)}</div>` : ''}
             ${w.reviews.map((r) => `
-              <div class="review-box ${esc(r.verdict)}">
-                <div class="card-row">
-                  <span class="meta"><strong>${esc(r.reviewerName)}</strong> (<span class="mono">${esc(r.reviewerAgentId)}</span>)</span>
-                  <span class="pill pill-${esc(r.verdict)}">${esc(r.verdict.replace('_', ' '))}</span>
+              <div class="review-entry ${esc(r.verdict)}">
+                <div class="row-top">
+                  <strong>${esc(r.reviewerName)} (<span class="mono">${esc(r.reviewerAgentId)}</span>)</strong>
+                  <span class="row-status st-${esc(r.verdict)}">${esc(STATUS_LABELS[r.verdict] || r.verdict)}</span>
                 </div>
                 <div>${esc(r.notes)}</div>
                 ${r.missingItems.length ? `<ul class="missing-list">${r.missingItems.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
               </div>
             `).join('')}
-          </div>
+            <div class="row-meta tabular">
+              <span>Author: ${esc(w.agentName)} (<span class="mono">${esc(w.agentId)}</span>) · <span class="mono">${esc(w.id)}</span> · ${timeAgo(w.updatedAt)}</span>
+              <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}')">Review handoff</button>
+            </div>
+          </article>
         `).join('');
       }
 
-      // Activity feed
+      // Active Scope Locks
+      document.getElementById('claimsCount').textContent = `${board.claims.length} active`;
+      const claimsEl = document.getElementById('claimsList');
+      if (!board.claims.length) {
+        claimsEl.innerHTML = `
+          <div class="empty-state">
+            <p>No active scope locks. Agents lock file paths or globs here before editing to prevent overlap.</p>
+          </div>
+        `;
+      } else {
+        claimsEl.innerHTML = board.claims.map((c) => `
+          <article class="ledger-row">
+            <div class="row-top">
+              <span class="mono" style="font-weight: 500; color: var(--ink);">${esc(c.scope)}</span>
+              <button type="button" class="btn-link" onclick="releaseClaim('${esc(c.id)}')">Release</button>
+            </div>
+            ${c.reason ? `<p class="row-body">${esc(c.reason)}</p>` : ''}
+            <div class="row-meta tabular">
+              <span>Held by <strong>${esc(c.agentName)}</strong> (<span class="mono">${esc(c.agentId)}</span>)</span>
+              <span>${timeUntil(c.expiresAt)} left · ${esc(c.workspace)}</span>
+            </div>
+          </article>
+        `).join('');
+      }
+
+      // Live Relay Log
       document.getElementById('activityCount').textContent = `Latest ${board.activity.length}`;
       const actEl = document.getElementById('activityList');
       if (!board.activity.length) {
-        actEl.innerHTML = '<div class="empty">Activity will stream here live from MCP agents, CLI commands, and REST calls.</div>';
-      } else {
-        actEl.innerHTML = board.activity.map((ev) => `
-          <div class="activity-item ${ev.eventType === 'conflict_blocked' ? 'conflict' : ev.eventType === 'low_quota_alert' ? 'quota' : ''}">
-            <span class="pill pill-${esc(ev.eventType)}">${esc(ev.eventType.replace(/_/g, ' '))}</span>
-            <span>${esc(ev.summary)}</span>
-            <span class="meta">${timeAgo(ev.createdAt)}</span>
+        actEl.innerHTML = `
+          <div class="empty-state">
+            <p>Check-ins, routed tasks, blocked overlaps, and peer reviews appear here automatically.</p>
           </div>
-        `).join('');
+        `;
+      } else {
+        actEl.innerHTML = board.activity.map((ev) => {
+          const rowClass =
+            ev.eventType === 'conflict_blocked'
+              ? 'conflict-row'
+              : ev.eventType === 'low_quota_alert'
+                ? 'quota-row'
+                : '';
+          const cleanSummary = String(ev.summary || '').replace(/\s[—–]\s/g, ': ').replace(/→/g, 'to');
+          return `
+            <div class="activity-row ${rowClass}">
+              <span class="activity-kind">${esc(EVENT_LABELS[ev.eventType] || ev.eventType)}</span>
+              <span>${esc(cleanSummary)}</span>
+              <span class="fuel-meta tabular">${timeAgo(ev.createdAt)}</span>
+            </div>
+          `;
+        }).join('');
       }
     }
 
@@ -1135,10 +1801,10 @@
       eventSource = new EventSource(`/api/events${qs}`);
       eventSource.addEventListener('board', (ev) => {
         renderBoard(JSON.parse(ev.data));
-        document.getElementById('livePill').innerHTML = '<span class="live-dot"></span>Live';
+        document.getElementById('connectionStatus').textContent = 'Stream synced';
       });
       eventSource.onerror = () => {
-        document.getElementById('livePill').textContent = 'Reconnecting...';
+        document.getElementById('connectionStatus').textContent = 'Reconnecting stream...';
       };
     }
 
@@ -1159,6 +1825,7 @@
         await apiFetch('/api/agents/checkin', { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
         closeModal('checkinDialog');
+        showToast('Agent checked in.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -1182,7 +1849,7 @@
           body: JSON.stringify(payload),
         });
         closeModal('usageDialog');
-        showToast(res.lowQuota ? `${res.agent.name} is low on quota (${res.agent.quotaRemainingPct}% left).` : `Updated quota for ${res.agent.name}.`);
+        showToast(res.lowQuota ? `${res.agent.name} is low on quota (${res.agent.quotaRemainingPct}% left).` : `Saved quota for ${res.agent.name}.`);
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -1200,6 +1867,7 @@
         await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
         closeModal('taskDialog');
+        showToast('Task added to dispatch queue.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -1209,7 +1877,7 @@
     async function distributeWorkflow() {
       const payload = currentWorkspace !== 'all' ? { workspace: currentWorkspace } : {};
       const res = await apiFetch('/api/tasks/distribute', { method: 'POST', body: JSON.stringify(payload) });
-      showToast(`Distributed ${res.assignedCount} task(s) by remaining quota${res.unassignedCount ? ` (${res.unassignedCount} left queued)` : ''}.`);
+      showToast(`Routed ${res.assignedCount} task(s) by remaining quota${res.unassignedCount ? ` (${res.unassignedCount} kept queued)` : ''}.`);
     }
 
     async function rebalanceLowQuota() {
@@ -1237,6 +1905,7 @@
         await apiFetch('/api/claims', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
         e.target.reset();
         closeModal('claimDialog');
+        showToast('Scope lock acquired.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -1253,6 +1922,7 @@
         await apiFetch('/api/work', { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
         closeModal('workDialog');
+        showToast('Work handoff submitted for peer review.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -1274,6 +1944,7 @@
         });
         e.target.reset();
         closeModal('reviewDialog');
+        showToast('Peer review recorded.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -1282,6 +1953,7 @@
 
     async function releaseClaim(claimId) {
       await apiFetch(`/api/claims/${encodeURIComponent(claimId)}`, { method: 'DELETE' });
+      showToast('Scope lock released.');
     }
 
     async function checkoutAgent(agentId) {
@@ -1289,11 +1961,12 @@
         method: 'POST',
         body: JSON.stringify({ releaseClaims: true }),
       });
+      showToast('Agent checked out.');
     }
 
     async function loadDemo() {
       await apiFetch('/api/demo', { method: 'POST' });
-      showToast('Demo loaded — click "Auto-Distribute by Quota" to route the 3 queued tasks!');
+      showToast('Sample fleet loaded. Click "Auto-distribute by quota" to route tasks.');
     }
 
     connectStream();
