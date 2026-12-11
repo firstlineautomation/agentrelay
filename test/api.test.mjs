@@ -126,6 +126,31 @@ test('REST API and Web Dashboard end-to-end flow', async () => {
     const rlBody = await rlRes.json();
     assert.equal(rlBody.agent.quotaRemainingPct, 0);
     assert.equal(rlBody.agent.status, 'blocked');
+
+    // Post and acknowledge inbox message via REST
+    const msgRes = await fetch(`${srv.url}/api/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fromAgentId: 'antigravity-qa',
+        to: 'claude-backend',
+        subject: 'Check rate limit',
+        body: 'Ping @claude-backend about 10 req/min limit',
+        workspace: 'acme-webapp',
+      }),
+    });
+    assert.equal(msgRes.status, 201);
+    const inboxRes = await fetch(`${srv.url}/api/messages?workspace=acme-webapp&forAgentId=claude-backend&unreadOnly=true`);
+    assert.equal(inboxRes.status, 200);
+    const inboxBody = await inboxRes.json();
+    assert.ok(inboxBody.messages.length >= 1);
+
+    const ackRes = await fetch(`${srv.url}/api/messages/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: 'claude-backend', workspace: 'acme-webapp' }),
+    });
+    assert.equal(ackRes.status, 200);
   } finally {
     await srv.close();
     hub.close();

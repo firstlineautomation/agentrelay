@@ -298,6 +298,33 @@ export async function startServer({ hub, host = DEFAULT_HOST, port = DEFAULT_POR
         return;
       }
 
+      // List persistent inbox messages
+      if (method === 'GET' && pathname === '/api/messages') {
+        const workspace = url.searchParams.get('workspace') || undefined;
+        const forAgentId = url.searchParams.get('forAgentId') || undefined;
+        const unreadOnly = url.searchParams.get('unreadOnly') === 'true';
+        sendJson(res, 200, { messages: hub.listMessages({ workspace, forAgentId, unreadOnly }) });
+        return;
+      }
+
+      // Post persistent inbox message / @mention
+      if (method === 'POST' && pathname === '/api/messages') {
+        const body = await readJsonBody(req);
+        const result = hub.postMessage(body);
+        broadcastBoard();
+        sendJson(res, 201, result);
+        return;
+      }
+
+      // Mark inbox messages as read
+      if (method === 'POST' && pathname === '/api/messages/ack') {
+        const body = await readJsonBody(req);
+        const result = hub.markMessagesRead(body);
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+
       // Seed demo scenario
       if (method === 'POST' && pathname === '/api/demo') {
         const board = hub.seedDemo();

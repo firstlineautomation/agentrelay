@@ -190,3 +190,34 @@ test('Feature 3 & 4: Git diff capture attaches to handoff, and peer-review appro
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Feature 5: persistent inbox routes @mentions and role notes, surfaces unread on checkIn, and tracks ack', () => {
+  const hub = createHub({ dbPath: ':memory:' });
+  try {
+    hub.checkIn({ agentId: 'claude-be', role: 'backend', workspace: 'team' });
+    hub.checkIn({ agentId: 'cursor-fe', role: 'frontend', workspace: 'team' });
+
+    const { message: m1 } = hub.postMessage({
+      fromAgentId: 'claude-be',
+      to: 'role:frontend',
+      subject: 'API response shape',
+      body: 'Hey @cursor-fe, /api/sessions returns { items, nextCursor }.',
+      workspace: 'team',
+    });
+    assert.deepEqual(m1.mentions, ['cursor-fe']);
+
+    // Checking in as cursor-fe immediately surfaces unread message
+    const checkIn = hub.checkIn({ agentId: 'cursor-fe', role: 'frontend', workspace: 'team' });
+    assert.equal(checkIn.context.unreadMessages.length, 1);
+    assert.equal(checkIn.context.unreadMessages[0].id, m1.id);
+
+    // Acknowledge clears unread for cursor-fe
+    const ack = hub.markMessagesRead({ agentId: 'cursor-fe', workspace: 'team' });
+    assert.equal(ack.acknowledgedCount, 1);
+
+    const remaining = hub.listMessages({ workspace: 'team', forAgentId: 'cursor-fe', unreadOnly: true });
+    assert.equal(remaining.length, 0);
+  } finally {
+    hub.close();
+  }
+});

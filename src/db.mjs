@@ -100,6 +100,22 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE INDEX IF NOT EXISTS idx_reviews_work_item
   ON reviews(work_item_id, created_at);
 
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL DEFAULT 'default',
+  from_agent_id TEXT NOT NULL,
+  to_target TEXT NOT NULL DEFAULT 'all',
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  mentions_json TEXT NOT NULL DEFAULT '[]',
+  related_id TEXT,
+  read_by_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_workspace_created
+  ON messages(workspace, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS activity_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   event_type TEXT NOT NULL,

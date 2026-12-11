@@ -181,6 +181,29 @@ function formatActivity(row) {
   };
 }
 
+function extractMentions(text) {
+  const matches = String(text || '').match(/@([a-zA-Z0-9._-]+)/g) || [];
+  return [...new Set(matches.map((m) => m.slice(1).toLowerCase()))];
+}
+
+function formatMessage(row, forAgentId = null) {
+  const readBy = parseJsonArray(row.read_by_json || '[]');
+  return {
+    id: row.id,
+    workspace: row.workspace,
+    fromAgentId: row.from_agent_id,
+    fromAgentName: row.from_agent_name ?? row.from_agent_id,
+    toTarget: row.to_target || 'all',
+    subject: row.subject || '',
+    body: row.body,
+    mentions: parseJsonArray(row.mentions_json || '[]'),
+    relatedId: row.related_id ?? null,
+    readBy,
+    isUnread: forAgentId ? !readBy.includes(forAgentId) : false,
+    createdAt: row.created_at,
+  };
+}
+
 export function createHub({ dbPath, now = () => Date.now() } = {}) {
   const { db, dbPath: resolvedDbPath } = openDatabase(dbPath);
 
@@ -459,6 +482,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const activeClaims = getActiveClaims(ws);
     const pendingReviews = listWork({ workspace: ws, status: 'pending_review', excludeAgentId: id });
     const assignedTasks = listTasks({ workspace: ws, assignedAgentId: id }).filter((t) => t.status !== 'done');
+    const unreadMessages = listMessages({ workspace: ws, forAgentId: id, role: agent.role, unreadOnly: true });
     const otherActiveAgents = db
       .prepare("SELECT * FROM agents WHERE workspace = ? AND status != 'offline' AND id != ? ORDER BY last_seen_at DESC")
       .all(ws, id)
@@ -471,6 +495,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         activeClaims,
         pendingReviewsForYou: pendingReviews,
         yourAssignedTasks: assignedTasks,
+        unreadMessages,
       },
     };
   }
@@ -1416,6 +1441,133 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return { review, workItem, unlocked };
   }
 
+  function postMessage({
+    fromAgentId = 'user',
+    to = 'all',
+    subject = '',
+    body,
+    relatedId = null,
+    workspace = DEFAULT_WORKSPACE,
+  }) {
+    sweepExpired();
+    if (typeof body !== 'string' || !body.trim()) {
+      throw new Error('Message body is required');
+    }
+    const sender = (typeof fromAgentId === 'string' && fromAgentId.trim()) || 'user';
+    const ws = normalizeWorkspace(workspace);
+    if (sender !== 'user' && sender !== 'system') {
+      ensureAgentExists(sender, ws);
+    }
+
+    const target = (typeof to === 'string' && to.trim()) || 'all';
+    const cleanSubject = typeof subject === 'string' ? subject.trim() : '';
+    const cleanBody = body.trim();
+    const mentions = extractMentions(`${cleanSubject} ${cleanBody} ${target.startsWith('@') ? target : ''}`);
+    const ts = nowIso(now());
+    const msgId = makeId('msg');
+    const initialReadBy = sender !== 'user' && sender !== 'system' ? [sender] : [];
+
+    db.prepare(
+      `INSERT INTO messages (id, workspace, from_agent_id, to_target, subject, body, mentions_json, related_id, read_by_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      msgId,
+      ws,
+      sender,
+      target,
+      cleanSubject,
+      cleanBody,
+      JSON.stringify(mentions),
+      relatedId || null,
+      JSON.stringify(initialReadBy),
+      ts
+    );
+
+    const preview = cleanSubject || (cleanBody.length > 72 ? `${cleanBody.slice(0, 72)}...` : cleanBody);
+    logEvent(
+      'message_posted',
+      sender,
+      ws,
+      `${sender} posted note to ${target}: ${preview}`,
+      { messageId: msgId, toTarget: target, mentions, relatedId }
+    );
+
+    const row = db
+      .prepare(
+        `SELECT m.*, a.name AS from_agent_name
+         FROM messages m LEFT JOIN agents a ON a.id = m.from_agent_id
+         WHERE m.id = ?`
+      )
+      .get(msgId);
+    return { message: formatMessage(row, sender) };
+  }
+
+  function listMessages({ workspace, forAgentId, role, unreadOnly = false, limit = 50 } = {}) {
+    sweepExpired();
+    const clauses = [];
+    const params = [];
+    if (workspace && workspace !== 'all') {
+      clauses.push('m.workspace = ?');
+      params.push(normalizeWorkspace(workspace));
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT m.*, a.name AS from_agent_name
+         FROM messages m LEFT JOIN agents a ON a.id = m.from_agent_id
+         ${where}
+         ORDER BY m.created_at DESC
+         LIMIT ?`
+      )
+      .all(...params, Math.max(1, Math.min(200, Number(limit) || 50)));
+
+    let effectiveRole = (role || '').trim().toLowerCase();
+    if (forAgentId && !effectiveRole) {
+      const a = db.prepare('SELECT role FROM agents WHERE id = ?').get(forAgentId);
+      if (a?.role) effectiveRole = a.role.trim().toLowerCase();
+    }
+
+    let messages = rows.map((r) => formatMessage(r, forAgentId || null));
+    if (forAgentId) {
+      const idLower = forAgentId.trim().toLowerCase();
+      messages = messages.filter((m) => {
+        const toLower = m.toTarget.trim().toLowerCase();
+        if (toLower === 'all' || toLower === idLower || toLower === `@${idLower}`) return true;
+        if (effectiveRole && (toLower === `role:${effectiveRole}` || toLower === `@${effectiveRole}` || toLower === effectiveRole)) return true;
+        if (m.mentions.includes(idLower)) return true;
+        if (effectiveRole && m.mentions.includes(effectiveRole)) return true;
+        return m.fromAgentId === forAgentId;
+      });
+      if (unreadOnly) {
+        messages = messages.filter((m) => m.isUnread);
+      }
+    }
+    return messages;
+  }
+
+  function markMessagesRead({ agentId, messageIds = [], workspace } = {}) {
+    sweepExpired();
+    const id = normalizeAgentId(agentId);
+    const targets =
+      Array.isArray(messageIds) && messageIds.length
+        ? messageIds.map((mid) => db.prepare('SELECT id, read_by_json FROM messages WHERE id = ?').get(mid)).filter(Boolean)
+        : listMessages({ workspace, forAgentId: id, unreadOnly: true }).map((m) => ({
+            id: m.id,
+            read_by_json: JSON.stringify(m.readBy),
+          }));
+
+    let updatedCount = 0;
+    for (const row of targets) {
+      const readBy = parseJsonArray(row.read_by_json || '[]');
+      if (!readBy.includes(id)) {
+        readBy.push(id);
+        db.prepare('UPDATE messages SET read_by_json = ? WHERE id = ?').run(JSON.stringify(readBy), row.id);
+        updatedCount++;
+      }
+    }
+    return { agentId: id, acknowledgedCount: updatedCount };
+  }
+
   function getStateVersion() {
     const row = db
       .prepare(
@@ -1424,10 +1576,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
           (SELECT COUNT(*) FROM claims WHERE status = 'active') AS active_claims,
           (SELECT COUNT(*) FROM agents WHERE status != 'offline') AS active_agents,
           (SELECT COUNT(*) FROM tasks) AS task_count,
-          (SELECT COUNT(*) FROM work_items) AS work_count`
+          (SELECT COUNT(*) FROM work_items) AS work_count,
+          (SELECT COUNT(*) FROM messages) AS message_count`
       )
       .get();
-    return `${row.max_activity_id}:${row.active_claims}:${row.active_agents}:${row.task_count}:${row.work_count}`;
+    return `${row.max_activity_id}:${row.active_claims}:${row.active_agents}:${row.task_count}:${row.work_count}:${row.message_count}`;
   }
 
   function getBoard({ workspace, includeOffline = true, activityLimit = 40 } = {}) {
@@ -1441,6 +1594,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
            UNION SELECT workspace FROM claims
            UNION SELECT workspace FROM tasks
            UNION SELECT workspace FROM work_items
+           UNION SELECT workspace FROM messages
            UNION SELECT workspace FROM activity_log
          ) ORDER BY workspace ASC`
       )
@@ -1462,6 +1616,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const claims = getActiveClaims(wsFilter);
     const tasks = listTasks({ workspace: wsFilter || undefined, limit: 100 });
     const workItems = listWork({ workspace: wsFilter || undefined, limit: 60 });
+    const messages = listMessages({ workspace: wsFilter || undefined, limit: 40 });
 
     const activityRows = wsFilter
       ? db
@@ -1516,6 +1671,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         changesRequested: changesRequested.length,
         approvedWork: workItems.filter((w) => w.status === 'approved').length,
         conflictsPrevented: Number(conflictsPreventedRow?.count || 0),
+        messagesCount: messages.length,
       },
       attention: {
         lowQuotaAgents: lowQuotaAgents.map((a) => ({
@@ -1534,6 +1690,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       claims,
       tasks,
       workItems,
+      messages,
       activity,
     };
   }
@@ -1543,6 +1700,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     db.prepare('DELETE FROM tasks WHERE workspace = ?').run(ws);
     db.prepare('DELETE FROM work_items WHERE workspace = ?').run(ws);
     db.prepare('DELETE FROM claims WHERE workspace = ?').run(ws);
+    db.prepare('DELETE FROM messages WHERE workspace = ?').run(ws);
 
     const resetSoon = nowIso(now() + 2 * 60 * 60 * 1000);
     const resetTomorrow = nowIso(now() + 18 * 60 * 60 * 1000);
@@ -1718,6 +1876,22 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       workspace: ws,
     });
 
+    postMessage({
+      fromAgentId: 'antigravity-qa',
+      to: 'claude-backend',
+      subject: 'Rate limit threshold for /api/auth/refresh',
+      body: 'Hey @claude-backend, 10 req/min per IP + session family revocation on reuse is enough to unblock approval.',
+      relatedId: authWork.id,
+      workspace: ws,
+    });
+    postMessage({
+      fromAgentId: 'claude-backend',
+      to: 'cursor-frontend',
+      subject: 'Sessions API pagination contract',
+      body: 'Heads up @cursor-frontend: GET /api/auth/sessions now returns { items, nextCursor } so the settings drawer can page cleanly.',
+      workspace: ws,
+    });
+
     return getBoard({ workspace: ws });
   }
 
@@ -1741,6 +1915,9 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     submitWork,
     listWork,
     submitReview,
+    postMessage,
+    listMessages,
+    markMessagesRead,
     getBoard,
     getStateVersion,
     seedDemo,

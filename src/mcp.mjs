@@ -246,6 +246,50 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'post_message',
+    description:
+      'Leave a persistent handoff note or @mention in the shared agent inbox so other agents (even across future sessions) see updates, API contracts, or follow-up answers.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        fromAgentId: { type: 'string' },
+        to: { type: 'string', description: 'Recipient agentId, role:<name>, or "all" (default "all").' },
+        subject: { type: 'string' },
+        body: { type: 'string' },
+        relatedId: { type: 'string', description: 'Optional linked task (tsk_...) or handoff (wrk_...) ID.' },
+        workspace: { type: 'string' },
+      },
+      required: ['body'],
+    },
+  },
+  {
+    name: 'read_inbox',
+    description: 'Read persistent inbox notes and @mentions for a workspace or specific agent/role.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        forAgentId: { type: 'string' },
+        role: { type: 'string' },
+        unreadOnly: { type: 'boolean' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'ack_messages',
+    description: 'Mark inbox messages as read by this agent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string' },
+        messageIds: { type: 'array', items: { type: 'string' } },
+        workspace: { type: 'string' },
+      },
+      required: ['agentId'],
+    },
+  },
+  {
     name: 'get_coordination_board',
     description:
       'Get the full live coordination snapshot: active agents, claimed scopes, work handoffs, attention items (pending reviews & missed items), and recent activity.',
@@ -281,7 +325,7 @@ export function handleMcpRequest(hub, req) {
           },
           serverInfo: {
             name: 'agentrelay',
-            version: '0.1.0',
+            version: '0.2.0',
           },
         });
 
@@ -340,6 +384,15 @@ export function handleMcpRequest(hub, req) {
             break;
           case 'submit_review':
             result = hub.submitReview(args);
+            break;
+          case 'post_message':
+            result = hub.postMessage(args);
+            break;
+          case 'read_inbox':
+            result = { messages: hub.listMessages(args) };
+            break;
+          case 'ack_messages':
+            result = hub.markMessagesRead(args);
             break;
           case 'get_coordination_board':
             result = hub.getBoard(args);

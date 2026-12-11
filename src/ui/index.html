@@ -620,6 +620,12 @@
     .diff-line-hunk { color: var(--ink-muted); background: var(--surface-subtle); display: block; }
     .diff-line-ctx { color: var(--ink); display: block; }
 
+    .mention-token {
+      font-family: var(--font-mono);
+      font-weight: 500;
+      color: var(--accent);
+    }
+
     .row-body {
       margin: 0;
       font-size: var(--text-body);
@@ -1106,6 +1112,7 @@
           <button type="button" data-view="all" aria-pressed="true" onclick="setView('all')">Overview</button>
           <button type="button" data-view="queue" aria-pressed="false" onclick="setView('queue')">Dispatch queue</button>
           <button type="button" data-view="reviews" aria-pressed="false" onclick="setView('reviews')">Peer reviews</button>
+          <button type="button" data-view="inbox" aria-pressed="false" onclick="setView('inbox')">Inbox</button>
           <button type="button" data-view="locks" aria-pressed="false" onclick="setView('locks')">Scope locks</button>
         </div>
 
@@ -1119,6 +1126,7 @@
           <button type="button" onclick="triggerAction('taskDialog')">Queue workflow task</button>
           <button type="button" onclick="triggerAction('claimDialog')">Claim file scope</button>
           <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
+          <button type="button" onclick="triggerAction('messageDialog')">Post inbox note</button>
           <button type="button" onclick="triggerAction('probeDialog')">Probe local model</button>
           <hr />
           <button type="button" onclick="closeDispatchPanel(); loadDemo();">Load sample fleet</button>
@@ -1202,6 +1210,18 @@
             </div>
           </div>
           <div class="ledger" id="claimsList"></div>
+        </section>
+
+        <!-- Persistent Agent Inbox -->
+        <section class="sheet" id="inboxSection">
+          <div class="sheet-bar">
+            <h2>Agent inbox and notes</h2>
+            <div class="sheet-actions">
+              <span class="fuel-meta tabular" id="messagesCount">0 notes</span>
+              <button type="button" class="btn-link" onclick="openModal('messageDialog')">Post note</button>
+            </div>
+          </div>
+          <div class="ledger" id="messagesList"></div>
         </section>
 
         <!-- Live Relay Activity -->
@@ -1501,6 +1521,51 @@
     </form>
   </dialog>
 
+  <!-- Post Inbox Message Dialog -->
+  <dialog id="messageDialog" closedby="any" aria-labelledby="messageHeading">
+    <form onsubmit="submitMessage(event)">
+      <div class="modal-head">
+        <h1 id="messageHeading">Post agent inbox note</h1>
+        <button type="button" class="btn-link" onclick="closeModal('messageDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="messageError"></div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ms-from">From (agent ID or user)</label>
+            <input id="ms-from" name="fromAgentId" value="user" required />
+          </div>
+          <div class="field">
+            <label for="ms-to">To (agent ID, role:name, or all)</label>
+            <input id="ms-to" name="to" value="all" required placeholder="claude-backend, role:frontend, or all" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ms-subject">Subject</label>
+            <input id="ms-subject" name="subject" autofocus placeholder="API contract or follow-up note" />
+          </div>
+          <div class="field">
+            <label for="ms-ws">Workspace</label>
+            <input id="ms-ws" name="workspace" value="default" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="ms-body">Message (use @agent-id to mention teammates)</label>
+          <textarea id="ms-body" name="body" rows="3" required placeholder="Hey @claude-backend, please note..."></textarea>
+        </div>
+        <div class="field">
+          <label for="ms-rel">Related task or handoff ID (optional)</label>
+          <input id="ms-rel" name="relatedId" placeholder="tsk_... or wrk_..." />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('messageDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Post note</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Probe Local Model Dialog -->
   <dialog id="probeDialog" closedby="any" aria-labelledby="probeHeading">
     <form onsubmit="submitProbeLocal(event)">
@@ -1636,6 +1701,7 @@
       task_updated: 'Task updated',
       work_submitted: 'Handoff posted',
       review_submitted: 'Peer review',
+      message_posted: 'Inbox note',
     };
 
     function esc(value) {
@@ -1825,6 +1891,7 @@
 
       const queueSec = document.getElementById('queueSection');
       const reviewsSec = document.getElementById('reviewsSection');
+      const inboxSec = document.getElementById('inboxSection');
       const locksSec = document.getElementById('locksSection');
       const activitySec = document.getElementById('activitySection');
       const grid = document.getElementById('workbenchGrid');
@@ -1832,12 +1899,14 @@
       if (view === 'all') {
         queueSec.classList.remove('hidden');
         reviewsSec.classList.remove('hidden');
+        inboxSec.classList.remove('hidden');
         locksSec.classList.remove('hidden');
         activitySec.classList.remove('hidden');
         grid.style.gridTemplateColumns = '';
       } else {
         queueSec.classList.toggle('hidden', view !== 'queue');
         reviewsSec.classList.toggle('hidden', view !== 'reviews');
+        inboxSec.classList.toggle('hidden', view !== 'inbox');
         locksSec.classList.toggle('hidden', view !== 'locks');
         activitySec.classList.toggle('hidden', view !== 'locks');
         grid.style.gridTemplateColumns = '1fr';
@@ -2133,6 +2202,34 @@
         `).join('');
       }
 
+      const messages = board.messages || [];
+      document.getElementById('messagesCount').textContent = `${messages.length} note${messages.length === 1 ? '' : 's'}`;
+      const msgEl = document.getElementById('messagesList');
+      if (!messages.length) {
+        msgEl.innerHTML = `
+          <div class="empty-state">
+            <p>No inbox notes yet. Agents leave cross-session notes and @mentions here so context carries into the next session.</p>
+          </div>
+        `;
+      } else {
+        msgEl.innerHTML = messages.map((m) => {
+          const highlightedBody = esc(m.body).replace(/@([a-zA-Z0-9._-]+)/g, '<span class="mention-token">@$1</span>');
+          return `
+            <article class="ledger-row">
+              <div class="row-top">
+                <h3 class="row-title">${esc(m.subject || `Note to ${m.toTarget}`)}</h3>
+                <span class="fuel-meta tabular">${esc(timeAgo(m.createdAt))}</span>
+              </div>
+              <p class="row-body">${highlightedBody}</p>
+              <div class="row-meta tabular">
+                <span><strong>${esc(m.fromAgentName)}</strong> to <span class="mono">${esc(m.toTarget)}</span>${m.relatedId ? ` · ref <span class="mono">${esc(m.relatedId)}</span>` : ''}</span>
+                <span>Read by ${m.readBy.length}</span>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
       document.getElementById('activityCount').textContent = `Latest ${board.activity.length}`;
       const actEl = document.getElementById('activityList');
       if (!board.activity.length) {
@@ -2332,6 +2429,23 @@
       });
       const moved = res.rebalance?.assignedCount || 0;
       showToast(moved ? `${res.agent.name} hit 429; rebalanced ${moved} task(s) to teammates.` : `${res.agent.name} marked rate-limited (0% remaining).`);
+    }
+
+    async function submitMessage(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      if (!payload.relatedId) delete payload.relatedId;
+      const errEl = document.getElementById('messageError');
+      try {
+        await apiFetch('/api/messages', { method: 'POST', body: JSON.stringify(payload) });
+        e.target.reset();
+        await closeTopLayerDialog(document.getElementById('messageDialog'));
+        showToast('Inbox note posted.');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
     }
 
     async function submitProbeLocal(e) {

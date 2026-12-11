@@ -46,12 +46,16 @@ test('MCP stdio server handles JSON-RPC lifecycle, tools, conflict detection, an
     const toolNames = toolsList.result.tools.map((t) => t.name);
     assert.ok(toolNames.includes('agent_check_in'));
     assert.ok(toolNames.includes('report_usage'));
+    assert.ok(toolNames.includes('report_rate_limit'));
     assert.ok(toolNames.includes('create_task'));
     assert.ok(toolNames.includes('distribute_workflow'));
     assert.ok(toolNames.includes('rebalance_agent_tasks'));
     assert.ok(toolNames.includes('claim_scope'));
     assert.ok(toolNames.includes('submit_work'));
     assert.ok(toolNames.includes('submit_review'));
+    assert.ok(toolNames.includes('post_message'));
+    assert.ok(toolNames.includes('read_inbox'));
+    assert.ok(toolNames.includes('ack_messages'));
 
     const checkIn = await callRpc('tools/call', {
       name: 'agent_check_in',

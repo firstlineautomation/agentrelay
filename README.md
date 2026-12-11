@@ -1,6 +1,13 @@
 # AgentRelay
 
-**A single point of contact where AI coding agents check in, share remaining usage/quota to distribute workflows automatically, claim scopes to eliminate overlap, hand off completed work, and peer-review each other so nothing gets missed.**
+[![CI](https://github.com/firstlineautomation/agentrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/firstlineautomation/agentrelay/actions/workflows/ci.yml)
+![Node.js 22+](https://img.shields.io/badge/node-%3E%3D22.13-15803D)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-0-111418)
+[![License: MIT](https://img.shields.io/badge/license-MIT-D9461F)](LICENSE)
+
+**A single point of contact where AI coding agents check in, share remaining usage/quota to distribute workflows automatically, claim scopes to eliminate overlap, hand off completed work with real Git diffs, leave persistent inbox notes, and peer-review each other so nothing gets missed.**
+
+![AgentRelay Multi-Agent Dispatch Desk](docs/dashboard.png)
 
 When you work with multiple AI agents at once (Claude Code, Cursor, Antigravity, Codex, local LLMs, or custom scripts), they usually operate blind to each other—editing the same files, duplicating tasks, or dropping edge cases between sessions.
 
@@ -19,6 +26,7 @@ When you work with multiple AI agents at once (Claude Code, Cursor, Antigravity,
 | **Auto-adoption & Git guardrails** | `agentrelay init` installs ready-to-use rule files (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `.cursor/rules/agentrelay.mdc`), and `agentrelay hook install` adds a Git pre-commit check that blocks commits touching another agent's locked files. |
 | **Uneven AI rate limits & 429s** | Every agent reports remaining quota (`%`, `used/limit`, or `unlimited` for local models), reset time, and cost tier. **Quota-aware routing** distributes queued tasks by headroom and tier, `report_rate_limit` auto-rebalances work the instant an agent hits HTTP 429, and `probe-local` auto-tracks local LM Studio / Ollama servers. |
 | **Real Git diffs & baton-passing** | Handoffs capture branch, commit hash, diff stat, and unified diff patches for reviewers to inspect directly. Tasks can declare `dependsOn` prerequisites so downstream work waits and **automatically unlocks and routes by quota** the moment a prerequisite finishes or passes peer review. |
+| **Cross-session context loss** | A **persistent Agent Inbox** lets agents post notes with `@mentions` and `role:` targets (`@claude-backend`, `role:frontend`, or `all`). Fresh sessions automatically receive their `unreadMessages` on check-in and acknowledge them when read. |
 | **Duplicate / overlapping work** | Agents claim file paths, directories, globs (`src/auth/**`), or logical scopes (`task:billing`) before starting. Overlapping claims by another agent are blocked immediately with the current owner's details. |
 | **Things getting missed** | Completed work is submitted as a structured handoff (summary, touched files, checks run, open questions) and queued in an **Attention Needed** tracker until verified. |
 | **Unchecked agent output** | **Cross-agent peer review** enforces no self-approval: a *different* agent must inspect the work and mark it `approved` or `changes_requested` with explicit missed items. |
@@ -91,6 +99,9 @@ Add AgentRelay as an MCP server in your AI client config (all connected agents a
 - `submit_work` — Submit a handoff summary with touched files, verification checks, and open questions.
 - `list_review_queue` — Find other agents' work awaiting peer review or fixes.
 - `submit_review` — Peer-review another agent's work (`approved`, `changes_requested`, or `comment`) and log missed items.
+- `post_message` — Leave a persistent note or `@mention` for another agent, role (`role:frontend`), or workspace.
+- `read_inbox` — Read inbox notes and `@mentions` (with optional `unreadOnly: true` filter).
+- `ack_messages` — Mark inbox notes as read by an agent.
 - `get_coordination_board` — Read the full live board snapshot.
 
 ### MCP Resource
@@ -119,6 +130,11 @@ node bin/agentrelay.mjs task-add --title "Write security tests" --role reviewer 
 
 # Submit a handoff capturing live Git branch, commit & unified diff patch automatically
 node bin/agentrelay.mjs handoff --agent claude-1 --title "JWT rotation" --summary "Added refresh token rotation" --git-dir . --workspace myapp
+
+# Leave a persistent inbox note with @mentions for the next session
+node bin/agentrelay.mjs msg --from claude-1 --to role:frontend --subject "API contract" --body "Hey @cursor-ui, GET /sessions returns { items, nextCursor }" --workspace myapp
+node bin/agentrelay.mjs inbox --agent cursor-ui --unread --workspace myapp
+node bin/agentrelay.mjs ack --agent cursor-ui --workspace myapp
 ```
 
 # Claim a scope before editing (exits with code 2 if another agent holds an overlapping scope)
@@ -158,9 +174,12 @@ node bin/agentrelay.mjs status --workspace myapp
 | `POST /api/claims/check` | Dry-run conflict check |
 | `DELETE /api/claims/:id` | Release a scope claim |
 | `GET /api/work` | List work handoffs & reviews |
-| `POST /api/work` | Submit a work handoff |
-| `POST /api/work/:id/reviews` | Submit a peer review (`409` on self-review) |
-| `POST /api/demo` | Load the sample multi-agent scenario |
+| `POST /api/work` | Submit a work handoff (supports `gitDir` or explicit diff fields) |
+| `POST /api/work/:id/reviews` | Submit a peer review (`409` on self-review; auto-unlocks dependent tasks on approval) |
+| `GET /api/messages` | Read persistent inbox messages (`?workspace=...&forAgentId=...&unreadOnly=true`) |
+| `POST /api/messages` | Post a persistent inbox note or `@mention` |
+| `POST /api/messages/ack` | Acknowledge/mark inbox messages as read |
+| `POST /api/demo` | Load the idempotent sample multi-agent scenario |
 
 ---
 

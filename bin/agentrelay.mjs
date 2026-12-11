@@ -64,6 +64,9 @@ Usage:
   agentrelay rebalance [--from <agentId>] [--workspace <w>] [--reserve <pct>]
   agentrelay handoff --agent <id> --title <t> --summary <s> [--files a,b] [--git-dir <path>] [--task <taskId>] [--checks <c>] [--questions <q>] [--workspace <w>] [--keep-claims]
   agentrelay review --work <workId> --agent <reviewerId> --verdict <approved|changes_requested|comment> --notes <text> [--missing "item1;item2"]
+  agentrelay msg --from <agentId> [--to <agent|role:x|all>] [--subject <text>] --body <text> [--related <id>] [--workspace <w>]
+  agentrelay inbox [--agent <id>] [--unread] [--workspace <w>]
+  agentrelay ack --agent <id> [--ids msg_1,msg_2] [--workspace <w>]
   agentrelay demo [--db <path>]
 `);
 }
@@ -396,6 +399,39 @@ async function main() {
           verdict: flags.verdict,
           notes: flags.notes,
           missingItems: splitList(flags.missing, ';'),
+        });
+        console.log(JSON.stringify(result, null, 2));
+        break;
+      }
+
+      case 'msg': {
+        const result = hub.postMessage({
+          fromAgentId: flags.from || flags.agent || 'user',
+          to: flags.to || 'all',
+          subject: flags.subject || '',
+          body: flags.body,
+          relatedId: flags.related || null,
+          workspace: flags.workspace,
+        });
+        console.log(JSON.stringify(result, null, 2));
+        break;
+      }
+
+      case 'inbox': {
+        const messages = hub.listMessages({
+          workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
+          forAgentId: typeof flags.agent === 'string' ? flags.agent : undefined,
+          unreadOnly: Boolean(flags.unread),
+        });
+        console.log(JSON.stringify({ messages }, null, 2));
+        break;
+      }
+
+      case 'ack': {
+        const result = hub.markMessagesRead({
+          agentId: flags.agent,
+          messageIds: splitList(flags.ids, ','),
+          workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
         });
         console.log(JSON.stringify(result, null, 2));
         break;
