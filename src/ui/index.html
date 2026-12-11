@@ -61,6 +61,18 @@
       outline-offset: 2px;
     }
 
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
     .tabular {
       font-variant-numeric: tabular-nums;
     }
@@ -68,6 +80,13 @@
     .mono {
       font-family: var(--font-mono);
       font-size: var(--text-sm);
+    }
+
+    /* Hide un-upgraded popovers before conditional polyfill loads */
+    @supports not selector(:popover-open) {
+      [popover]:not(.\:popover-open) {
+        display: none;
+      }
     }
 
     /* Masthead */
@@ -160,15 +179,11 @@
       border-color: var(--border-strong);
     }
 
-    /* Single calm action menu in masthead */
-    .action-menu {
-      position: relative;
-    }
-
-    .action-menu summary {
-      list-style: none;
+    /* Native Popover trigger button */
+    .btn-dispatch {
       background: var(--ink);
       color: #ffffff;
+      border: 1px solid var(--ink);
       padding: 0.4375rem 0.875rem;
       border-radius: 6px;
       font-size: var(--text-sm);
@@ -177,35 +192,42 @@
       display: inline-flex;
       align-items: center;
       gap: 0.375rem;
-      user-select: none;
+      white-space: nowrap;
       transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .action-menu summary::-webkit-details-marker {
-      display: none;
-    }
-
-    .action-menu summary:hover {
+    .btn-dispatch:hover {
       background: #262c34;
     }
 
-    .action-dropdown {
-      position: absolute;
-      right: 0;
-      top: calc(100% + 6px);
-      width: 210px;
+    /* Native Popover action panel (button-revealing-button-group) */
+    .action-popover {
+      width: 224px;
       background: var(--surface);
+      color: var(--ink);
       border: 1px solid var(--border-strong);
       border-radius: 8px;
-      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.12);
+      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.14);
       padding: 0.375rem;
+    }
+
+    .action-popover:is(:popover-open, .\:popover-open) {
       display: flex;
       flex-direction: column;
       gap: 2px;
-      z-index: 40;
     }
 
-    .action-dropdown button {
+    /* Gate anchor positioning cleanly so unsupported browsers retain centered popover fallback */
+    @supports (position-area: block-end) {
+      .action-popover {
+        inset: auto;
+        margin: 6px 0 0;
+        position-area: block-end span-inline-start;
+        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      }
+    }
+
+    .action-popover button {
       width: 100%;
       text-align: left;
       background: transparent;
@@ -218,11 +240,11 @@
       transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .action-dropdown button:hover {
+    .action-popover button:hover {
       background: var(--surface-tint);
     }
 
-    .action-dropdown hr {
+    .action-popover hr {
       border: 0;
       border-top: 1px solid var(--border);
       margin: 0.25rem 0;
@@ -238,7 +260,7 @@
       gap: 1.5rem;
     }
 
-    /* Page intro & fleet telemetry header (opens immediately into live data) */
+    /* Page intro & fleet telemetry header */
     .desk-header {
       display: flex;
       align-items: baseline;
@@ -271,7 +293,7 @@
       font-weight: 700;
     }
 
-    /* Inline attention strip (replaces noisy alert box) */
+    /* Inline attention strip */
     .attention-strip {
       background: var(--accent-soft);
       border-left: 3px solid var(--accent);
@@ -308,7 +330,7 @@
       font-size: var(--text-body);
     }
 
-    /* Fleet Quota Bay Strip (signature horizontal instrument console) */
+    /* Fleet Quota Bay Strip */
     .fleet-sheet {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -529,16 +551,6 @@
       background: var(--surface-subtle);
     }
 
-    .ledger-row.conflict-row {
-      border-left: 3px solid var(--red);
-      background: var(--red-soft);
-    }
-
-    .ledger-row.quota-row {
-      border-left: 3px solid var(--accent);
-      background: var(--accent-soft);
-    }
-
     .row-top {
       display: flex;
       align-items: baseline;
@@ -633,7 +645,7 @@
       color: var(--ink);
     }
 
-    /* Buttons: one strong accent CTA, subtle unbordered text actions elsewhere */
+    /* Buttons */
     .btn-primary {
       background: var(--accent);
       color: #ffffff;
@@ -765,23 +777,47 @@
       color: var(--ink-muted);
     }
 
-    /* Toast notification */
-    .toast {
+    /* Accessible Top-Layer Popover Toast (popover="manual") */
+    .toast-popover {
       position: fixed;
-      bottom: 1.25rem;
-      right: 1.25rem;
+      inset: auto 1.25rem 1.25rem auto;
+      margin: 0;
+      max-width: min(440px, calc(100vw - 2rem));
       background: var(--ink);
       color: #ffffff;
+      border: 1px solid #2b323b;
       border-radius: 6px;
-      padding: 0.75rem 1rem;
+      padding: 0.75rem 0.875rem;
+      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.24);
       font-size: var(--text-sm);
       font-weight: 500;
-      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.22);
-      z-index: 60;
-      display: none;
     }
 
-    /* Accessible native dialogs */
+    .toast-popover:is(:popover-open, .\:popover-open) {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.875rem;
+    }
+
+    .toast-dismiss {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #ffffff;
+      border-radius: 4px;
+      padding: 0.25rem 0.5rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toast-dismiss:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+
+    /* Native Modal Dialogs: scroll containment + clean layout */
     dialog {
       background: var(--surface);
       color: var(--ink);
@@ -792,9 +828,68 @@
       box-shadow: 0 24px 60px rgba(17, 20, 24, 0.24);
     }
 
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+
     dialog::backdrop {
-      background: rgba(17, 20, 24, 0.45);
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background-color: rgba(17, 20, 24, 0);
       backdrop-filter: blur(2px);
+      transition-property: background-color, display, overlay;
+      transition-duration: 200ms;
+      transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+      transition-behavior: allow-discrete;
+    }
+
+    /* Top-layer entry & exit transitions (@starting-style + allow-discrete + overlay) */
+    dialog,
+    [popover] {
+      opacity: 0;
+      transition-property: opacity, transform, display, overlay;
+      transition-duration: 200ms;
+      transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+      transition-behavior: allow-discrete;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      dialog,
+      [popover] {
+        transform: translateY(6px) scale(0.98);
+      }
+    }
+
+    :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
+      opacity: 1;
+    }
+
+    @starting-style {
+      :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
+        opacity: 0;
+      }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
+        transform: translateY(0) scale(1);
+      }
+
+      @starting-style {
+        :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
+          transform: translateY(6px) scale(0.98);
+        }
+      }
+    }
+
+    dialog[open]:where(:not([data-closing]))::backdrop {
+      background-color: rgba(17, 20, 24, 0.45);
+    }
+
+    @starting-style {
+      dialog[open]:where(:not([data-closing]))::backdrop {
+        background-color: rgba(17, 20, 24, 0);
+      }
     }
 
     .modal-head {
@@ -806,10 +901,11 @@
       gap: 1rem;
     }
 
-    .modal-head h3 {
+    .modal-head h1 {
       margin: 0;
       font-size: var(--text-heading);
       font-weight: 700;
+      line-height: 1.25;
     }
 
     .modal-body {
@@ -920,12 +1016,31 @@
         grid-template-columns: 1fr;
         gap: 0.25rem;
       }
+
+      .toast-popover {
+        inset: auto 0.75rem 0.75rem 0.75rem;
+        max-width: none;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after {
-        transition-duration: 0.01ms !important;
-        animation-duration: 0.01ms !important;
+      dialog,
+      [popover],
+      dialog::backdrop {
+        transition-duration: 0.1s;
+      }
+
+      .segmented button,
+      .workspace-select,
+      .btn-dispatch,
+      .action-popover button,
+      .agent-bay,
+      .ledger-row,
+      .btn-primary,
+      .btn-subtle,
+      .btn-link,
+      .toast-dismiss {
+        transition-duration: 0.01ms;
       }
     }
   </style>
@@ -956,17 +1071,15 @@
           <option value="all">All workspaces</option>
         </select>
 
-        <details class="action-menu" id="actionMenu">
-          <summary id="actionSummary" aria-expanded="false">+ Dispatch</summary>
-          <div class="action-dropdown" role="menu">
-            <button type="button" role="menuitem" onclick="triggerAction('checkinDialog')">Check in agent</button>
-            <button type="button" role="menuitem" onclick="triggerAction('taskDialog')">Queue workflow task</button>
-            <button type="button" role="menuitem" onclick="triggerAction('claimDialog')">Claim file scope</button>
-            <button type="button" role="menuitem" onclick="triggerAction('workDialog')">Submit work handoff</button>
-            <hr />
-            <button type="button" role="menuitem" onclick="closeActionMenu(); loadDemo();">Load sample fleet</button>
-          </div>
-        </details>
+        <button type="button" id="dispatchTrigger" class="btn-dispatch" popovertarget="dispatchPanel">+ Dispatch</button>
+        <div id="dispatchPanel" popover="auto" class="action-popover">
+          <button type="button" onclick="triggerAction('checkinDialog')">Check in agent</button>
+          <button type="button" onclick="triggerAction('taskDialog')">Queue workflow task</button>
+          <button type="button" onclick="triggerAction('claimDialog')">Claim file scope</button>
+          <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
+          <hr />
+          <button type="button" onclick="closeDispatchPanel(); loadDemo();">Load sample fleet</button>
+        </div>
       </div>
     </div>
   </header>
@@ -1065,13 +1178,21 @@
     <span id="connectionStatus" class="tabular">Syncing stream...</span>
   </footer>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <!-- Accessible Notifications Region (Popover API manual toast + ariaNotify fallback live region) -->
+  <div role="region" aria-label="Notifications">
+    <div id="toastPopover" popover="manual" class="toast-popover">
+      <span id="toastText"></span>
+      <button type="button" class="toast-dismiss" popovertarget="toastPopover" popovertargetaction="hide" aria-label="Dismiss notification">Close</button>
+    </div>
+    <p class="visually-hidden">Screen reader announcements</p>
+    <div id="srAnnouncer" class="visually-hidden" aria-live="polite"></div>
+  </div>
 
   <!-- Check-In Dialog -->
-  <dialog id="checkinDialog" aria-labelledby="checkinHeading">
+  <dialog id="checkinDialog" closedby="any" aria-labelledby="checkinHeading">
     <form onsubmit="submitCheckin(event)">
       <div class="modal-head">
-        <h3 id="checkinHeading">Check in agent</h3>
+        <h1 id="checkinHeading">Check in agent</h1>
         <button type="button" class="btn-link" onclick="closeModal('checkinDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1079,7 +1200,7 @@
         <div class="field-row">
           <div class="field">
             <label for="ci-agentId">Agent ID</label>
-            <input id="ci-agentId" name="agentId" required placeholder="claude-backend" />
+            <input id="ci-agentId" name="agentId" required autofocus placeholder="claude-backend" />
           </div>
           <div class="field">
             <label for="ci-name">Display name</label>
@@ -1134,10 +1255,10 @@
   </dialog>
 
   <!-- Update Usage Dialog -->
-  <dialog id="usageDialog" aria-labelledby="usageHeading">
+  <dialog id="usageDialog" closedby="any" aria-labelledby="usageHeading">
     <form onsubmit="submitUsage(event)">
       <div class="modal-head">
-        <h3 id="usageHeading">Report remaining quota</h3>
+        <h1 id="usageHeading">Report remaining quota</h1>
         <button type="button" class="btn-link" onclick="closeModal('usageDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1147,7 +1268,7 @@
         <div class="field-row">
           <div class="field">
             <label for="us-pct">Remaining quota (%)</label>
-            <input id="us-pct" name="quotaRemainingPct" type="number" min="0" max="100" step="0.5" placeholder="0 to 100" />
+            <input id="us-pct" name="quotaRemainingPct" type="number" min="0" max="100" step="0.5" autofocus placeholder="0 to 100" />
           </div>
           <div class="field">
             <label for="us-unit">Quota unit</label>
@@ -1188,17 +1309,17 @@
   </dialog>
 
   <!-- Queue Task Dialog -->
-  <dialog id="taskDialog" aria-labelledby="taskHeading">
+  <dialog id="taskDialog" closedby="any" aria-labelledby="taskHeading">
     <form onsubmit="submitTask(event)">
       <div class="modal-head">
-        <h3 id="taskHeading">Queue workflow task</h3>
+        <h1 id="taskHeading">Queue workflow task</h1>
         <button type="button" class="btn-link" onclick="closeModal('taskDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="taskError"></div>
         <div class="field">
           <label for="tk-title">Task title</label>
-          <input id="tk-title" name="title" required placeholder="Write integration tests for rate limiter" />
+          <input id="tk-title" name="title" required autofocus placeholder="Write integration tests for rate limiter" />
         </div>
         <div class="field">
           <label for="tk-desc">Description</label>
@@ -1252,10 +1373,10 @@
   </dialog>
 
   <!-- Claim Scope Dialog -->
-  <dialog id="claimDialog" aria-labelledby="claimHeading">
+  <dialog id="claimDialog" closedby="any" aria-labelledby="claimHeading">
     <form onsubmit="submitClaim(event)">
       <div class="modal-head">
-        <h3 id="claimHeading">Claim file or task scope</h3>
+        <h1 id="claimHeading">Claim file or task scope</h1>
         <button type="button" class="btn-link" onclick="closeModal('claimDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1263,7 +1384,7 @@
         <div class="field-row">
           <div class="field">
             <label for="cl-agent">Agent ID</label>
-            <input id="cl-agent" name="agentId" required placeholder="cursor-frontend" />
+            <input id="cl-agent" name="agentId" required autofocus placeholder="cursor-frontend" />
           </div>
           <div class="field">
             <label for="cl-ws">Workspace</label>
@@ -1287,10 +1408,10 @@
   </dialog>
 
   <!-- Submit Work Dialog -->
-  <dialog id="workDialog" aria-labelledby="workHeading">
+  <dialog id="workDialog" closedby="any" aria-labelledby="workHeading">
     <form onsubmit="submitWork(event)">
       <div class="modal-head">
-        <h3 id="workHeading">Submit work handoff</h3>
+        <h1 id="workHeading">Submit work handoff</h1>
         <button type="button" class="btn-link" onclick="closeModal('workDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1298,7 +1419,7 @@
         <div class="field-row">
           <div class="field">
             <label for="wk-agent">Agent ID</label>
-            <input id="wk-agent" name="agentId" required placeholder="claude-backend" />
+            <input id="wk-agent" name="agentId" required autofocus placeholder="claude-backend" />
           </div>
           <div class="field">
             <label for="wk-ws">Workspace</label>
@@ -1334,10 +1455,10 @@
   </dialog>
 
   <!-- Peer Review Dialog -->
-  <dialog id="reviewDialog" aria-labelledby="reviewHeading">
+  <dialog id="reviewDialog" closedby="any" aria-labelledby="reviewHeading">
     <form onsubmit="submitReview(event)">
       <div class="modal-head">
-        <h3 id="reviewHeading">Submit peer review</h3>
+        <h1 id="reviewHeading">Submit peer review</h1>
         <button type="button" class="btn-link" onclick="closeModal('reviewDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1347,7 +1468,7 @@
         <div class="field-row">
           <div class="field">
             <label for="rv-agent">Reviewer agent ID</label>
-            <input id="rv-agent" name="reviewerAgentId" required placeholder="Must differ from author" />
+            <input id="rv-agent" name="reviewerAgentId" required autofocus placeholder="Must differ from author" />
           </div>
           <div class="field">
             <label for="rv-verdict">Verdict</label>
@@ -1374,11 +1495,25 @@
     </form>
   </dialog>
 
+  <script type="module">
+    // Conditional Popover polyfill only when native support is missing
+    if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+      import('https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js');
+    }
+  </script>
+
   <script>
     let currentWorkspace = 'all';
     let currentView = 'all';
     let eventSource = null;
     let toastTimer = null;
+    let pendingToastMsg = null;
+    let priorToastFocus = null;
+    let supportsDisplayTransition;
+
+    const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat
+      ? new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
+      : null;
 
     const STATUS_LABELS = {
       queued: 'Queued',
@@ -1417,21 +1552,23 @@
         .replace(/'/g, '&#39;');
     }
 
-    function showToast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.style.display = 'block';
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+    function formatRelativeSeconds(deltaSec) {
+      if (rtf) {
+        const abs = Math.abs(deltaSec);
+        if (abs < 60) return rtf.format(Math.trunc(deltaSec), 'second');
+        if (abs < 3600) return rtf.format(Math.trunc(deltaSec / 60), 'minute');
+        if (abs < 86400) return rtf.format(Math.trunc(deltaSec / 3600), 'hour');
+        return rtf.format(Math.trunc(deltaSec / 86400), 'day');
+      }
+      const abs = Math.abs(Math.trunc(deltaSec));
+      const unit = abs < 60 ? `${abs}s` : abs < 3600 ? `${Math.floor(abs / 60)}m` : `${Math.floor(abs / 3600)}h`;
+      return deltaSec < 0 ? `${unit} ago` : `in ${unit}`;
     }
 
     function timeAgo(iso) {
       if (!iso) return '';
-      const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
-      if (diffSec < 60) return `${diffSec}s ago`;
-      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-      if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-      return `${Math.floor(diffSec / 86400)}d ago`;
+      const diffSec = Math.min(0, -Math.floor((Date.now() - Date.parse(iso)) / 1000));
+      return formatRelativeSeconds(diffSec);
     }
 
     function timeUntil(iso) {
@@ -1443,27 +1580,147 @@
       return `${Math.round(diffSec / 360) / 10}h`;
     }
 
-    function closeActionMenu() {
-      const menu = document.getElementById('actionMenu');
-      menu.open = false;
-      document.getElementById('actionSummary').setAttribute('aria-expanded', 'false');
+    // Reliable probe for discrete display transition support (for top-layer exit animation fallback)
+    function canTransitionDisplay() {
+      if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+      if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
+        return false;
+      }
+      const probe = document.createElement('div');
+      probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+      document.body.appendChild(probe);
+      getComputedStyle(probe).display;
+      probe.style.display = 'none';
+      supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+      probe.remove();
+      return supportsDisplayTransition;
+    }
+
+    function supportsTopLayerExit() {
+      return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+    }
+
+    async function closeTopLayerDialog(dialog) {
+      if (!dialog.open) return;
+      if (!supportsTopLayerExit()) {
+        dialog.setAttribute('data-closing', '');
+        const animations = dialog.getAnimations({ subtree: true });
+        if (animations.length > 0) {
+          await Promise.race([
+            Promise.allSettled(animations.map((a) => a.finished)),
+            new Promise((r) => setTimeout(r, 600)),
+          ]);
+        }
+        if (!dialog.hasAttribute('data-closing')) return;
+        dialog.removeAttribute('data-closing');
+      }
+      dialog.close();
+    }
+
+    // Light-dismiss fallback for browsers without <dialog closedby="any"> + animated cancel routing
+    function initDialogs() {
+      const needsClosedByFallback = !('closedBy' in HTMLDialogElement.prototype);
+      const isOutside = (e, dialog) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+
+      for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+        dialog.addEventListener('cancel', (event) => {
+          if (!supportsTopLayerExit()) {
+            event.preventDefault();
+            closeTopLayerDialog(dialog);
+          }
+        });
+
+        dialog.addEventListener('close', () => {
+          dialog.returnValue = '';
+          if (pendingToastMsg && !document.querySelector('dialog:modal')) {
+            const msg = pendingToastMsg;
+            pendingToastMsg = null;
+            showToast(msg);
+          }
+        });
+
+        if (needsClosedByFallback) {
+          let pressedOutside = false;
+          dialog.addEventListener('pointerdown', (e) => {
+            pressedOutside = isOutside(e, dialog);
+          });
+          dialog.addEventListener('pointerup', (e) => {
+            if (pressedOutside && isOutside(e, dialog)) {
+              closeTopLayerDialog(dialog);
+            }
+          });
+        }
+      }
+    }
+
+    // Accessible Popover API manual toast with focus-aware auto-dismiss & ariaNotify fallback
+    function scheduleToastDismiss() {
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        const toast = document.getElementById('toastPopover');
+        if (toast.contains(document.activeElement)) return;
+        if (toast.matches(':popover-open')) {
+          toast.hidePopover();
+        }
+      }, 4500);
+    }
+
+    function showToast(msg) {
+      // Suppress toast while a modal dialog is open; flush once closed
+      if (document.querySelector('dialog:modal')) {
+        pendingToastMsg = msg;
+        return;
+      }
+      const toast = document.getElementById('toastPopover');
+      const textEl = document.getElementById('toastText');
+      priorToastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      textEl.textContent = msg;
+
+      if (typeof toast.showPopover === 'function') {
+        if (!toast.matches(':popover-open')) {
+          toast.showPopover();
+        }
+      }
+
+      if (typeof document.ariaNotify === 'function') {
+        document.ariaNotify(msg);
+      } else {
+        const sr = document.getElementById('srAnnouncer');
+        sr.textContent = '';
+        requestAnimationFrame(() => { sr.textContent = msg; });
+      }
+
+      scheduleToastDismiss();
+    }
+
+    (function initToastFocus() {
+      const toast = document.getElementById('toastPopover');
+      toast.addEventListener('focusin', () => clearTimeout(toastTimer));
+      toast.addEventListener('focusout', () => {
+        if (toast.matches(':popover-open')) scheduleToastDismiss();
+      });
+      toast.addEventListener('toggle', (e) => {
+        if (e.newState === 'closed' && priorToastFocus && priorToastFocus.isConnected && document.activeElement === document.body) {
+          priorToastFocus.focus();
+          priorToastFocus = null;
+        }
+      });
+    })();
+
+    function closeDispatchPanel() {
+      const panel = document.getElementById('dispatchPanel');
+      if (typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) {
+        panel.hidePopover();
+      }
     }
 
     function triggerAction(dialogId) {
-      closeActionMenu();
+      closeDispatchPanel();
       openModal(dialogId);
     }
-
-    document.getElementById('actionMenu').addEventListener('toggle', (e) => {
-      document.getElementById('actionSummary').setAttribute('aria-expanded', e.target.open ? 'true' : 'false');
-    });
-
-    document.addEventListener('click', (e) => {
-      const menu = document.getElementById('actionMenu');
-      if (menu.open && !menu.contains(e.target)) {
-        closeActionMenu();
-      }
-    });
 
     function setView(view) {
       currentView = view;
@@ -1494,6 +1751,7 @@
 
     function openModal(id) {
       const dialog = document.getElementById(id);
+      dialog.removeAttribute('data-closing');
       const err = dialog.querySelector('.error-banner');
       if (err) {
         err.style.display = 'none';
@@ -1505,7 +1763,7 @@
     }
 
     function closeModal(id) {
-      document.getElementById(id).close();
+      closeTopLayerDialog(document.getElementById(id));
     }
 
     function openUsageModal(agentId, name, pct, unit, costTier) {
@@ -1581,7 +1839,6 @@
       wsSelect.innerHTML = options.join('');
       wsSelect.value = board.workspaces.includes(prev) ? prev : 'all';
 
-      // Top dispatch summary counts
       document.getElementById('statActiveAgents').textContent = board.stats.activeAgents;
       document.getElementById('statLowQuota').textContent = board.stats.lowQuotaAgents;
       document.getElementById('statQueuedTasks').textContent = board.stats.queuedTasks;
@@ -1590,7 +1847,6 @@
       document.getElementById('statPendingReviews').textContent = board.stats.pendingReviews;
       document.getElementById('statConflicts').textContent = board.stats.conflictsPrevented;
 
-      // Attention strip
       const attentionItems = [];
       for (const a of board.attention.lowQuotaAgents || []) {
         attentionItems.push(
@@ -1626,7 +1882,6 @@
         banner.classList.add('hidden');
       }
 
-      // Fleet strip
       document.getElementById('agentsCount').textContent = `${board.agents.length} registered`;
       const agentsEl = document.getElementById('agentsList');
       if (!board.agents.length) {
@@ -1655,7 +1910,7 @@
               ${renderFuelGauge(a)}
               <p class="agent-task">${esc(a.currentTask || 'Standing by for assignment.')}</p>
               <div class="agent-footer">
-                <span>${esc(capLine)} · ${timeAgo(a.lastSeenAt)}</span>
+                <span>${esc(capLine)} · ${esc(timeAgo(a.lastSeenAt))}</span>
                 <span class="inline-actions">
                   <button type="button" class="btn-link" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Update quota</button>
                   ${a.status !== 'offline' ? `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(a.id)}')">Check out</button>` : ''}
@@ -1666,7 +1921,6 @@
         }).join('');
       }
 
-      // Workflow Dispatch Queue
       const tasksEl = document.getElementById('tasksList');
       const tasks = board.tasks || [];
       if (!tasks.length) {
@@ -1701,7 +1955,6 @@
         `).join('');
       }
 
-      // Work Handoffs & Peer Reviews
       document.getElementById('workCount').textContent = `${board.workItems.length} item${board.workItems.length === 1 ? '' : 's'}`;
       const workEl = document.getElementById('workList');
       if (!board.workItems.length) {
@@ -1732,14 +1985,13 @@
               </div>
             `).join('')}
             <div class="row-meta tabular">
-              <span>Author: ${esc(w.agentName)} (<span class="mono">${esc(w.agentId)}</span>) · <span class="mono">${esc(w.id)}</span> · ${timeAgo(w.updatedAt)}</span>
+              <span>Author: ${esc(w.agentName)} (<span class="mono">${esc(w.agentId)}</span>) · <span class="mono">${esc(w.id)}</span> · ${esc(timeAgo(w.updatedAt))}</span>
               <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}')">Review handoff</button>
             </div>
           </article>
         `).join('');
       }
 
-      // Active Scope Locks
       document.getElementById('claimsCount').textContent = `${board.claims.length} active`;
       const claimsEl = document.getElementById('claimsList');
       if (!board.claims.length) {
@@ -1758,13 +2010,12 @@
             ${c.reason ? `<p class="row-body">${esc(c.reason)}</p>` : ''}
             <div class="row-meta tabular">
               <span>Held by <strong>${esc(c.agentName)}</strong> (<span class="mono">${esc(c.agentId)}</span>)</span>
-              <span>${timeUntil(c.expiresAt)} left · ${esc(c.workspace)}</span>
+              <span>${esc(timeUntil(c.expiresAt) === 'now' ? 'expiring soon' : `${timeUntil(c.expiresAt)} left`)} · ${esc(c.workspace)}</span>
             </div>
           </article>
         `).join('');
       }
 
-      // Live Relay Log
       document.getElementById('activityCount').textContent = `Latest ${board.activity.length}`;
       const actEl = document.getElementById('activityList');
       if (!board.activity.length) {
@@ -1786,7 +2037,7 @@
             <div class="activity-row ${rowClass}">
               <span class="activity-kind">${esc(EVENT_LABELS[ev.eventType] || ev.eventType)}</span>
               <span>${esc(cleanSummary)}</span>
-              <span class="fuel-meta tabular">${timeAgo(ev.createdAt)}</span>
+              <span class="fuel-meta tabular">${esc(timeAgo(ev.createdAt))}</span>
             </div>
           `;
         }).join('');
@@ -1824,7 +2075,7 @@
       try {
         await apiFetch('/api/agents/checkin', { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
-        closeModal('checkinDialog');
+        await closeTopLayerDialog(document.getElementById('checkinDialog'));
         showToast('Agent checked in.');
       } catch (err) {
         errEl.textContent = err.message;
@@ -1848,7 +2099,7 @@
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        closeModal('usageDialog');
+        await closeTopLayerDialog(document.getElementById('usageDialog'));
         showToast(res.lowQuota ? `${res.agent.name} is low on quota (${res.agent.quotaRemainingPct}% left).` : `Saved quota for ${res.agent.name}.`);
       } catch (err) {
         errEl.textContent = err.message;
@@ -1866,7 +2117,7 @@
       try {
         await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
-        closeModal('taskDialog');
+        await closeTopLayerDialog(document.getElementById('taskDialog'));
         showToast('Task added to dispatch queue.');
       } catch (err) {
         errEl.textContent = err.message;
@@ -1904,7 +2155,7 @@
       try {
         await apiFetch('/api/claims', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
         e.target.reset();
-        closeModal('claimDialog');
+        await closeTopLayerDialog(document.getElementById('claimDialog'));
         showToast('Scope lock acquired.');
       } catch (err) {
         errEl.textContent = err.message;
@@ -1921,7 +2172,7 @@
       try {
         await apiFetch('/api/work', { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
-        closeModal('workDialog');
+        await closeTopLayerDialog(document.getElementById('workDialog'));
         showToast('Work handoff submitted for peer review.');
       } catch (err) {
         errEl.textContent = err.message;
@@ -1943,7 +2194,7 @@
           body: JSON.stringify(payload),
         });
         e.target.reset();
-        closeModal('reviewDialog');
+        await closeTopLayerDialog(document.getElementById('reviewDialog'));
         showToast('Peer review recorded.');
       } catch (err) {
         errEl.textContent = err.message;
@@ -1969,6 +2220,7 @@
       showToast('Sample fleet loaded. Click "Auto-distribute by quota" to route tasks.');
     }
 
+    initDialogs();
     connectStream();
   </script>
 </body>
