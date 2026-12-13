@@ -11,6 +11,7 @@ import {
   VALID_COST_TIERS,
   VALID_PRIORITIES,
   computeQuotaRemainingPct,
+  computeRecommendedEffort,
   getQuotaHealth,
   planDistribution,
   resolveEstimatedUsagePct,
@@ -124,6 +125,10 @@ function formatTask(row) {
     assignmentReason: row.assignment_reason || '',
     dependsOn: parseJsonArray(row.depends_on_json || '[]'),
     requiresApproval: Boolean(row.requires_approval),
+    roundNumber: row.round_number || 1,
+    recommendedEffort:
+      row.recommended_effort ||
+      computeRecommendedEffort({ complexity: row.complexity || 'medium', roundNumber: row.round_number || 1 }),
     createdBy: row.created_by || 'user',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -138,8 +143,11 @@ function formatReview(row) {
     reviewerName: row.reviewer_name ?? row.reviewer_agent_id,
     reviewerProvider: row.reviewer_provider ?? 'custom',
     verdict: row.verdict,
+    verdictCode: row.verdict === 'approved' ? 'SHIP' : row.verdict === 'changes_requested' ? 'FIX' : 'COMMENT',
     notes: row.notes,
     missingItems: parseJsonArray(row.missing_items_json),
+    checks: parseJsonArray(row.checks_json || '[]'),
+    roundNumber: row.round_number || 1,
     createdAt: row.created_at,
   };
 }
@@ -162,6 +170,14 @@ function formatWorkItem(row, reviews = []) {
     gitDiffPatch: row.git_diff_patch || '',
     taskId: row.task_id ?? null,
     needsReview: Boolean(row.needs_review),
+    maxReviewRounds: row.max_review_rounds || 3,
+    reviewRound: row.review_round || 0,
+    recommendedNextEffort:
+      row.status === 'changes_requested'
+        ? (row.review_round || 1) >= 2
+          ? 'low'
+          : 'medium'
+        : null,
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -872,6 +888,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     estimatedUsagePct,
     complexity = 'medium',
     priority = 'normal',
+    roundNumber = 1,
     dependsOn = [],
     requiresApproval = false,
     workspace = DEFAULT_WORKSPACE,
@@ -898,6 +915,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       validateDependenciesExist(cleanDeps);
     }
 
+    const cleanRound = Math.max(1, Math.floor(Number(roundNumber) || 1));
+    const recommendedEffort = computeRecommendedEffort({ complexity, roundNumber: cleanRound });
     const estUsage = resolveEstimatedUsagePct(estimatedUsagePct, complexity);
     const readyNow = areAllPrerequisitesSatisfied(cleanDeps, Boolean(requiresApproval));
     const initialStatus = readyNow ? 'queued' : 'waiting';
@@ -906,8 +925,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       `INSERT INTO tasks (
          id, workspace, title, description, required_role, required_capabilities_json, scopes_json,
          estimated_usage_pct, complexity, priority, status, assigned_agent_id, assignment_reason,
-         depends_on_json, requires_approval, created_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?, ?, ?, ?)`
+         depends_on_json, requires_approval, round_number, recommended_effort, created_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       taskId,
       ws,
@@ -922,18 +941,21 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       initialStatus,
       JSON.stringify(cleanDeps),
       requiresApproval ? 1 : 0,
+      cleanRound,
+      recommendedEffort,
       createdBy || 'user',
       ts,
       ts
     );
 
     const depNote = cleanDeps.length ? ` (waiting on ${cleanDeps.join(', ')})` : '';
+    const roundNote = cleanRound > 1 ? `, round ${cleanRound} -> ${recommendedEffort} effort` : '';
     logEvent(
       'task_created',
       createdBy || 'user',
       ws,
-      `${initialStatus === 'waiting' ? 'Staged' : 'Queued'} task "${title.trim()}" [${priority}, ${complexity}, ~${estUsage}% est. usage]${depNote}`,
-      { taskId, priority, complexity, estimatedUsagePct: estUsage, requiredRole, dependsOn: cleanDeps }
+      `${initialStatus === 'waiting' ? 'Staged' : 'Queued'} task "${title.trim()}" [${priority}, ${complexity}${roundNote}, ~${estUsage}% est. usage]${depNote}`,
+      { taskId, priority, complexity, roundNumber: cleanRound, recommendedEffort, estimatedUsagePct: estUsage, requiredRole, dependsOn: cleanDeps }
     );
 
     const row = db
@@ -1215,6 +1237,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     gitDiffPatch = '',
     taskId = null,
     needsReview = true,
+    maxReviewRounds = 3,
     workspace = DEFAULT_WORKSPACE,
     releaseClaims = true,
   }) {
@@ -1252,13 +1275,14 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       .filter((f) => typeof f === 'string' && f.trim())
       .map((f) => normalizeScope(f));
     const status = needsReview ? 'pending_review' : 'completed';
+    const maxRounds = Math.max(1, Math.min(10, Math.floor(Number(maxReviewRounds) || 3)));
 
     db.prepare(
       `INSERT INTO work_items (
          id, agent_id, workspace, title, summary, files_json, checks_run, open_questions,
          git_branch, git_commit, git_diff_stat, git_diff_patch, task_id,
-         needs_review, status, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         needs_review, max_review_rounds, review_round, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
     ).run(
       workId,
       id,
@@ -1274,6 +1298,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       resolvedDiffPatch,
       taskId || null,
       needsReview ? 1 : 0,
+      maxRounds,
       status,
       ts,
       ts
@@ -1365,6 +1390,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     verdict,
     notes,
     missingItems = [],
+    checks = [],
+    humanOverride = false,
     autoDistributeOnUnlock = true,
   }) {
     sweepExpired();
@@ -1384,7 +1411,13 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       throw new Error(`Work item "${workItemId}" not found`);
     }
 
-    if (workRow.agent_id === reviewerId && verdict !== 'comment') {
+    if (workRow.status === 'needs_human' && !humanOverride && verdict !== 'comment') {
+      throw new Error(
+        `Review loop capped after ${workRow.review_round}/${workRow.max_review_rounds || 3} rounds; escalated to human decision (pass humanOverride: true to resolve).`
+      );
+    }
+
+    if (workRow.agent_id === reviewerId && verdict !== 'comment' && !humanOverride) {
       throw new Error(
         `Self-review blocked: "${reviewerId}" authored "${workRow.id}". A different agent must approve or request changes.`
       );
@@ -1396,26 +1429,74 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const cleanMissing = Array.isArray(missingItems)
       ? missingItems.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
       : [];
+    const cleanChecks = Array.isArray(checks)
+      ? checks
+          .filter((c) => c && typeof c.check === 'string' && c.check.trim())
+          .map((c) => ({
+            check: c.check.trim(),
+            status: c.status === 'ok' || c.status === 'ship' ? 'ok' : 'fix',
+            detail: typeof c.detail === 'string' ? c.detail.trim() : '',
+          }))
+      : [];
+
+    const maxRounds = workRow.max_review_rounds || 3;
+    const isFormalPass = verdict === 'approved' || verdict === 'changes_requested';
+    const nextRound = isFormalPass ? (workRow.review_round || 0) + 1 : Math.max(1, workRow.review_round || 1);
 
     db.prepare(
-      `INSERT INTO reviews (id, work_item_id, reviewer_agent_id, verdict, notes, missing_items_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(reviewId, workRow.id, reviewerId, verdict, notes.trim(), JSON.stringify(cleanMissing), ts);
+      `INSERT INTO reviews (id, work_item_id, reviewer_agent_id, verdict, notes, missing_items_json, checks_json, round_number, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      reviewId,
+      workRow.id,
+      reviewerId,
+      verdict,
+      notes.trim(),
+      JSON.stringify(cleanMissing),
+      JSON.stringify(cleanChecks),
+      nextRound,
+      ts
+    );
 
     let nextStatus = workRow.status;
-    if (verdict === 'approved') nextStatus = 'approved';
-    if (verdict === 'changes_requested') nextStatus = 'changes_requested';
+    let escalatedToHuman = false;
+    if (verdict === 'approved') {
+      nextStatus = 'approved';
+    } else if (verdict === 'changes_requested') {
+      if (!humanOverride && nextRound >= maxRounds) {
+        nextStatus = 'needs_human';
+        escalatedToHuman = true;
+      } else {
+        nextStatus = 'changes_requested';
+      }
+    }
 
-    db.prepare('UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, ts, workRow.id);
+    const storedRound = isFormalPass ? nextRound : workRow.review_round || 0;
+    db.prepare('UPDATE work_items SET status = ?, review_round = ?, updated_at = ? WHERE id = ?').run(
+      nextStatus,
+      storedRound,
+      ts,
+      workRow.id
+    );
 
-    const verdictLabel = verdict.replace('_', ' ');
+    const verdictCode = verdict === 'approved' ? 'SHIP' : verdict === 'changes_requested' ? 'FIX' : 'COMMENT';
     logEvent(
       'review_submitted',
       reviewerId,
       workRow.workspace,
-      `${reviewerId} marked "${workRow.title}" as ${verdictLabel}${cleanMissing.length ? ` (${cleanMissing.length} missed item${cleanMissing.length === 1 ? '' : 's'} flagged)` : ''}`,
-      { workItemId: workRow.id, reviewId, verdict, missingItems: cleanMissing }
+      `${reviewerId} graded "${workRow.title}" Round ${storedRound}/${maxRounds} as ${verdictCode}${cleanMissing.length ? ` (${cleanMissing.length} missed item${cleanMissing.length === 1 ? '' : 's'} flagged)` : ''}`,
+      { workItemId: workRow.id, reviewId, verdict, verdictCode, roundNumber: storedRound, maxReviewRounds: maxRounds, missingItems: cleanMissing }
     );
+
+    if (escalatedToHuman) {
+      logEvent(
+        'human_escalation',
+        'system',
+        workRow.workspace,
+        `Review cap reached (${storedRound}/${maxRounds}): "${workRow.title}" escalated to human decision to prevent endless AI loops`,
+        { workItemId: workRow.id, reviewRound: storedRound, maxReviewRounds: maxRounds }
+      );
+    }
 
     let unlocked = null;
     if (verdict === 'approved') {
@@ -1438,7 +1519,104 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const workItem = hydrateWorkItems([updatedWorkRow])[0];
     const review = workItem.reviews.find((r) => r.id === reviewId);
 
-    return { review, workItem, unlocked };
+    return {
+      review,
+      workItem,
+      escalatedToHuman,
+      recommendedNextEffort: workItem.recommendedNextEffort,
+      unlocked,
+    };
+  }
+
+  function exportReviewMarkdown(workItemId) {
+    if (typeof workItemId !== 'string' || !workItemId.trim()) {
+      throw new Error('workItemId is required');
+    }
+    const row = db
+      .prepare(
+        `SELECT w.*, a.name AS agent_name, a.provider AS agent_provider
+         FROM work_items w LEFT JOIN agents a ON a.id = w.agent_id
+         WHERE w.id = ?`
+      )
+      .get(workItemId.trim());
+    if (!row) {
+      throw new Error(`Work item "${workItemId}" not found`);
+    }
+    const item = hydrateWorkItems([row])[0];
+    const finalVerdict =
+      item.status === 'approved' || item.status === 'completed'
+        ? 'SHIP'
+        : item.status === 'needs_human'
+          ? 'NEEDS HUMAN'
+          : item.status === 'changes_requested'
+            ? 'FIX'
+            : 'PENDING';
+
+    const lines = [
+      `# Review Report: ${item.title}`,
+      '',
+      `- **Handoff ID:** \`${item.id}\``,
+      `- **Workspace:** \`${item.workspace}\``,
+      `- **Author:** ${item.agentName} (\`${item.agentId}\`)`,
+      `- **Final Verdict:** **${finalVerdict}**`,
+      `- **Review Rounds Used:** ${item.reviewRound} / ${item.maxReviewRounds}`,
+    ];
+
+    if (item.gitBranch || item.gitCommit) {
+      lines.push(`- **Git Ref:** \`${item.gitBranch || 'HEAD'}${item.gitCommit ? `@${item.gitCommit}` : ''}\``);
+    }
+    if (item.gitDiffStat) {
+      lines.push(`- **Diff Stat:** \`${item.gitDiffStat}\``);
+    }
+
+    lines.push('', '## Summary', '', item.summary);
+
+    if (item.files.length) {
+      lines.push('', '### Touched Files', ...item.files.map((f) => `- \`${f}\``));
+    }
+    if (item.checksRun) {
+      lines.push('', '### Checks Run', '', item.checksRun);
+    }
+    if (item.openQuestions) {
+      lines.push('', '### Open Questions', '', `> ${item.openQuestions}`);
+    }
+
+    lines.push('', '## Review Rounds');
+    if (!item.reviews.length) {
+      lines.push('', '_No peer reviews submitted yet._');
+    } else {
+      for (const r of item.reviews) {
+        lines.push(
+          '',
+          `### Round ${r.roundNumber} — ${r.verdictCode} (${r.reviewerName} / \`${r.reviewerAgentId}\`)`,
+          '',
+          r.notes
+        );
+        if (r.checks.length) {
+          lines.push('', '| Check | Verdict | Notes |', '| --- | --- | --- |');
+          for (const c of r.checks) {
+            lines.push(`| ${c.check} | ${c.status === 'ok' ? 'OK' : 'FIX'} | ${c.detail || '-'} |`);
+          }
+        }
+        if (r.missingItems.length) {
+          lines.push('', '**Action items:**', ...r.missingItems.map((m) => `- [ ] ${m}`));
+        }
+      }
+    }
+
+    if (item.status === 'needs_human') {
+      lines.push(
+        '',
+        '---',
+        `> **Escalated to human:** ${item.reviewRound} of ${item.maxReviewRounds} automated review rounds used without passing. Human decision required before continuing.`
+      );
+    }
+
+    return {
+      workItem: item,
+      filename: `${item.id}-review.md`,
+      markdown: `${lines.join('\n')}\n`,
+    };
   }
 
   function postMessage({
@@ -1633,6 +1811,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
 
     const pendingReviews = workItems.filter((w) => w.status === 'pending_review');
     const changesRequested = workItems.filter((w) => w.status === 'changes_requested');
+    const needsHuman = workItems.filter((w) => w.status === 'needs_human');
     const blockedAgents = agents.filter((a) => a.status === 'blocked');
     const lowQuotaAgents = agents.filter(
       (a) => a.status !== 'offline' && (a.quotaHealth === 'low' || a.quotaHealth === 'critical')
@@ -1669,11 +1848,19 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         lowQuotaAgents: lowQuotaAgents.length,
         pendingReviews: pendingReviews.length,
         changesRequested: changesRequested.length,
+        needsHuman: needsHuman.length,
         approvedWork: workItems.filter((w) => w.status === 'approved').length,
         conflictsPrevented: Number(conflictsPreventedRow?.count || 0),
         messagesCount: messages.length,
       },
       attention: {
+        needsHuman: needsHuman.map((w) => ({
+          id: w.id,
+          title: w.title,
+          agentId: w.agentId,
+          reviewRound: w.reviewRound,
+          maxReviewRounds: w.maxReviewRounds,
+        })),
         lowQuotaAgents: lowQuotaAgents.map((a) => ({
           id: a.id,
           name: a.name,
@@ -1822,6 +2009,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       reviewerAgentId: 'antigravity-qa',
       verdict: 'changes_requested',
       notes: 'Token rotation logic looks solid, but two security gaps were caught before merge.',
+      checks: [
+        { check: 'token-rotation', status: 'ok', detail: 'SHA-256 hashed rotating tokens verified' },
+        { check: 'rate-limiting', status: 'fix', detail: 'Missing rate limiter on POST /api/auth/refresh' },
+        { check: 'reuse-detection', status: 'fix', detail: 'Add family revocation test on replay' },
+      ],
       missingItems: [
         'Add rate limiting on POST /api/auth/refresh to prevent brute-force token probing',
         'Add integration test proving reused rotated token revokes entire session family',
@@ -1915,6 +2107,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     submitWork,
     listWork,
     submitReview,
+    exportReviewMarkdown,
     postMessage,
     listMessages,
     markMessagesRead,

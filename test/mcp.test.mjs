@@ -53,6 +53,7 @@ test('MCP stdio server handles JSON-RPC lifecycle, tools, conflict detection, an
     assert.ok(toolNames.includes('claim_scope'));
     assert.ok(toolNames.includes('submit_work'));
     assert.ok(toolNames.includes('submit_review'));
+    assert.ok(toolNames.includes('export_review_markdown'));
     assert.ok(toolNames.includes('post_message'));
     assert.ok(toolNames.includes('read_inbox'));
     assert.ok(toolNames.includes('ack_messages'));

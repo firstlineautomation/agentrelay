@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
 import { DEFAULT_HOST, DEFAULT_PORT } from '../src/config.mjs';
 import { checkStagedConflicts, installPreCommitHook, uninstallPreCommitHook } from '../src/hooks.mjs';
 import { createHub } from '../src/hub.mjs';
@@ -62,8 +64,9 @@ Usage:
   agentrelay task-add --title <t> [--desc <d>] [--role <r>] [--caps a,b] [--scopes a,b] [--depends-on id1,id2] [--requires-approval] [--complexity <light|medium|heavy>] [--weight <pct>] [--priority <low|normal|high|urgent>] [--workspace <w>]
   agentrelay distribute [--workspace <w>] [--reserve <pct>]
   agentrelay rebalance [--from <agentId>] [--workspace <w>] [--reserve <pct>]
-  agentrelay handoff --agent <id> --title <t> --summary <s> [--files a,b] [--git-dir <path>] [--task <taskId>] [--checks <c>] [--questions <q>] [--workspace <w>] [--keep-claims]
-  agentrelay review --work <workId> --agent <reviewerId> --verdict <approved|changes_requested|comment> --notes <text> [--missing "item1;item2"]
+  agentrelay handoff --agent <id> --title <t> --summary <s> [--files a,b] [--git-dir <path>] [--task <taskId>] [--max-rounds 3] [--checks <c>] [--questions <q>] [--workspace <w>] [--keep-claims]
+  agentrelay review --work <workId> --agent <reviewerId> --verdict <approved|changes_requested|comment> --notes <text> [--missing "item1;item2"] [--human]
+  agentrelay review-export --work <workId> [--out review.md]
   agentrelay msg --from <agentId> [--to <agent|role:x|all>] [--subject <text>] --body <text> [--related <id>] [--workspace <w>]
   agentrelay inbox [--agent <id>] [--unread] [--workspace <w>]
   agentrelay ack --agent <id> [--ids msg_1,msg_2] [--workspace <w>]
@@ -312,6 +315,7 @@ async function main() {
           estimatedUsagePct: flags.weight !== undefined ? Number(flags.weight) : undefined,
           complexity: flags.complexity || 'medium',
           priority: flags.priority || 'normal',
+          roundNumber: flags.round !== undefined ? Number(flags.round) : 1,
           workspace: flags.workspace,
           createdBy: flags.agent || 'cli',
         });
@@ -383,6 +387,7 @@ async function main() {
           files: splitList(flags.files, ','),
           gitDir: typeof flags['git-dir'] === 'string' ? flags['git-dir'] : undefined,
           taskId: typeof flags.task === 'string' ? flags.task : null,
+          maxReviewRounds: flags['max-rounds'] !== undefined ? Number(flags['max-rounds']) : 3,
           checksRun: flags.checks || '',
           openQuestions: flags.questions || '',
           workspace: flags.workspace,
@@ -399,8 +404,21 @@ async function main() {
           verdict: flags.verdict,
           notes: flags.notes,
           missingItems: splitList(flags.missing, ';'),
+          humanOverride: Boolean(flags.human),
         });
         console.log(JSON.stringify(result, null, 2));
+        break;
+      }
+
+      case 'review-export': {
+        const report = hub.exportReviewMarkdown(flags.work);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, report.markdown, 'utf8');
+          console.log(`Wrote ${outPath}`);
+        } else {
+          process.stdout.write(report.markdown);
+        }
         break;
       }
 

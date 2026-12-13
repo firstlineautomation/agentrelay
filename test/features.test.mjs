@@ -221,3 +221,97 @@ test('Feature 5: persistent inbox routes @mentions and role notes, surfaces unre
     hub.close();
   }
 });
+
+test('Capped review loops escalate to needs_human after 3 rounds, export review.md, and step down fix-round effort', () => {
+  const hub = createHub({ dbPath: ':memory:' });
+  try {
+    hub.checkIn({ agentId: 'claude-high', role: 'backend', workspace: 'cap', quotaRemainingPct: 85, costTier: 'high', capabilities: ['backend'] });
+    hub.checkIn({ agentId: 'cursor-med', role: 'backend', workspace: 'cap', quotaRemainingPct: 85, costTier: 'medium', capabilities: ['backend'] });
+    hub.checkIn({ agentId: 'qa-rev', role: 'reviewer', workspace: 'cap', quotaRemainingPct: 90, costTier: 'medium' });
+
+    // 1. Effort step-down routing: Round 1 heavy prefers high tier; Round 2 heavy steps down to medium tier
+    const { task: r1 } = hub.createTask({ title: 'Initial auth build', requiredRole: 'backend', complexity: 'heavy', roundNumber: 1, workspace: 'cap' });
+    assert.equal(r1.recommendedEffort, 'high');
+    const dist1 = hub.distributeTasks({ workspace: 'cap' });
+    assert.equal(dist1.assigned[0].agent.id, 'claude-high');
+
+    // Mark r1 done so workloads are equal again, then test Round 2 fix pass
+    hub.updateTask({ taskId: r1.id, status: 'done' });
+    const { task: r2 } = hub.createTask({ title: 'Patch auth rate limit', requiredRole: 'backend', complexity: 'heavy', roundNumber: 2, workspace: 'cap' });
+    assert.equal(r2.recommendedEffort, 'medium');
+    const dist2 = hub.distributeTasks({ workspace: 'cap' });
+    assert.equal(dist2.assigned[0].agent.id, 'cursor-med');
+
+    // 2. Capped 3-round review loop -> escalates to needs_human on round 3
+    const { workItem } = hub.submitWork({
+      agentId: 'claude-high',
+      title: 'Auth rate limiter',
+      summary: 'Added refresh limiter',
+      maxReviewRounds: 3,
+      workspace: 'cap',
+    });
+
+    const rev1 = hub.submitReview({
+      workItemId: workItem.id,
+      reviewerAgentId: 'qa-rev',
+      verdict: 'changes_requested',
+      notes: 'Round 1: missing burst window.',
+      checks: [{ check: 'burst-limit', status: 'fix', detail: 'Add sliding window' }],
+      missingItems: ['Add sliding window'],
+    });
+    assert.equal(rev1.workItem.reviewRound, 1);
+    assert.equal(rev1.escalatedToHuman, false);
+    assert.equal(rev1.recommendedNextEffort, 'medium');
+
+    const rev2 = hub.submitReview({
+      workItemId: workItem.id,
+      reviewerAgentId: 'qa-rev',
+      verdict: 'changes_requested',
+      notes: 'Round 2: still flaky under concurrency.',
+    });
+    assert.equal(rev2.workItem.reviewRound, 2);
+    assert.equal(rev2.recommendedNextEffort, 'low');
+
+    const rev3 = hub.submitReview({
+      workItemId: workItem.id,
+      reviewerAgentId: 'qa-rev',
+      verdict: 'changes_requested',
+      notes: 'Round 3: unresolved race condition.',
+    });
+    assert.equal(rev3.workItem.reviewRound, 3);
+    assert.equal(rev3.escalatedToHuman, true);
+    assert.equal(rev3.workItem.status, 'needs_human');
+
+    // Further AI review rounds are blocked until humanOverride: true
+    assert.throws(
+      () =>
+        hub.submitReview({
+          workItemId: workItem.id,
+          reviewerAgentId: 'qa-rev',
+          verdict: 'changes_requested',
+          notes: 'Round 4 attempt',
+        }),
+      /Review loop capped/
+    );
+
+    // 3. Export review.md contains rounds, rubric table, and NEEDS HUMAN verdict
+    const report = hub.exportReviewMarkdown(workItem.id);
+    assert.match(report.markdown, /\*\*Final Verdict:\*\* \*\*NEEDS HUMAN\*\*/);
+    assert.match(report.markdown, /### Round 1 — FIX/);
+    assert.match(report.markdown, /\| burst-limit \| FIX \| Add sliding window \|/);
+    assert.match(report.markdown, /Escalated to human/);
+
+    // 4. Human override resolves cleanly
+    const resolved = hub.submitReview({
+      workItemId: workItem.id,
+      reviewerAgentId: 'human-owner',
+      verdict: 'approved',
+      notes: 'Approved after manual verification.',
+      humanOverride: true,
+    });
+    assert.equal(resolved.workItem.status, 'approved');
+    assert.match(hub.exportReviewMarkdown(workItem.id).markdown, /\*\*Final Verdict:\*\* \*\*SHIP\*\*/);
+  } finally {
+    hub.close();
+  }
+});

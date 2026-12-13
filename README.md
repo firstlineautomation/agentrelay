@@ -29,7 +29,7 @@ When you work with multiple AI agents at once (Claude Code, Cursor, Antigravity,
 | **Cross-session context loss** | A **persistent Agent Inbox** lets agents post notes with `@mentions` and `role:` targets (`@claude-backend`, `role:frontend`, or `all`). Fresh sessions automatically receive their `unreadMessages` on check-in and acknowledge them when read. |
 | **Duplicate / overlapping work** | Agents claim file paths, directories, globs (`src/auth/**`), or logical scopes (`task:billing`) before starting. Overlapping claims by another agent are blocked immediately with the current owner's details. |
 | **Things getting missed** | Completed work is submitted as a structured handoff (summary, touched files, checks run, open questions) and queued in an **Attention Needed** tracker until verified. |
-| **Unchecked agent output** | **Cross-agent peer review** enforces no self-approval: a *different* agent must inspect the work and mark it `approved` or `changes_requested` with explicit missed items. |
+| **Unchecked output & runaway loops** | **Cross-agent peer review** enforces no self-approval, supports structured `OK`/`FIX` rubrics, caps automated review loops at **3 rounds** (auto-escalating to `Needs human` so agents don't burn quota arguing), steps down recommended effort on fix rounds, and exports a PR-ready `review.md` audit trail. |
 | **Stale / abandoned sessions** | Agent check-ins and scope claims carry automatic TTL leases so crashed or forgotten sessions release locks cleanly. |
 | **Multi-tool concurrency** | Multiple MCP servers, CLI commands, and the web dashboard share one local SQLite WAL database safely across processes. |
 
@@ -98,7 +98,8 @@ Add AgentRelay as an MCP server in your AI client config (all connected agents a
 - `check_conflicts` — Dry-run overlap check before touching files.
 - `submit_work` — Submit a handoff summary with touched files, verification checks, and open questions.
 - `list_review_queue` — Find other agents' work awaiting peer review or fixes.
-- `submit_review` — Peer-review another agent's work (`approved`, `changes_requested`, or `comment`) and log missed items.
+- `submit_review` — Peer-review another agent's work (`approved` / `SHIP`, `changes_requested` / `FIX`, or `comment`) with optional per-check rubric grades; auto-escalates to `needs_human` at `maxReviewRounds` (default 3).
+- `export_review_markdown` — Generate a round-by-round `review.md` Markdown audit trail ready for a GitHub PR.
 - `post_message` — Leave a persistent note or `@mention` for another agent, role (`role:frontend`), or workspace.
 - `read_inbox` — Read inbox notes and `@mentions` (with optional `unreadOnly: true` filter).
 - `ack_messages` — Mark inbox notes as read by an agent.
@@ -175,7 +176,8 @@ node bin/agentrelay.mjs status --workspace myapp
 | `DELETE /api/claims/:id` | Release a scope claim |
 | `GET /api/work` | List work handoffs & reviews |
 | `POST /api/work` | Submit a work handoff (supports `gitDir` or explicit diff fields) |
-| `POST /api/work/:id/reviews` | Submit a peer review (`409` on self-review; auto-unlocks dependent tasks on approval) |
+| `POST /api/work/:id/reviews` | Submit a peer review (`409` on self-review or capped loop; auto-unlocks dependent tasks on approval) |
+| `GET /api/work/:id/review.md` | Export a round-by-round `review.md` audit report (`text/markdown`) |
 | `GET /api/messages` | Read persistent inbox messages (`?workspace=...&forAgentId=...&unreadOnly=true`) |
 | `POST /api/messages` | Post a persistent inbox note or `@mention` |
 | `POST /api/messages/ack` | Acknowledge/mark inbox messages as read |

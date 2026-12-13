@@ -686,9 +686,27 @@
 
     .row-status.st-pending_review, .row-status.st-queued { color: var(--amber); }
     .row-status.st-waiting { color: var(--ink-muted); }
-    .row-status.st-changes_requested, .row-status.st-blocked { color: var(--accent); }
+    .row-status.st-changes_requested, .row-status.st-blocked, .row-status.st-needs_human { color: var(--accent); }
     .row-status.st-approved, .row-status.st-done { color: var(--green); }
     .row-status.st-assigned, .row-status.st-in_progress { color: var(--ink); }
+
+    .rubric-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      margin-top: 0.25rem;
+    }
+
+    .rubric-row {
+      display: grid;
+      grid-template-columns: 44px minmax(110px, auto) 1fr;
+      gap: 0.5rem;
+      align-items: baseline;
+      font-size: var(--text-sm);
+    }
+
+    .rubric-ok { color: var(--green); font-weight: 700; }
+    .rubric-fix { color: var(--accent); font-weight: 700; }
 
     .dep-note {
       padding: 0.4375rem 0.75rem;
@@ -1589,11 +1607,21 @@
             <input id="tk-scopes" name="scopes" placeholder="test/auth.test.ts" />
           </div>
         </div>
-        <div class="field">
-          <label for="tk-deps">Wait for prerequisite (optional baton-passing)</label>
-          <select id="tk-deps" name="dependsOn">
-            <option value="">None (start queued immediately)</option>
-          </select>
+        <div class="field-row">
+          <div class="field">
+            <label for="tk-deps">Wait for prerequisite (optional baton-passing)</label>
+            <select id="tk-deps" name="dependsOn">
+              <option value="">None (start queued immediately)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="tk-round">Iteration round (steps down effort on fixes)</label>
+            <select id="tk-round" name="roundNumber">
+              <option value="1" selected>Round 1 (initial build)</option>
+              <option value="2">Round 2 (fix pass, steps down effort)</option>
+              <option value="3">Round 3 (final polish pass)</option>
+            </select>
+          </div>
         </div>
       </div>
       <div class="modal-foot">
@@ -1808,12 +1836,37 @@
           <label for="rv-missing">Missed items or gaps (one per line)</label>
           <textarea id="rv-missing" name="missingItems" rows="3" placeholder="Optional: list anything untested or omitted"></textarea>
         </div>
+        <label class="toggle-label">
+          <input type="checkbox" id="rv-human" name="humanOverride" />
+          Human override (resolves capped 3-round escalations)
+        </label>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('reviewDialog')">Cancel</button>
         <button type="submit" class="btn-primary">Post review</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Export review.md Dialog -->
+  <dialog id="reviewExportDialog" closedby="any" aria-labelledby="reviewExportHeading">
+    <div class="modal-head">
+      <h1 id="reviewExportHeading">Export review.md</h1>
+      <button type="button" class="btn-link" onclick="closeModal('reviewExportDialog')">Close</button>
+    </div>
+    <div class="modal-body">
+      <div class="snippet-head">
+        <span class="fuel-meta mono" id="reviewExportFilename">review.md</span>
+        <div class="inline-actions">
+          <button type="button" class="btn-link accent" onclick="copySnippet('reviewExportText', this)">Copy Markdown</button>
+          <a id="reviewExportDownload" class="btn-link" download="review.md">Download file</a>
+        </div>
+      </div>
+      <pre id="reviewExportText" class="code-snippet" style="max-height: 55vh;"></pre>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" onclick="closeModal('reviewExportDialog')">Done</button>
+    </div>
   </dialog>
 
   <script type="module">
@@ -1850,6 +1903,7 @@
       blocked: 'Blocked',
       pending_review: 'Awaiting review',
       changes_requested: 'Changes requested',
+      needs_human: 'Needs human',
       approved: 'Approved',
       completed: 'Completed',
       comment: 'Comment',
@@ -1870,6 +1924,7 @@
       task_updated: 'Task updated',
       work_submitted: 'Handoff posted',
       review_submitted: 'Peer review',
+      human_escalation: 'Human escalation',
       message_posted: 'Inbox note',
     };
 
@@ -2108,13 +2163,17 @@
       openModal('usageDialog');
     }
 
-    function openReviewModal(workItemId, title, authorId) {
+    function openReviewModal(workItemId, title, authorId, isHumanOverride = false) {
       document.getElementById('reviewWorkItemId').value = workItemId;
-      document.getElementById('reviewTargetInfo').textContent =
-        `Reviewing "${title}" by ${authorId}. Self-approval is blocked.`;
+      document.getElementById('reviewTargetInfo').textContent = isHumanOverride
+        ? `Resolving capped escalation for "${title}". Human override is enabled.`
+        : `Reviewing "${title}" by ${authorId}. Self-approval is blocked.`;
+      document.getElementById('rv-human').checked = Boolean(isHumanOverride);
 
       const select = document.getElementById('rv-agent');
-      const eligible = (latestBoard?.agents || []).filter((a) => a.id !== authorId);
+      const eligible = isHumanOverride
+        ? [{ id: 'human-reviewer', name: 'Human reviewer', role: 'owner' }, ...(latestBoard?.agents || [])]
+        : (latestBoard?.agents || []).filter((a) => a.id !== authorId);
       if (eligible.length) {
         select.innerHTML = eligible
           .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.id)})${a.role ? ` · ${esc(a.role)}` : ''}</option>`)
@@ -2123,6 +2182,23 @@
         select.innerHTML = `<option value="peer-reviewer">peer-reviewer (default reviewer)</option>`;
       }
       openModal('reviewDialog');
+    }
+
+    async function openReviewExport(workItemId) {
+      try {
+        const res = await fetch(`/api/work/${encodeURIComponent(workItemId)}/review.md`);
+        if (!res.ok) throw new Error(`Export failed (${res.status})`);
+        const markdown = await res.text();
+        const filename = `${workItemId}-review.md`;
+        document.getElementById('reviewExportFilename').textContent = filename;
+        document.getElementById('reviewExportText').textContent = markdown;
+        const dl = document.getElementById('reviewExportDownload');
+        dl.href = `/api/work/${encodeURIComponent(workItemId)}/review.md`;
+        dl.setAttribute('download', filename);
+        openModal('reviewExportDialog');
+      } catch (err) {
+        showToast(err.message);
+      }
     }
 
     function openMessageForAgent(agentId) {
@@ -2319,6 +2395,11 @@
       document.getElementById('statConflicts').textContent = board.stats.conflictsPrevented;
 
       const attentionItems = [];
+      for (const h of board.attention.needsHuman || []) {
+        attentionItems.push(
+          `<li><span><strong>Human decision needed:</strong> "${esc(h.title)}" hit its ${esc(h.reviewRound)}/${esc(h.maxReviewRounds)} review cap.</span><button type="button" class="btn-link accent" onclick="openReviewModal('${esc(h.id)}', '${esc(h.title)}', '${esc(h.agentId)}', true)">Resolve as human</button></li>`
+        );
+      }
       for (const a of board.attention.lowQuotaAgents || []) {
         attentionItems.push(
           `<li><span><strong>Low quota:</strong> ${esc(a.name)} has ${esc(a.quotaRemainingPct)}% remaining.</span><button type="button" class="btn-link accent" onclick="rebalanceSpecificAgent('${esc(a.id)}')">Rebalance</button></li>`
@@ -2440,7 +2521,7 @@
               </div>
             ` : ''}
             <div class="row-meta tabular">
-              <span>${esc(t.priority.charAt(0).toUpperCase() + t.priority.slice(1))} priority · ${esc(t.complexity)} (~${esc(t.estimatedUsagePct)}% est. usage)${t.requiredRole ? ` · Role: ${esc(t.requiredRole)}` : ''} · <span class="mono">${esc(t.id)}</span></span>
+              <span>${esc(t.priority.charAt(0).toUpperCase() + t.priority.slice(1))} priority · ${esc(t.complexity)} · Round ${esc(t.roundNumber || 1)} (${esc(t.recommendedEffort || 'medium')} effort, ~${esc(t.estimatedUsagePct)}% est. usage)${t.requiredRole ? ` · Role: ${esc(t.requiredRole)}` : ''} · <span class="mono">${esc(t.id)}</span></span>
               <span class="inline-actions">
                 ${t.status === 'assigned' ? `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'in_progress')">Start</button>` : ''}
                 ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>` : ''}
@@ -2469,27 +2550,32 @@
           <article class="ledger-row">
             <div class="row-top">
               <h3 class="row-title">${esc(w.title)}</h3>
-              <span class="row-status st-${esc(w.status)}">${esc(STATUS_LABELS[w.status] || w.status)}</span>
+              <span class="row-status st-${esc(w.status)}">${esc(STATUS_LABELS[w.status] || w.status)} · Round ${esc(w.reviewRound || 0)}/${esc(w.maxReviewRounds || 3)}</span>
             </div>
             <p class="row-body">${esc(w.summary)}</p>
             ${w.files.length ? `<div class="path-list">${w.files.map((f) => `<span>${esc(f)}</span>`).join('')}</div>` : ''}
             ${w.gitBranch || w.gitDiffStat ? `<div class="row-meta"><span class="mono">${w.gitBranch ? `${esc(w.gitBranch)}${w.gitCommit ? `@${esc(w.gitCommit)}` : ''}` : ''}${w.gitBranch && w.gitDiffStat ? ' · ' : ''}${esc(w.gitDiffStat)}</span></div>` : ''}
             ${w.gitDiffPatch ? renderDiffPatch(w.gitDiffPatch) : ''}
             ${w.checksRun ? `<div class="row-meta"><span>Checks run: ${esc(w.checksRun)}</span></div>` : ''}
+            ${w.recommendedNextEffort ? `<div class="dep-note">Fix round guidance: step down to <strong>${esc(w.recommendedNextEffort)} effort</strong> for targeted patches instead of burning flagship quota.</div>` : ''}
             ${w.openQuestions ? `<div class="open-question"><strong>Open question:</strong> ${esc(w.openQuestions)}</div>` : ''}
             ${w.reviews.map((r) => `
               <div class="review-entry ${esc(r.verdict)}">
                 <div class="row-top">
-                  <strong>${esc(r.reviewerName)} (<span class="mono">${esc(r.reviewerAgentId)}</span>)</strong>
-                  <span class="row-status st-${esc(r.verdict)}">${esc(STATUS_LABELS[r.verdict] || r.verdict)}</span>
+                  <strong>Round ${esc(r.roundNumber || 1)} · ${esc(r.reviewerName)} (<span class="mono">${esc(r.reviewerAgentId)}</span>)</strong>
+                  <span class="row-status st-${esc(r.verdict)}">${esc(r.verdictCode || (STATUS_LABELS[r.verdict] || r.verdict))}</span>
                 </div>
                 <div>${esc(r.notes)}</div>
+                ${r.checks?.length ? `<div class="rubric-list">${r.checks.map((c) => `<div class="rubric-row"><span class="${c.status === 'ok' ? 'rubric-ok' : 'rubric-fix'}">${c.status === 'ok' ? 'OK' : 'FIX'}</span><span class="mono">${esc(c.check)}</span><span>${esc(c.detail)}</span></div>`).join('')}</div>` : ''}
                 ${r.missingItems.length ? `<ul class="missing-list">${r.missingItems.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
               </div>
             `).join('')}
             <div class="row-meta tabular">
               <span>Author: ${esc(w.agentName)} (<span class="mono">${esc(w.agentId)}</span>) · <span class="mono">${esc(w.id)}</span> · ${esc(timeAgo(w.updatedAt))}</span>
-              <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}')">Review handoff</button>
+              <span class="inline-actions">
+                <button type="button" class="btn-link" onclick="openReviewExport('${esc(w.id)}')">Export review.md</button>
+                <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}', ${w.status === 'needs_human'})">${w.status === 'needs_human' ? 'Resolve as human' : 'Review handoff'}</button>
+              </span>
             </div>
           </article>
         `).join('');
@@ -2572,7 +2658,7 @@
       } else {
         actEl.innerHTML = activity.map((ev) => {
           const rowClass =
-            ev.eventType === 'conflict_blocked' || ev.eventType === 'rate_limited'
+            ev.eventType === 'conflict_blocked' || ev.eventType === 'rate_limited' || ev.eventType === 'human_escalation'
               ? 'conflict-row'
               : ev.eventType === 'low_quota_alert' || ev.eventType === 'task_unlocked'
                 ? 'quota-row'
@@ -2675,6 +2761,7 @@
       payload.requiredCapabilities = (payload.requiredCapabilities || '').split(',').map((s) => s.trim()).filter(Boolean);
       payload.scopes = (payload.scopes || '').split(',').map((s) => s.trim()).filter(Boolean);
       payload.dependsOn = (payload.dependsOn || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (payload.roundNumber) payload.roundNumber = Number(payload.roundNumber);
       const errEl = document.getElementById('taskError');
       try {
         await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
@@ -2749,15 +2836,22 @@
       const workItemId = payload.workItemId;
       delete payload.workItemId;
       payload.missingItems = (payload.missingItems || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      payload.humanOverride = document.getElementById('rv-human').checked;
       const errEl = document.getElementById('reviewError');
       try {
-        await apiFetch(`/api/work/${encodeURIComponent(workItemId)}/reviews`, {
+        const res = await apiFetch(`/api/work/${encodeURIComponent(workItemId)}/reviews`, {
           method: 'POST',
           body: JSON.stringify(payload),
         });
         e.target.reset();
         await closeTopLayerDialog(document.getElementById('reviewDialog'));
-        showToast('Peer review recorded.');
+        showToast(
+          res.escalatedToHuman
+            ? 'Max review rounds reached; escalated to human decision.'
+            : res.recommendedNextEffort
+              ? `Peer review recorded (recommended fix effort: ${res.recommendedNextEffort}).`
+              : 'Peer review recorded.'
+        );
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';

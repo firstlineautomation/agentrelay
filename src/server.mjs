@@ -52,7 +52,7 @@ function classifyErrorStatus(err) {
   if (err.statusCode) return err.statusCode;
   const msg = String(err.message || '');
   if (msg.includes('not found')) return 404;
-  if (msg.includes('Self-review blocked')) return 409;
+  if (msg.includes('Self-review blocked') || msg.includes('Review loop capped')) return 409;
   return 400;
 }
 
@@ -286,6 +286,20 @@ export async function startServer({ hub, host = DEFAULT_HOST, port = DEFAULT_POR
         const result = hub.submitWork(body);
         broadcastBoard();
         sendJson(res, 201, result);
+        return;
+      }
+
+      // Export round-by-round review.md Markdown report for a work item
+      const reviewMdMatch = pathname.match(/^\/api\/work\/([^/]+)\/review\.md$/);
+      if (method === 'GET' && reviewMdMatch) {
+        const workItemId = decodeURIComponent(reviewMdMatch[1]);
+        const report = hub.exportReviewMarkdown(workItemId);
+        res.writeHead(200, {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Disposition': `inline; filename="${report.filename}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(report.markdown);
         return;
       }
 

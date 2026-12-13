@@ -151,6 +151,13 @@ test('REST API and Web Dashboard end-to-end flow', async () => {
       body: JSON.stringify({ agentId: 'claude-backend', workspace: 'acme-webapp' }),
     });
     assert.equal(ackRes.status, 200);
+
+    // Export review.md via REST
+    const demoWorkId = demoData.board.workItems[0].id;
+    const mdRes = await fetch(`${srv.url}/api/work/${demoWorkId}/review.md`);
+    assert.equal(mdRes.status, 200);
+    const mdText = await mdRes.text();
+    assert.match(mdText, /# Review Report:/);
   } finally {
     await srv.close();
     hub.close();

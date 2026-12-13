@@ -79,6 +79,7 @@ export const MCP_TOOLS = [
         estimatedUsagePct: { type: 'number', description: 'Estimated quota usage percentage (defaults by complexity).' },
         complexity: { type: 'string', enum: ['light', 'medium', 'heavy'] },
         priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+        roundNumber: { type: 'number', description: 'Iteration round (1 = initial build, 2+ = fix pass with effort step-down).' },
         dependsOn: { type: 'array', items: { type: 'string' }, description: 'Prerequisite task IDs (tsk_...) or work item IDs (wrk_...) that must finish/approve before unlocking.' },
         requiresApproval: { type: 'boolean', description: 'When true, prerequisite tasks must also have an approved peer review.' },
         workspace: { type: 'string' },
@@ -205,6 +206,7 @@ export const MCP_TOOLS = [
         gitDiffPatch: { type: 'string' },
         taskId: { type: 'string', description: 'Optional workflow task ID (tsk_...) linked to this handoff for automatic baton-passing on approval.' },
         needsReview: { type: 'boolean', description: 'Queue for cross-agent peer review (default true).' },
+        maxReviewRounds: { type: 'number', description: 'Cap automated peer-review rounds before escalating to human (default 3).' },
         workspace: { type: 'string' },
         releaseClaims: { type: 'boolean', description: 'Auto-release active claims in this workspace (default true).' },
       },
@@ -241,8 +243,36 @@ export const MCP_TOOLS = [
           items: { type: 'string' },
           description: 'Specific gaps, edge cases, or missed requirements to fix.',
         },
+        checks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              check: { type: 'string' },
+              status: { type: 'string', enum: ['ok', 'fix'] },
+              detail: { type: 'string' },
+            },
+            required: ['check', 'status'],
+          },
+          description: 'Optional structured per-check rubric grades (ok/fix).',
+        },
+        humanOverride: {
+          type: 'boolean',
+          description: 'Allow resolving a capped needs_human escalation.',
+        },
       },
       required: ['workItemId', 'reviewerAgentId', 'verdict', 'notes'],
+    },
+  },
+  {
+    name: 'export_review_markdown',
+    description: 'Generate a round-by-round review.md Markdown audit report (with SHIP/FIX verdict, rubric table, and checklist) for a handoff.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workItemId: { type: 'string' },
+      },
+      required: ['workItemId'],
     },
   },
   {
@@ -384,6 +414,9 @@ export function handleMcpRequest(hub, req) {
             break;
           case 'submit_review':
             result = hub.submitReview(args);
+            break;
+          case 'export_review_markdown':
+            result = hub.exportReviewMarkdown(args.workItemId);
             break;
           case 'post_message':
             result = hub.postMessage(args);

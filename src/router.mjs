@@ -56,6 +56,22 @@ export function resolveEstimatedUsagePct(estimatedUsagePct, complexity = 'medium
 }
 
 /**
+ * Computes recommended thinking/cost effort for a task round.
+ * Round 1 uses full complexity; follow-up fix rounds (round >= 2) step down
+ * so targeted fixes don't burn flagship high-effort quota unnecessarily.
+ */
+export function computeRecommendedEffort({ complexity = 'medium', roundNumber = 1 } = {}) {
+  const round = Math.max(1, Number(roundNumber) || 1);
+  if (round === 1) {
+    if (complexity === 'heavy') return 'high';
+    if (complexity === 'light') return 'low';
+    return 'medium';
+  }
+  if (complexity === 'heavy') return round === 2 ? 'medium' : 'low';
+  return 'low';
+}
+
+/**
  * Pick the best active agent for a task based on:
  *  1. Remaining usage / quota headroom (respecting reservePct buffer)
  *  2. Scope conflict avoidance (and affinity if agent already holds the scope)
@@ -168,22 +184,31 @@ export function selectAgentForTask({
       }
     }
 
-    // 3. Cost-tier optimization (route light/bulk work to free/low tier; preserve high-tier quota for heavy work)
+    // 3. Cost-tier & round effort optimization (Round 1 heavy -> high tier; Round 2+ fix passes step down)
     const tier = agent.costTier || 'medium';
-    const complexity = task.complexity || 'medium';
-    if (complexity === 'light') {
+    const roundNumber = Math.max(1, Number(task.roundNumber) || 1);
+    const effort = task.recommendedEffort || computeRecommendedEffort({ complexity: task.complexity || 'medium', roundNumber });
+    if (effort === 'low') {
       if (tier === 'free') {
         score += 28;
-        reasons.push('free tier preferred for light task');
+        reasons.push(roundNumber > 1 ? `fix round ${roundNumber} step-down to free/low tier` : 'free tier preferred for light task');
       } else if (tier === 'low') {
-        score += 15;
+        score += 18;
+        if (roundNumber > 1) reasons.push(`fix round ${roundNumber} step-down to low tier`);
       } else if (tier === 'high') {
-        score -= 18;
+        score -= 20;
       }
-    } else if (complexity === 'heavy') {
+    } else if (effort === 'medium') {
+      if (tier === 'medium' || tier === 'low') {
+        score += 12;
+        if (roundNumber > 1) reasons.push(`fix round ${roundNumber} step-down to medium effort`);
+      } else if (tier === 'high' && roundNumber > 1) {
+        score -= 10;
+      }
+    } else if (effort === 'high') {
       if (tier === 'high') {
         score += 14;
-        reasons.push('high-capability tier for heavy task');
+        reasons.push('high-capability tier for heavy round 1 task');
       } else if (tier === 'free') {
         score -= 12;
       }

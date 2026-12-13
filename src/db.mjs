@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   assignment_reason TEXT NOT NULL DEFAULT '',
   depends_on_json TEXT NOT NULL DEFAULT '[]',
   requires_approval INTEGER NOT NULL DEFAULT 0,
+  round_number INTEGER NOT NULL DEFAULT 1,
+  recommended_effort TEXT NOT NULL DEFAULT 'medium',
   created_by TEXT NOT NULL DEFAULT 'user',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -79,6 +81,8 @@ CREATE TABLE IF NOT EXISTS work_items (
   git_diff_patch TEXT NOT NULL DEFAULT '',
   task_id TEXT,
   needs_review INTEGER NOT NULL DEFAULT 1,
+  max_review_rounds INTEGER NOT NULL DEFAULT 3,
+  review_round INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'pending_review',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -94,6 +98,8 @@ CREATE TABLE IF NOT EXISTS reviews (
   verdict TEXT NOT NULL,
   notes TEXT NOT NULL,
   missing_items_json TEXT NOT NULL DEFAULT '[]',
+  checks_json TEXT NOT NULL DEFAULT '[]',
+  round_number INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
 
@@ -143,6 +149,8 @@ const TABLE_MIGRATIONS = {
   tasks: [
     ['depends_on_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['requires_approval', 'INTEGER NOT NULL DEFAULT 0'],
+    ['round_number', 'INTEGER NOT NULL DEFAULT 1'],
+    ['recommended_effort', "TEXT NOT NULL DEFAULT 'medium'"],
   ],
   work_items: [
     ['git_branch', "TEXT NOT NULL DEFAULT ''"],
@@ -150,6 +158,12 @@ const TABLE_MIGRATIONS = {
     ['git_diff_stat', "TEXT NOT NULL DEFAULT ''"],
     ['git_diff_patch', "TEXT NOT NULL DEFAULT ''"],
     ['task_id', 'TEXT'],
+    ['max_review_rounds', 'INTEGER NOT NULL DEFAULT 3'],
+    ['review_round', 'INTEGER NOT NULL DEFAULT 0'],
+  ],
+  reviews: [
+    ['checks_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ['round_number', 'INTEGER NOT NULL DEFAULT 1'],
   ],
 };
 
