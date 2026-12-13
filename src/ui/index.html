@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgentRelay: Multi-Agent Dispatch &amp; Quota Desk</title>
+  <title>AgentRelay — Your AI Team &amp; Usage Board</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -23,6 +23,7 @@
       --accent-soft: #fdf0ec;
       --green: #166534;
       --green-bar: #15803d;
+      --green-soft: #f0fdf4;
       --amber: #9a5404;
       --amber-bar: #d97706;
       --red: #b91c1c;
@@ -30,15 +31,12 @@
       --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-      /* Strict 3-size body scale (navbar wordmark & page title exempt) */
       --text-heading: 1.125rem;
       --text-body: 0.9375rem;
       --text-sm: 0.8125rem;
     }
 
-    * {
-      box-sizing: border-box;
-    }
+    * { box-sizing: border-box; }
 
     html, body {
       margin: 0;
@@ -73,20 +71,11 @@
       border: 0;
     }
 
-    .tabular {
-      font-variant-numeric: tabular-nums;
-    }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--font-mono); font-size: var(--text-sm); }
 
-    .mono {
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-    }
-
-    /* Hide un-upgraded popovers before conditional polyfill loads */
     @supports not selector(:popover-open) {
-      [popover]:not(.\:popover-open) {
-        display: none;
-      }
+      [popover]:not(.\:popover-open) { display: none; }
     }
 
     /* Masthead */
@@ -100,7 +89,7 @@
     }
 
     .masthead-inner {
-      max-width: 1440px;
+      max-width: 1280px;
       margin: 0 auto;
       padding: 0.875rem 1.5rem;
       display: flex;
@@ -133,7 +122,6 @@
       justify-content: flex-end;
     }
 
-    /* Connected segmented view control */
     .segmented {
       display: inline-flex;
       background: var(--surface-tint);
@@ -146,16 +134,15 @@
       border: 0;
       background: transparent;
       color: var(--ink-secondary);
-      padding: 0.375rem 0.75rem;
+      padding: 0.375rem 0.875rem;
       border-radius: 4px;
       font-weight: 500;
       cursor: pointer;
+      white-space: nowrap;
       transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .segmented button:hover {
-      color: var(--ink);
-    }
+    .segmented button:hover { color: var(--ink); }
 
     .segmented button[aria-pressed="true"] {
       background: var(--surface);
@@ -172,654 +159,6 @@
       padding: 0.4375rem 0.75rem;
       font-weight: 500;
       cursor: pointer;
-      transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .workspace-select:hover {
-      border-color: var(--border-strong);
-    }
-
-    /* Native Popover trigger button */
-    .btn-dispatch {
-      background: var(--ink);
-      color: #ffffff;
-      border: 1px solid var(--ink);
-      padding: 0.4375rem 0.875rem;
-      border-radius: 6px;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
-      white-space: nowrap;
-      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .btn-dispatch:hover {
-      background: #262c34;
-    }
-
-    /* Native Popover action panel (button-revealing-button-group) */
-    .action-popover {
-      width: 224px;
-      background: var(--surface);
-      color: var(--ink);
-      border: 1px solid var(--border-strong);
-      border-radius: 8px;
-      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.14);
-      padding: 0.375rem;
-    }
-
-    .action-popover:is(:popover-open, .\:popover-open) {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    /* Gate anchor positioning cleanly so unsupported browsers retain centered popover fallback */
-    @supports (position-area: block-end) {
-      .action-popover {
-        inset: auto;
-        margin: 6px 0 0;
-        position-area: block-end span-inline-start;
-        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-      }
-    }
-
-    .action-popover button {
-      width: 100%;
-      text-align: left;
-      background: transparent;
-      border: 0;
-      color: var(--ink);
-      padding: 0.5rem 0.625rem;
-      border-radius: 5px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .action-popover button:hover {
-      background: var(--surface-tint);
-    }
-
-    .action-popover hr {
-      border: 0;
-      border-top: 1px solid var(--border);
-      margin: 0.25rem 0;
-    }
-
-    /* Main container */
-    .shell {
-      max-width: 1440px;
-      margin: 0 auto;
-      padding: 1.5rem 1.5rem 4rem;
-      display: flex;
-      flex-direction: column;
-      gap: 1.5rem;
-    }
-
-    /* Page intro & fleet telemetry header */
-    .desk-header {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 1rem;
-      flex-wrap: wrap;
-      padding-bottom: 1rem;
-      border-bottom: 2px solid var(--ink);
-    }
-
-    .desk-header h1 {
-      margin: 0;
-      font-size: clamp(1.75rem, 2.8vw, 2.375rem);
-      font-weight: 700;
-      letter-spacing: -0.035em;
-      line-height: 1.1;
-    }
-
-    .desk-summary {
-      display: flex;
-      align-items: baseline;
-      gap: 1.5rem;
-      flex-wrap: wrap;
-      color: var(--ink-secondary);
-      font-size: var(--text-sm);
-    }
-
-    .desk-summary strong {
-      color: var(--ink);
-      font-weight: 700;
-    }
-
-    /* Quiet inline search & visibility filter bar */
-    .filter-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem 1.25rem;
-      flex-wrap: wrap;
-    }
-
-    .search-group {
-      display: flex;
-      align-items: center;
-      gap: 0.625rem;
-      flex: 1 1 280px;
-      max-width: 480px;
-    }
-
-    .search-input {
-      width: 100%;
-      background: var(--surface);
-      color: var(--ink);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 0.4375rem 0.75rem;
-      font-size: var(--text-sm);
-      transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .search-input:hover {
-      border-color: var(--border-strong);
-    }
-
-    .toggle-group {
-      display: flex;
-      align-items: center;
-      gap: 1rem;
-      flex-wrap: wrap;
-    }
-
-    .toggle-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.4375rem;
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-      cursor: pointer;
-      user-select: none;
-    }
-
-    .toggle-label input {
-      accent-color: var(--accent);
-      width: 15px;
-      height: 15px;
-      margin: 0;
-      cursor: pointer;
-    }
-
-    /* Inline attention strip */
-    .attention-strip {
-      background: var(--accent-soft);
-      border-left: 3px solid var(--accent);
-      border-top: 1px solid rgba(217, 70, 31, 0.22);
-      border-right: 1px solid rgba(217, 70, 31, 0.22);
-      border-bottom: 1px solid rgba(217, 70, 31, 0.22);
-      padding: 0.875rem 1.125rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-    }
-
-    .attention-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      flex-wrap: wrap;
-    }
-
-    .attention-title {
-      margin: 0;
-      font-size: var(--text-body);
-      font-weight: 700;
-      color: var(--ink);
-    }
-
-    .attention-items {
-      margin: 0;
-      padding: 0;
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-      font-size: var(--text-body);
-    }
-
-    .attention-items li {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-      padding-left: 0.75rem;
-      position: relative;
-    }
-
-    .attention-items li::before {
-      content: "";
-      position: absolute;
-      left: 0;
-      top: 0.6em;
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: var(--accent);
-    }
-
-    /* Fleet Quota Bay Strip */
-    .fleet-sheet {
-      background: var(--surface);
-      border: 1px solid var(--border);
-    }
-
-    .sheet-bar {
-      padding: 0.875rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      flex-wrap: wrap;
-    }
-
-    .sheet-bar h2 {
-      margin: 0;
-      font-size: var(--text-heading);
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
-
-    .sheet-actions {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-    }
-
-    .fleet-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    }
-
-    .agent-bay {
-      padding: 1.125rem 1.25rem;
-      border-right: 1px solid var(--border);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-      background: var(--surface);
-      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .agent-bay:hover {
-      background: var(--surface-subtle);
-    }
-
-    .agent-bay.low-quota {
-      background: #fff9f7;
-    }
-
-    .agent-head {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 0.75rem;
-    }
-
-    .agent-name {
-      font-size: var(--text-body);
-      font-weight: 700;
-      color: var(--ink);
-      line-height: 1.25;
-    }
-
-    .agent-sub {
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-      margin-top: 2px;
-    }
-
-    .status-indicator {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink-secondary);
-      flex-shrink: 0;
-    }
-
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      display: inline-block;
-      background: var(--ink-muted);
-    }
-
-    .dot-active { background: var(--green-bar); }
-    .dot-idle { background: #3b82f6; }
-    .dot-blocked { background: var(--red); }
-    .dot-offline { background: var(--border-strong); }
-
-    /* Mechanical 10-tick segmented fuel gauge */
-    .fuel-block {
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-    }
-
-    .fuel-row {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.625rem;
-    }
-
-    .fuel-pct {
-      font-size: 1.25rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      line-height: 1;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .fuel-pct.health-healthy, .fuel-pct.health-unlimited { color: var(--green); }
-    .fuel-pct.health-moderate { color: var(--amber); }
-    .fuel-pct.health-low, .fuel-pct.health-critical { color: var(--accent); }
-    .fuel-pct.health-unknown { color: var(--ink-muted); }
-
-    .fuel-meta {
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-      text-align: right;
-    }
-
-    .fuel-submeta {
-      font-size: var(--text-sm);
-      color: var(--ink-muted);
-      line-height: 1.35;
-    }
-
-    .fuel-ticks {
-      display: grid;
-      grid-template-columns: repeat(10, 1fr);
-      gap: 3px;
-      height: 8px;
-    }
-
-    .tick {
-      background: var(--surface-tint);
-      border-radius: 1px;
-    }
-
-    .tick.filled.health-healthy, .tick.filled.health-unlimited { background: var(--green-bar); }
-    .tick.filled.health-moderate { background: var(--amber-bar); }
-    .tick.filled.health-low, .tick.filled.health-critical { background: var(--accent); }
-
-    .agent-task {
-      font-size: var(--text-sm);
-      color: var(--ink);
-      margin: 0;
-      max-width: 60ch;
-    }
-
-    .agent-footer {
-      margin-top: auto;
-      padding-top: 0.625rem;
-      border-top: 1px solid var(--surface-tint);
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-      font-size: var(--text-sm);
-      color: var(--ink-muted);
-    }
-
-    .agent-meta-line {
-      color: var(--ink-muted);
-      line-height: 1.4;
-    }
-
-    .agent-actions-line {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 0.375rem 0.875rem;
-    }
-
-    .code-snippet {
-      margin: 0;
-      padding: 0.75rem 0.875rem;
-      background: var(--surface-subtle);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-family: var(--font-mono);
-      font-size: 0.78rem;
-      line-height: 1.5;
-      overflow-x: auto;
-      white-space: pre;
-      color: var(--ink);
-    }
-
-    .snippet-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-    }
-
-    /* Main asymmetric editorial workbench */
-    .workbench {
-      display: grid;
-      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-      gap: 1.5rem;
-      align-items: start;
-    }
-
-    @media (max-width: 1024px) {
-      .workbench {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .column {
-      display: flex;
-      flex-direction: column;
-      gap: 1.5rem;
-      min-width: 0;
-    }
-
-    .sheet {
-      background: var(--surface);
-      border: 1px solid var(--border);
-    }
-
-    /* Ledger rows (zero nested cards) */
-    .ledger {
-      display: flex;
-      flex-direction: column;
-    }
-
-    .ledger-row {
-      padding: 1rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .ledger-row:last-child {
-      border-bottom: 0;
-    }
-
-    .ledger-row:hover {
-      background: var(--surface-subtle);
-    }
-
-    .row-top {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-    }
-
-    .row-title {
-      font-size: var(--text-body);
-      font-weight: 700;
-      color: var(--ink);
-      margin: 0;
-    }
-
-    .row-status {
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink-secondary);
-      white-space: nowrap;
-    }
-
-    .row-status.st-pending_review, .row-status.st-queued { color: var(--amber); }
-    .row-status.st-waiting { color: var(--ink-muted); }
-    .row-status.st-changes_requested, .row-status.st-blocked, .row-status.st-needs_human { color: var(--accent); }
-    .row-status.st-approved, .row-status.st-done { color: var(--green); }
-    .row-status.st-assigned, .row-status.st-in_progress { color: var(--ink); }
-
-    .rubric-list {
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      margin-top: 0.25rem;
-    }
-
-    .rubric-row {
-      display: grid;
-      grid-template-columns: 44px minmax(110px, auto) 1fr;
-      gap: 0.5rem;
-      align-items: baseline;
-      font-size: var(--text-sm);
-    }
-
-    .rubric-ok { color: var(--green); font-weight: 700; }
-    .rubric-fix { color: var(--accent); font-weight: 700; }
-
-    .dep-note {
-      padding: 0.4375rem 0.75rem;
-      background: var(--surface-subtle);
-      border-left: 2px solid var(--border-strong);
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-    }
-
-    .diff-viewer {
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--surface-subtle);
-      overflow: hidden;
-    }
-
-    .diff-viewer summary {
-      padding: 0.4375rem 0.75rem;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink);
-      cursor: pointer;
-      user-select: none;
-    }
-
-    .diff-code {
-      margin: 0;
-      padding: 0.625rem 0.75rem;
-      border-top: 1px solid var(--border);
-      background: #ffffff;
-      font-family: var(--font-mono);
-      font-size: 0.78rem;
-      line-height: 1.5;
-      overflow-x: auto;
-      white-space: pre;
-    }
-
-    .diff-line-add { color: var(--green); background: #f0fdf4; display: block; }
-    .diff-line-del { color: var(--red); background: #fef2f2; display: block; }
-    .diff-line-hunk { color: var(--ink-muted); background: var(--surface-subtle); display: block; }
-    .diff-line-ctx { color: var(--ink); display: block; }
-
-    .mention-token {
-      font-family: var(--font-mono);
-      font-weight: 500;
-      color: var(--accent);
-    }
-
-    .row-body {
-      margin: 0;
-      font-size: var(--text-body);
-      color: var(--ink-secondary);
-      max-width: 65ch;
-    }
-
-    .row-meta {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-      font-size: var(--text-sm);
-      color: var(--ink-muted);
-    }
-
-    .path-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.375rem 0.875rem;
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      color: var(--ink);
-      overflow-wrap: anywhere;
-      word-break: break-word;
-    }
-
-    .routing-note {
-      padding: 0.5rem 0.75rem;
-      background: var(--surface-subtle);
-      border-left: 2px solid var(--ink);
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-    }
-
-    .routing-note strong {
-      color: var(--ink);
-    }
-
-    .open-question {
-      padding: 0.5rem 0.75rem;
-      background: var(--accent-soft);
-      border-left: 2px solid var(--accent);
-      font-size: var(--text-sm);
-      color: var(--ink);
-    }
-
-    .review-entry {
-      padding: 0.625rem 0.875rem;
-      background: var(--surface-subtle);
-      border-left: 2px solid var(--border-strong);
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      font-size: var(--text-sm);
-    }
-
-    .review-entry.approved { border-left-color: var(--green-bar); }
-    .review-entry.changes_requested { border-left-color: var(--accent); }
-
-    .missing-list {
-      margin: 0.25rem 0 0;
-      padding-left: 1.125rem;
-      color: var(--ink);
     }
 
     /* Buttons */
@@ -828,9 +167,10 @@
       color: #ffffff;
       border: 1px solid var(--accent);
       border-radius: 6px;
-      padding: 0.4375rem 0.875rem;
+      padding: 0.5rem 1rem;
       font-weight: 600;
       cursor: pointer;
+      white-space: nowrap;
       transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
@@ -839,14 +179,29 @@
       border-color: var(--accent-hover);
     }
 
+    .btn-dark {
+      background: var(--ink);
+      color: #ffffff;
+      border: 1px solid var(--ink);
+      border-radius: 6px;
+      padding: 0.4375rem 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .btn-dark:hover { background: #262c34; }
+
     .btn-subtle {
       background: var(--surface);
       color: var(--ink);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 0.375rem 0.75rem;
+      padding: 0.4375rem 0.8125rem;
       font-weight: 500;
       cursor: pointer;
+      white-space: nowrap;
       transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
@@ -889,9 +244,522 @@
       display: inline-flex;
       align-items: center;
       gap: 0.75rem;
+      flex-wrap: wrap;
     }
 
-    /* Activity row layout */
+    /* Native Popover action menu (Technical view) */
+    .action-popover {
+      width: 236px;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      box-shadow: 0 12px 30px rgba(17, 20, 24, 0.14);
+      padding: 0.375rem;
+    }
+
+    .action-popover:is(:popover-open, .\:popover-open) {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    @supports (position-area: block-end) {
+      .action-popover {
+        inset: auto;
+        margin: 6px 0 0;
+        position-area: block-end span-inline-start;
+        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      }
+    }
+
+    .action-popover button {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      color: var(--ink);
+      padding: 0.5rem 0.625rem;
+      border-radius: 5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .action-popover button:hover { background: var(--surface-tint); }
+    .action-popover hr { border: 0; border-top: 1px solid var(--border); margin: 0.25rem 0; }
+
+    /* Shell */
+    .shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 1.75rem 1.5rem 4rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.75rem;
+    }
+
+    .page-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      padding-bottom: 1rem;
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .page-header h1 {
+      margin: 0;
+      font-size: clamp(1.75rem, 2.8vw, 2.25rem);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.1;
+    }
+
+    .summary-line {
+      color: var(--ink-secondary);
+      font-size: var(--text-body);
+    }
+
+    .summary-line strong { color: var(--ink); }
+
+    /* Sheets & Section Bars */
+    .sheet {
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .sheet-bar {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .sheet-bar h2 {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .sheet-helper {
+      padding: 0.625rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--ink-secondary);
+      font-size: var(--text-sm);
+    }
+
+    /* Simple View: Clickable AI Assistant Usage Strip */
+    .fleet-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    }
+
+    .assistant-bay {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      background: var(--surface);
+      border: 0;
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      border-top: 3px solid transparent;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      cursor: pointer;
+      transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-top-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .assistant-bay:hover { background: var(--surface-subtle); }
+    .assistant-bay.low-quota { background: #fff9f7; }
+
+    .assistant-bay.selected {
+      background: var(--surface-subtle);
+      border-top-color: var(--ink);
+    }
+
+    .assistant-bay.selected.low-quota {
+      border-top-color: var(--accent);
+    }
+
+    .agent-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.5rem;
+      width: 100%;
+    }
+
+    .agent-name {
+      font-size: var(--text-body);
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+
+    .agent-sub {
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      margin-top: 2px;
+    }
+
+    .status-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      background: var(--ink-muted);
+    }
+
+    .dot-active { background: var(--green-bar); }
+    .dot-idle { background: #3b82f6; }
+    .dot-blocked { background: var(--red); }
+    .dot-offline { background: var(--border-strong); }
+
+    /* Mechanical 10-tick fuel gauge */
+    .fuel-block {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4375rem;
+      width: 100%;
+    }
+
+    .fuel-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .fuel-pct {
+      font-size: 1.375rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1;
+      white-space: nowrap;
+    }
+
+    .fuel-pct.health-healthy, .fuel-pct.health-unlimited { color: var(--green); }
+    .fuel-pct.health-moderate { color: var(--amber); }
+    .fuel-pct.health-low, .fuel-pct.health-critical { color: var(--accent); }
+    .fuel-pct.health-unknown { color: var(--ink-muted); }
+
+    .fuel-meta {
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      text-align: right;
+    }
+
+    .fuel-ticks {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      gap: 3px;
+      height: 9px;
+      width: 100%;
+    }
+
+    .tick {
+      background: var(--surface-tint);
+      border-radius: 1px;
+    }
+
+    .tick.filled.health-healthy, .tick.filled.health-unlimited { background: var(--green-bar); }
+    .tick.filled.health-moderate { background: var(--amber-bar); }
+    .tick.filled.health-low, .tick.filled.health-critical { background: var(--accent); }
+
+    .bay-foot {
+      margin-top: auto;
+      padding-top: 0.5rem;
+      border-top: 1px solid var(--surface-tint);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+    }
+
+    .bay-foot strong { color: var(--ink); }
+
+    /* Expanded Clicked Assistant Drawer */
+    .inspector-panel {
+      border-top: 2px solid var(--ink);
+      background: var(--surface-subtle);
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .inspector-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .inspector-head h3 {
+      margin: 0;
+      font-size: var(--text-heading);
+      font-weight: 700;
+    }
+
+    .inspector-tasks {
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    /* Simple Ledger Rows */
+    .ledger { display: flex; flex-direction: column; }
+
+    .ledger-row {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.4375rem;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .ledger-row:last-child { border-bottom: 0; }
+    .ledger-row:hover { background: var(--surface-subtle); }
+
+    .row-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .row-title {
+      font-size: var(--text-body);
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0;
+    }
+
+    .row-status {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+
+    .row-status.st-pending_review, .row-status.st-queued { color: var(--amber); }
+    .row-status.st-waiting { color: var(--ink-muted); }
+    .row-status.st-changes_requested, .row-status.st-blocked, .row-status.st-needs_human { color: var(--accent); }
+    .row-status.st-approved, .row-status.st-done { color: var(--green); }
+    .row-status.st-assigned, .row-status.st-in_progress { color: var(--ink); }
+
+    .row-body {
+      margin: 0;
+      font-size: var(--text-body);
+      color: var(--ink-secondary);
+      max-width: 65ch;
+    }
+
+    .row-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+
+    .owner-bar {
+      padding: 0.4375rem 0.75rem;
+      background: var(--surface-subtle);
+      border-left: 2px solid var(--ink);
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+    }
+
+    .owner-bar.free-route {
+      background: var(--green-soft);
+      border-left-color: var(--green-bar);
+      color: var(--green);
+    }
+
+    .owner-bar strong { color: var(--ink); }
+    .owner-bar.free-route strong { color: var(--green); }
+
+    /* Attention Strip */
+    .attention-strip {
+      background: var(--accent-soft);
+      border-left: 3px solid var(--accent);
+      border-top: 1px solid rgba(217, 70, 31, 0.22);
+      border-right: 1px solid rgba(217, 70, 31, 0.22);
+      border-bottom: 1px solid rgba(217, 70, 31, 0.22);
+      padding: 0.875rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .attention-items {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+    }
+
+    .attention-items li {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    /* Technical View Layout */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+      gap: 1.5rem;
+      align-items: start;
+    }
+
+    @media (max-width: 1024px) {
+      .workbench { grid-template-columns: 1fr; }
+    }
+
+    .column { display: flex; flex-direction: column; gap: 1.5rem; min-width: 0; }
+
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1.25rem;
+      flex-wrap: wrap;
+    }
+
+    .search-group {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      flex: 1 1 260px;
+      max-width: 460px;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.4375rem 0.75rem;
+    }
+
+    .toggle-group {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .toggle-label input {
+      accent-color: var(--accent);
+      width: 15px;
+      height: 15px;
+      margin: 0;
+    }
+
+    .path-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem 0.875rem;
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      color: var(--ink);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .diff-viewer {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      overflow: hidden;
+    }
+
+    .diff-viewer summary {
+      padding: 0.4375rem 0.75rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .diff-code {
+      margin: 0;
+      padding: 0.625rem 0.75rem;
+      border-top: 1px solid var(--border);
+      background: #ffffff;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .diff-line-add { color: var(--green); background: #f0fdf4; display: block; }
+    .diff-line-del { color: var(--red); background: #fef2f2; display: block; }
+    .diff-line-hunk { color: var(--ink-muted); background: var(--surface-subtle); display: block; }
+    .diff-line-ctx { color: var(--ink); display: block; }
+
+    .review-entry {
+      padding: 0.625rem 0.875rem;
+      background: var(--surface-subtle);
+      border-left: 2px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: var(--text-sm);
+    }
+
+    .review-entry.approved { border-left-color: var(--green-bar); }
+    .review-entry.changes_requested { border-left-color: var(--accent); }
+
+    .rubric-list { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.25rem; }
+    .rubric-row { display: grid; grid-template-columns: 40px minmax(110px, auto) 1fr; gap: 0.5rem; font-size: var(--text-sm); }
+    .rubric-ok { color: var(--green); font-weight: 700; }
+    .rubric-fix { color: var(--accent); font-weight: 700; }
+    .missing-list { margin: 0.25rem 0 0; padding-left: 1.125rem; color: var(--ink); }
+    .mention-token { font-family: var(--font-mono); font-weight: 500; color: var(--accent); }
+
     .activity-row {
       padding: 0.75rem 1.25rem;
       border-bottom: 1px solid var(--border);
@@ -902,32 +770,15 @@
       font-size: var(--text-sm);
     }
 
-    .activity-row:last-child {
-      border-bottom: 0;
-    }
-
-    .activity-kind {
-      font-weight: 600;
-      color: var(--ink-secondary);
-    }
-
-    .activity-row.conflict-row {
-      border-left: 3px solid var(--red);
-      background: var(--red-soft);
-    }
-
+    .activity-row:last-child { border-bottom: 0; }
+    .activity-kind { font-weight: 600; color: var(--ink-secondary); }
+    .activity-row.conflict-row { border-left: 3px solid var(--red); background: var(--red-soft); }
     .activity-row.conflict-row .activity-kind { color: var(--red); }
-
-    .activity-row.quota-row {
-      border-left: 3px solid var(--accent);
-      background: var(--accent-soft);
-    }
-
+    .activity-row.quota-row { border-left: 3px solid var(--accent); background: var(--accent-soft); }
     .activity-row.quota-row .activity-kind { color: var(--accent); }
 
-    /* Empty state */
     .empty-state {
-      padding: 2rem 1.25rem;
+      padding: 1.75rem 1.25rem;
       color: var(--ink-secondary);
       display: flex;
       flex-direction: column;
@@ -935,14 +786,11 @@
       gap: 0.75rem;
     }
 
-    .empty-state p {
-      margin: 0;
-      max-width: 56ch;
-    }
+    .empty-state p { margin: 0; max-width: 56ch; }
 
     /* Footer */
     .desk-footer {
-      max-width: 1440px;
+      max-width: 1280px;
       margin: 0 auto;
       padding: 0 1.5rem 2.5rem;
       display: flex;
@@ -954,7 +802,92 @@
       color: var(--ink-muted);
     }
 
-    /* Accessible Top-Layer Popover Toast (popover="manual") */
+    /* Radio difficulty picker in Simple Add Task modal */
+    .difficulty-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.5rem;
+    }
+
+    .difficulty-option {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      padding: 0.625rem 0.75rem;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      cursor: pointer;
+      background: var(--surface);
+      transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .difficulty-option:has(input:checked) {
+      border-color: var(--ink);
+      background: var(--surface-subtle);
+    }
+
+    .difficulty-option input {
+      accent-color: var(--accent);
+      margin: 0 0.375rem 0 0;
+    }
+
+    .difficulty-title {
+      display: flex;
+      align-items: center;
+      font-weight: 700;
+      font-size: var(--text-sm);
+      color: var(--ink);
+    }
+
+    .difficulty-desc {
+      font-size: 0.78rem;
+      color: var(--ink-secondary);
+      line-height: 1.35;
+    }
+
+    /* Range slider for usage modal */
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .slider-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .slider-val {
+      font-size: 1.125rem;
+      font-weight: 700;
+      min-width: 56px;
+      text-align: right;
+    }
+
+    /* Code snippets */
+    .code-snippet {
+      margin: 0;
+      padding: 0.75rem 0.875rem;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre;
+      color: var(--ink);
+    }
+
+    .snippet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    /* Accessible Manual Popover Toast */
     .toast-popover {
       position: fixed;
       inset: auto 1.25rem 1.25rem auto;
@@ -987,27 +920,20 @@
       font-weight: 600;
       cursor: pointer;
       flex-shrink: 0;
-      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .toast-dismiss:hover {
-      background: rgba(255, 255, 255, 0.14);
-    }
-
-    /* Native Modal Dialogs: scroll containment + clean layout */
+    /* Native Modal Dialogs + Top-Layer Transitions */
     dialog {
       background: var(--surface);
       color: var(--ink);
       border: 1px solid var(--border-strong);
       border-radius: 8px;
       padding: 0;
-      width: min(520px, 94vw);
+      width: min(540px, 94vw);
       box-shadow: 0 24px 60px rgba(17, 20, 24, 0.24);
     }
 
-    dialog:modal {
-      overscroll-behavior: contain;
-    }
+    dialog:modal { overscroll-behavior: contain; }
 
     dialog::backdrop {
       overflow: hidden;
@@ -1020,9 +946,7 @@
       transition-behavior: allow-discrete;
     }
 
-    /* Top-layer entry & exit transitions (@starting-style + allow-discrete + overlay) */
-    dialog,
-    [popover] {
+    dialog, [popover] {
       opacity: 0;
       transition-property: opacity, transform, display, overlay;
       transition-duration: 200ms;
@@ -1031,43 +955,19 @@
     }
 
     @media (prefers-reduced-motion: no-preference) {
-      dialog,
-      [popover] {
-        transform: translateY(6px) scale(0.98);
-      }
+      dialog, [popover] { transform: translateY(6px) scale(0.98); }
     }
 
-    :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
-      opacity: 1;
-    }
-
-    @starting-style {
-      :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
-        opacity: 0;
-      }
-    }
+    :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) { opacity: 1; }
+    @starting-style { :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) { opacity: 0; } }
 
     @media (prefers-reduced-motion: no-preference) {
-      :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
-        transform: translateY(0) scale(1);
-      }
-
-      @starting-style {
-        :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
-          transform: translateY(6px) scale(0.98);
-        }
-      }
+      :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) { transform: translateY(0) scale(1); }
+      @starting-style { :is(dialog[open], [popover]:is(:popover-open, .\:popover-open)):where(:not([data-closing])) { transform: translateY(6px) scale(0.98); } }
     }
 
-    dialog[open]:where(:not([data-closing]))::backdrop {
-      background-color: rgba(17, 20, 24, 0.45);
-    }
-
-    @starting-style {
-      dialog[open]:where(:not([data-closing]))::backdrop {
-        background-color: rgba(17, 20, 24, 0);
-      }
-    }
+    dialog[open]:where(:not([data-closing]))::backdrop { background-color: rgba(17, 20, 24, 0.45); }
+    @starting-style { dialog[open]:where(:not([data-closing]))::backdrop { background-color: rgba(17, 20, 24, 0); } }
 
     .modal-head {
       padding: 1rem 1.25rem;
@@ -1078,31 +978,10 @@
       gap: 1rem;
     }
 
-    .modal-head h1 {
-      margin: 0;
-      font-size: var(--text-heading);
-      font-weight: 700;
-      line-height: 1.25;
-    }
-
-    .modal-body {
-      padding: 1.125rem 1.25rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.875rem;
-    }
-
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 0.3125rem;
-    }
-
-    .field label {
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink);
-    }
+    .modal-head h1 { margin: 0; font-size: var(--text-heading); font-weight: 700; line-height: 1.25; }
+    .modal-body { padding: 1.125rem 1.25rem; display: flex; flex-direction: column; gap: 0.875rem; }
+    .field { display: flex; flex-direction: column; gap: 0.3125rem; }
+    .field label { font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
 
     .field input, .field select, .field textarea {
       background: var(--surface);
@@ -1113,11 +992,7 @@
       font-size: var(--text-body);
     }
 
-    .field-row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 0.75rem;
-    }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 
     .modal-foot {
       padding: 0.875rem 1.25rem;
@@ -1138,9 +1013,26 @@
       display: none;
     }
 
-    .hidden {
-      display: none !important;
+    .adv-fold {
+      border-top: 1px solid var(--border);
+      padding-top: 0.625rem;
     }
+
+    .adv-fold summary {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      cursor: pointer;
+    }
+
+    .adv-fold-body {
+      margin-top: 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .hidden { display: none !important; }
 
     @media (max-width: 720px) {
       .masthead-inner {
@@ -1152,73 +1044,21 @@
 
       .masthead-controls {
         justify-content: space-between;
-        gap: 0.5rem;
         width: 100%;
       }
 
-      .segmented {
-        order: 3;
-        width: 100%;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-      }
-
-      .segmented button {
-        white-space: nowrap;
-        flex: 1 0 auto;
-      }
-
-      .workspace-select {
-        flex: 1 1 auto;
-        min-width: 0;
-      }
-
-      .shell {
-        padding: 1rem 1rem 3rem;
-      }
-
-      .fleet-grid {
-        grid-template-columns: 1fr;
-      }
-
-      .agent-bay {
-        border-right: 0;
-      }
-
-      .field-row {
-        grid-template-columns: 1fr;
-      }
-
-      .activity-row {
-        grid-template-columns: 1fr;
-        gap: 0.25rem;
-      }
-
-      .toast-popover {
-        inset: auto 0.75rem 0.75rem 0.75rem;
-        max-width: none;
-      }
+      .shell { padding: 1rem 1rem 3rem; }
+      .fleet-grid { grid-template-columns: 1fr; }
+      .assistant-bay { border-right: 0; }
+      .difficulty-grid { grid-template-columns: 1fr; }
+      .field-row { grid-template-columns: 1fr; }
+      .activity-row { grid-template-columns: 1fr; gap: 0.25rem; }
+      .toast-popover { inset: auto 0.75rem 0.75rem 0.75rem; max-width: none; }
     }
 
     @media (prefers-reduced-motion: reduce) {
-      dialog,
-      [popover],
-      dialog::backdrop {
-        transition-duration: 0.1s;
-      }
-
-      .segmented button,
-      .workspace-select,
-      .btn-dispatch,
-      .action-popover button,
-      .agent-bay,
-      .ledger-row,
-      .btn-primary,
-      .btn-subtle,
-      .btn-link,
-      .toast-dismiss {
-        transition-duration: 0.01ms;
-      }
+      dialog, [popover], dialog::backdrop { transition-duration: 0.1s; }
+      .segmented button, .assistant-bay, .ledger-row, .btn-primary, .btn-dark, .btn-subtle, .btn-link { transition-duration: 0.01ms; }
     }
   </style>
 </head>
@@ -1237,49 +1077,93 @@
       </a>
 
       <div class="masthead-controls">
-        <div class="segmented" role="group" aria-label="Filter sections">
-          <button type="button" data-view="all" aria-pressed="true" onclick="setView('all')">Overview</button>
-          <button type="button" data-view="queue" aria-pressed="false" onclick="setView('queue')">Dispatch queue</button>
-          <button type="button" data-view="reviews" aria-pressed="false" onclick="setView('reviews')">Peer reviews</button>
-          <button type="button" data-view="inbox" aria-pressed="false" onclick="setView('inbox')">Inbox</button>
-          <button type="button" data-view="locks" aria-pressed="false" onclick="setView('locks')">Scope locks</button>
+        <div class="segmented" role="group" aria-label="Choose view">
+          <button type="button" data-mode="simple" aria-pressed="true" onclick="setAppMode('simple')">Simple home</button>
+          <button type="button" data-mode="technical" aria-pressed="false" onclick="setAppMode('technical')">Technical details</button>
         </div>
-
-        <select id="workspaceFilter" class="workspace-select" aria-label="Filter by workspace">
-          <option value="all">All workspaces</option>
-        </select>
-
-        <button type="button" id="dispatchTrigger" class="btn-dispatch" popovertarget="dispatchPanel">+ Dispatch</button>
-        <div id="dispatchPanel" popover="auto" class="action-popover">
-          <button type="button" onclick="triggerAction('checkinDialog')">Check in agent</button>
-          <button type="button" onclick="triggerAction('taskDialog')">Queue workflow task</button>
-          <button type="button" onclick="triggerAction('claimDialog')">Claim file scope</button>
-          <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
-          <button type="button" onclick="triggerAction('messageDialog')">Post inbox note</button>
-          <button type="button" onclick="triggerAction('probeDialog')">Probe local model</button>
-          <hr />
-          <button type="button" onclick="triggerAction('connectDialog')">Connect agents (MCP &amp; CLI)</button>
-          <button type="button" onclick="closeDispatchPanel(); loadDemo();">Load sample fleet</button>
-        </div>
+        <button type="button" class="btn-primary" onclick="openModal('taskDialog')">+ Add task</button>
       </div>
     </div>
   </header>
 
-  <main class="shell">
-    <section class="desk-header">
-      <h1>Multi-agent dispatch desk</h1>
-      <div class="desk-summary tabular">
-        <span><strong id="statActiveAgents">0</strong> active agents (<span id="statLowQuota">0</span> low quota)</span>
-        <span><strong id="statQueuedTasks">0</strong> queued · <strong id="statWaitingTasks">0</strong> waiting · <strong id="statAssignedTasks">0</strong> assigned</span>
-        <span><strong id="statActiveClaims">0</strong> scope locks</span>
-        <span><strong id="statPendingReviews">0</strong> awaiting review</span>
-        <span><strong id="statConflicts">0</strong> overlaps blocked</span>
+  <!-- SIMPLE HOME VIEW (Everyday plain-English mode) -->
+  <main class="shell" id="simpleView">
+    <section class="page-header">
+      <h1>Your AI team</h1>
+      <div class="summary-line tabular" id="simpleSummary">Loading your assistants...</div>
+    </section>
+
+    <section id="simpleAttention" class="attention-strip hidden" aria-live="polite">
+      <ul id="simpleAttentionList" class="attention-items"></ul>
+    </section>
+
+    <!-- 1. Leftover usage strip (click any assistant to inspect its running tasks) -->
+    <section class="sheet">
+      <div class="sheet-bar">
+        <h2>Leftover usage</h2>
+        <div class="inline-actions">
+          <button type="button" class="btn-link accent" onclick="openQwenModal()">Connect Qwen laptop</button>
+          <button type="button" class="btn-link" onclick="openModal('checkinDialog')">+ Add assistant</button>
+        </div>
+      </div>
+      <div class="sheet-helper">
+        Click any assistant below to see the tasks it is running, adjust its leftover usage, or move its work to another AI with more room.
+      </div>
+      <div class="fleet-grid" id="simpleAgentsGrid"></div>
+
+      <!-- Clicked Assistant Inspector -->
+      <div id="agentInspector" class="inspector-panel hidden" aria-live="polite"></div>
+    </section>
+
+    <!-- 2. Simple Task Queue & 1-Click Auto-Distribute -->
+    <section class="sheet">
+      <div class="sheet-bar">
+        <h2>Tasks</h2>
+        <div class="inline-actions">
+          <button type="button" class="btn-subtle" onclick="rebalanceLowQuota()">Offload low-usage AIs</button>
+          <button type="button" class="btn-primary" onclick="distributeWorkflow()">Distribute tasks automatically</button>
+        </div>
+      </div>
+      <div class="sheet-helper">
+        Simple tasks go to your free Qwen laptop first. Normal and complex tasks go to whichever AI has the most leftover usage.
+      </div>
+      <div class="ledger" id="simpleTasksList"></div>
+    </section>
+
+    <!-- 3. Ready for a second look (calm plain-English review section) -->
+    <section class="sheet" id="simpleReviewSection">
+      <div class="sheet-bar">
+        <h2>Finished work ready for a second look</h2>
+        <button type="button" class="btn-link" onclick="setAppMode('technical')">See Git diffs &amp; reports</button>
+      </div>
+      <div class="ledger" id="simpleReviewsList"></div>
+    </section>
+  </main>
+
+  <!-- TECHNICAL DETAILS VIEW (Developer / Power-user mode) -->
+  <main class="shell hidden" id="technicalView">
+    <section class="page-header">
+      <h1>Technical details</h1>
+      <div class="inline-actions">
+        <select id="workspaceFilter" class="workspace-select" aria-label="Filter by workspace">
+          <option value="all">All workspaces</option>
+        </select>
+        <button type="button" id="dispatchTrigger" class="btn-dark" popovertarget="dispatchPanel">+ Tools &amp; setup</button>
+        <div id="dispatchPanel" popover="auto" class="action-popover">
+          <button type="button" onclick="triggerAction('connectDialog')">Connect agents (MCP &amp; CLI)</button>
+          <button type="button" onclick="triggerAction('probeDialog')">Probe local LM Studio / Ollama</button>
+          <button type="button" onclick="triggerAction('claimDialog')">Lock a file scope</button>
+          <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
+          <button type="button" onclick="triggerAction('messageDialog')">Post agent inbox note</button>
+          <hr />
+          <button type="button" onclick="closeDispatchPanel(); loadDemo();">Reset sample fleet</button>
+        </div>
       </div>
     </section>
 
     <section class="filter-bar" aria-label="Search and view filters">
       <div class="search-group">
-        <input type="search" id="searchInput" class="search-input" placeholder="Search agents, tasks, handoffs, files, or notes..." aria-label="Search dispatch desk" />
+        <input type="search" id="searchInput" class="search-input" placeholder="Search tasks, handoffs, files, locks, notes, or logs..." aria-label="Search technical details" />
         <button type="button" id="clearSearchBtn" class="btn-link hidden" onclick="clearSearch()">Clear</button>
       </div>
       <div class="toggle-group">
@@ -1291,80 +1175,45 @@
           <input type="checkbox" id="hideDoneToggle" />
           Hide done tasks
         </label>
-        <button type="button" class="btn-link" onclick="openModal('connectDialog')">Connect agents</button>
+        <button type="button" class="btn-link" onclick="openModal('connectDialog')">MCP &amp; CLI setup</button>
       </div>
     </section>
 
-    <section id="attentionBanner" class="attention-strip hidden" aria-live="polite">
-      <div class="attention-head">
-        <h2 class="attention-title">Items needing attention</h2>
-        <div class="inline-actions">
-          <button type="button" class="btn-link accent" onclick="rebalanceLowQuota()">Rebalance low quota</button>
-          <button type="button" class="btn-link" onclick="distributeWorkflow()">Distribute queued tasks</button>
-        </div>
-      </div>
-      <ul id="attentionList" class="attention-items"></ul>
-    </section>
-
-    <!-- Fleet & Quota Bay Strip -->
-    <section class="fleet-sheet" id="fleetSection">
-      <div class="sheet-bar">
-        <h2>Checked-in fleet and remaining quota</h2>
-        <div class="sheet-actions">
-          <span class="fuel-meta tabular" id="agentsCount">0 agents</span>
-          <button type="button" class="btn-link" onclick="openModal('checkinDialog')">Check in agent</button>
-        </div>
-      </div>
-      <div class="fleet-grid" id="agentsList"></div>
-    </section>
-
-    <!-- Asymmetric Workbench -->
-    <section class="workbench" id="workbenchGrid">
+    <section class="workbench">
       <div class="column">
-        <!-- Dispatch Queue -->
-        <section class="sheet" id="queueSection">
+        <section class="sheet">
           <div class="sheet-bar">
-            <h2>Workflow dispatch queue</h2>
-            <div class="sheet-actions">
-              <button type="button" class="btn-link" onclick="openModal('taskDialog')">Add task</button>
-              <button type="button" class="btn-link" onclick="rebalanceLowQuota()">Rebalance low quota</button>
-              <button type="button" class="btn-primary" onclick="distributeWorkflow()">Auto-distribute by quota</button>
-            </div>
+            <h2>Peer reviews, Git diffs &amp; review.md</h2>
+            <span class="fuel-meta tabular" id="workCount">0 items</span>
           </div>
-          <div class="ledger" id="tasksList"></div>
+          <div class="ledger" id="techWorkList"></div>
         </section>
 
-        <!-- Peer Reviews -->
-        <section class="sheet" id="reviewsSection">
+        <section class="sheet">
           <div class="sheet-bar">
-            <h2>Work handoffs and peer review</h2>
-            <div class="sheet-actions">
-              <span class="fuel-meta tabular" id="workCount">0 items</span>
-              <button type="button" class="btn-link" onclick="openModal('workDialog')">Submit handoff</button>
-            </div>
+            <h2>Agent rate limits &amp; controls</h2>
+            <button type="button" class="btn-link" onclick="openModal('checkinDialog')">Check in agent</button>
           </div>
-          <div class="ledger" id="workList"></div>
+          <div class="ledger" id="techAgentsList"></div>
         </section>
       </div>
 
       <div class="column">
-        <!-- Active Scope Locks -->
-        <section class="sheet" id="locksSection">
+        <section class="sheet">
           <div class="sheet-bar">
-            <h2>Active scope locks</h2>
-            <div class="sheet-actions">
+            <h2>Active file scope locks</h2>
+            <div class="inline-actions">
               <span class="fuel-meta tabular" id="claimsCount">0 locks</span>
-              <button type="button" class="btn-link" onclick="openModal('claimDialog')">Claim scope</button>
+              <button type="button" class="btn-link" onclick="openModal('claimDialog')">Lock scope</button>
             </div>
           </div>
           <div class="ledger" id="claimsList"></div>
         </section>
 
-        <!-- Persistent Agent Inbox -->
-        <section class="sheet" id="inboxSection">
+        <section class="sheet">
           <div class="sheet-bar">
-            <h2>Agent inbox and notes</h2>
-            <div class="sheet-actions">
+            <h2>Agent inbox &amp; @mentions</h2>
+            <div class="inline-actions">
               <span class="fuel-meta tabular" id="messagesCount">0 notes</span>
               <button type="button" class="btn-link" onclick="openModal('messageDialog')">Post note</button>
             </div>
@@ -1372,10 +1221,9 @@
           <div class="ledger" id="messagesList"></div>
         </section>
 
-        <!-- Live Relay Activity -->
-        <section class="sheet" id="activitySection">
+        <section class="sheet">
           <div class="sheet-bar">
-            <h2>Relay log</h2>
+            <h2>Relay activity log</h2>
             <span class="fuel-meta tabular" id="activityCount">Latest 0</span>
           </div>
           <div class="ledger" id="activityList"></div>
@@ -1385,11 +1233,14 @@
   </main>
 
   <footer class="desk-footer">
-    <span>AgentRelay local coordination hub · Shared SQLite WAL store for MCP, CLI, and REST agents</span>
-    <span id="connectionStatus" class="tabular">Syncing stream...</span>
+    <span>
+      AgentRelay ·
+      <button type="button" class="btn-link" id="footerModeToggle" onclick="toggleAppMode()">Open Technical details (scope locks, Git diffs, MCP setup)</button>
+    </span>
+    <span id="connectionStatus" class="tabular">Connected</span>
   </footer>
 
-  <!-- Accessible Notifications Region (Popover API manual toast + ariaNotify fallback live region) -->
+  <!-- Accessible Notifications Region -->
   <div role="region" aria-label="Notifications">
     <div id="toastPopover" popover="manual" class="toast-popover">
       <span id="toastText"></span>
@@ -1399,28 +1250,272 @@
     <div id="srAnnouncer" class="visually-hidden" aria-live="polite"></div>
   </div>
 
-  <!-- Live agent & recipient datalists for smart autocomplete -->
   <datalist id="agentOptions"></datalist>
   <datalist id="recipientOptions"></datalist>
 
-  <!-- Connect Your Agents Dialog (1-click copy MCP & CLI setup) -->
+  <!-- Simple Add Task Dialog -->
+  <dialog id="taskDialog" closedby="any" aria-labelledby="taskHeading">
+    <form onsubmit="submitTask(event)">
+      <div class="modal-head">
+        <h1 id="taskHeading">Add a task</h1>
+        <button type="button" class="btn-link" onclick="closeModal('taskDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="taskError"></div>
+        <div class="field">
+          <label for="tk-title">What needs to be done?</label>
+          <input id="tk-title" name="title" required autofocus placeholder="e.g. Summarize my meeting notes or build login page" />
+        </div>
+        <div class="field">
+          <label for="tk-desc">Details (optional)</label>
+          <textarea id="tk-desc" name="description" rows="2" placeholder="Any extra context or notes"></textarea>
+        </div>
+        <div class="field">
+          <label>How hard is this task?</label>
+          <div class="difficulty-grid">
+            <label class="difficulty-option">
+              <span class="difficulty-title"><input type="radio" name="complexity" value="light" checked /> Simple</span>
+              <span class="difficulty-desc">Goes straight to your free Qwen laptop</span>
+            </label>
+            <label class="difficulty-option">
+              <span class="difficulty-title"><input type="radio" name="complexity" value="medium" /> Normal</span>
+              <span class="difficulty-desc">Goes to the AI with the most usage left</span>
+            </label>
+            <label class="difficulty-option">
+              <span class="difficulty-title"><input type="radio" name="complexity" value="heavy" /> Complex</span>
+              <span class="difficulty-desc">Uses your strongest available AI</span>
+            </label>
+          </div>
+        </div>
+        <label class="toggle-label">
+          <input type="checkbox" id="tk-auto-assign" checked />
+          Assign automatically right away
+        </label>
+
+        <details class="adv-fold">
+          <summary>Advanced options (optional)</summary>
+          <div class="adv-fold-body">
+            <div class="field-row">
+              <div class="field">
+                <label for="tk-role">Preferred specialty</label>
+                <input id="tk-role" name="requiredRole" placeholder="backend, frontend, reviewer" />
+              </div>
+              <div class="field">
+                <label for="tk-prio">Priority</label>
+                <select id="tk-prio" name="priority">
+                  <option value="low">Low</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="high">High</option>
+                  <option value="urgent">Urgent</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="tk-deps">Wait until another item finishes</label>
+                <select id="tk-deps" name="dependsOn">
+                  <option value="">Start immediately</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="tk-scopes">Files to lock (optional)</label>
+                <input id="tk-scopes" name="scopes" placeholder="src/page.tsx" />
+              </div>
+            </div>
+            <input type="hidden" name="workspace" value="acme-webapp" />
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('taskDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Add task</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Friendly Update Usage Modal (with Slider) -->
+  <dialog id="usageDialog" closedby="any" aria-labelledby="usageHeading">
+    <form onsubmit="submitUsage(event)">
+      <div class="modal-head">
+        <h1 id="usageHeading">Update leftover usage</h1>
+        <button type="button" class="btn-link" onclick="closeModal('usageDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="usageError"></div>
+        <input type="hidden" name="agentId" id="usageAgentId" />
+        <p class="row-body" id="usageTargetInfo"></p>
+
+        <label class="toggle-label">
+          <input type="checkbox" id="us-unlimited" onchange="toggleUnlimitedInput(this.checked)" />
+          This assistant is free / unlimited (like a local Qwen laptop)
+        </label>
+
+        <div class="field" id="us-slider-wrap">
+          <label for="us-slider">How much usage is left?</label>
+          <div class="slider-row">
+            <input id="us-slider" type="range" min="0" max="100" step="1" value="75" oninput="syncSliderToNum(this.value)" />
+            <span class="slider-val tabular" id="us-slider-label">75%</span>
+          </div>
+          <input id="us-pct" name="quotaRemainingPct" type="hidden" value="75" />
+        </div>
+
+        <input type="hidden" name="quotaUnit" id="us-unit" value="percent" />
+        <input type="hidden" name="costTier" id="us-tier" value="medium" />
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('usageDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add Assistant Dialog -->
+  <dialog id="checkinDialog" closedby="any" aria-labelledby="checkinHeading">
+    <form onsubmit="submitCheckin(event)">
+      <div class="modal-head">
+        <h1 id="checkinHeading">Add an AI assistant</h1>
+        <button type="button" class="btn-link" onclick="closeModal('checkinDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="checkinError"></div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ci-name">Name</label>
+            <input id="ci-name" name="name" required autofocus placeholder="e.g. Claude, ChatGPT, My Qwen Laptop" />
+          </div>
+          <div class="field">
+            <label for="ci-provider">App or service</label>
+            <input id="ci-provider" name="provider" value="claude-code" placeholder="claude, cursor, lm-studio" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ci-quota">Leftover usage (%)</label>
+            <input id="ci-quota" name="quotaRemainingPct" type="number" min="0" max="100" value="100" />
+          </div>
+          <div class="field">
+            <label for="ci-cost">Plan type</label>
+            <select id="ci-cost" name="costTier">
+              <option value="free">Free / local (gets simple tasks first)</option>
+              <option value="medium" selected>Standard paid subscription</option>
+              <option value="high">Flagship / limited subscription</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ci-task">What is it focused on? (optional)</label>
+          <input id="ci-task" name="currentTask" placeholder="Available for new tasks" />
+        </div>
+        <input type="hidden" name="workspace" value="acme-webapp" />
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('checkinDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Add assistant</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Connect Qwen Laptop / Local Model Dialog -->
+  <dialog id="probeDialog" closedby="any" aria-labelledby="probeHeading">
+    <form onsubmit="submitProbeLocal(event)">
+      <div class="modal-head">
+        <h1 id="probeHeading">Connect your Qwen laptop</h1>
+        <button type="button" class="btn-link" onclick="closeModal('probeDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="probeError"></div>
+        <p class="row-body">Check if LM Studio or Ollama is reachable on your network and automatically add it as your free assistant for all simple tasks.</p>
+        <div class="field">
+          <label for="pr-url">Laptop server address</label>
+          <input id="pr-url" name="url" required autofocus value="http://192.168.1.109:1235" placeholder="http://192.168.1.109:1235" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="pr-name">Display name</label>
+            <input id="pr-name" name="name" value="Qwen Laptop (Free)" required />
+          </div>
+          <div class="field">
+            <label for="pr-provider">Local app</label>
+            <select id="pr-provider" name="provider">
+              <option value="lm-studio" selected>LM Studio</option>
+              <option value="ollama">Ollama</option>
+            </select>
+          </div>
+        </div>
+        <input type="hidden" name="agentId" value="qwen-local" />
+        <input type="hidden" name="role" value="general" />
+        <input type="hidden" name="workspace" value="acme-webapp" />
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('probeDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Test &amp; connect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Quick Review / Second Look Dialog -->
+  <dialog id="reviewDialog" closedby="any" aria-labelledby="reviewHeading">
+    <form onsubmit="submitReview(event)">
+      <div class="modal-head">
+        <h1 id="reviewHeading">Review finished work</h1>
+        <button type="button" class="btn-link" onclick="closeModal('reviewDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="reviewError"></div>
+        <input type="hidden" name="workItemId" id="reviewWorkItemId" />
+        <p class="row-body" id="reviewTargetInfo"></p>
+        <div class="field-row">
+          <div class="field">
+            <label for="rv-agent">Who is checking this?</label>
+            <select id="rv-agent" name="reviewerAgentId" required autofocus></select>
+          </div>
+          <div class="field">
+            <label for="rv-verdict">Decision</label>
+            <select id="rv-verdict" name="verdict">
+              <option value="approved">Looks good — approve</option>
+              <option value="changes_requested">Needs a few fixes</option>
+              <option value="comment">Just leave a note</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="rv-notes">Notes</label>
+          <textarea id="rv-notes" name="notes" rows="3" required placeholder="What looks good or needs fixing?"></textarea>
+        </div>
+        <div class="field">
+          <label for="rv-missing">Anything missed? (optional, one per line)</label>
+          <textarea id="rv-missing" name="missingItems" rows="2" placeholder="Optional list of items to fix"></textarea>
+        </div>
+        <label class="toggle-label">
+          <input type="checkbox" id="rv-human" name="humanOverride" />
+          Human override (unlocks capped review loops)
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('reviewDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Save review</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Technical Dialogs (Connect MCP, Lock Scope, Submit Handoff, Inbox Note, Export review.md) -->
   <dialog id="connectDialog" closedby="any" aria-labelledby="connectHeading">
     <div class="modal-head">
-      <h1 id="connectHeading">Connect your AI agents</h1>
+      <h1 id="connectHeading">Connect agents (MCP &amp; CLI)</h1>
       <button type="button" class="btn-link" onclick="closeModal('connectDialog')">Close</button>
     </div>
     <div class="modal-body">
-      <p class="row-body">Add AgentRelay as an MCP server in Antigravity, Claude Code, Cursor, or Codex so all your agents share one live board and database.</p>
+      <p class="row-body">Paste this into your MCP config (Antigravity, Claude Code, Cursor, Codex) so your agents update this board automatically.</p>
       <div class="field">
         <div class="snippet-head">
-          <label for="mcpSnippet">1. MCP config (mcp_config.json)</label>
+          <label for="mcpSnippet">MCP config JSON</label>
           <button type="button" class="btn-link accent" onclick="copySnippet('mcpSnippet', this)">Copy JSON</button>
         </div>
         <pre id="mcpSnippet" class="code-snippet"></pre>
       </div>
       <div class="field">
         <div class="snippet-head">
-          <label for="cliSnippet">2. Auto-add agent rules &amp; Git pre-commit guardrail</label>
+          <label for="cliSnippet">Add project rules &amp; Git pre-commit guardrail</label>
           <button type="button" class="btn-link accent" onclick="copySnippet('cliSnippet', this)">Copy CLI</button>
         </div>
         <pre id="cliSnippet" class="code-snippet"></pre>
@@ -1431,211 +1526,10 @@
     </div>
   </dialog>
 
-  <!-- Check-In Dialog -->
-  <dialog id="checkinDialog" closedby="any" aria-labelledby="checkinHeading">
-    <form onsubmit="submitCheckin(event)">
-      <div class="modal-head">
-        <h1 id="checkinHeading">Check in agent</h1>
-        <button type="button" class="btn-link" onclick="closeModal('checkinDialog')">Close</button>
-      </div>
-      <div class="modal-body">
-        <div class="error-banner" id="checkinError"></div>
-        <div class="field-row">
-          <div class="field">
-            <label for="ci-agentId">Agent ID</label>
-            <input id="ci-agentId" name="agentId" required autofocus placeholder="claude-backend" />
-          </div>
-          <div class="field">
-            <label for="ci-name">Display name</label>
-            <input id="ci-name" name="name" placeholder="Claude Code (Backend)" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="ci-provider">Provider or tool</label>
-            <input id="ci-provider" name="provider" value="claude-code" placeholder="claude-code, cursor, antigravity" />
-          </div>
-          <div class="field">
-            <label for="ci-role">Role</label>
-            <input id="ci-role" name="role" value="general" placeholder="backend, frontend, reviewer, docs" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="ci-quota">Remaining quota (%)</label>
-            <input id="ci-quota" name="quotaRemainingPct" type="number" min="0" max="100" step="1" placeholder="75" />
-          </div>
-          <div class="field">
-            <label for="ci-cost">Cost tier</label>
-            <select id="ci-cost" name="costTier">
-              <option value="free">Free (local or unlimited)</option>
-              <option value="low">Low</option>
-              <option value="medium" selected>Medium</option>
-              <option value="high">High (flagship cloud)</option>
-            </select>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="ci-caps">Capabilities (comma-separated)</label>
-            <input id="ci-caps" name="capabilities" placeholder="backend, tests, security" />
-          </div>
-          <div class="field">
-            <label for="ci-ws">Workspace</label>
-            <input id="ci-ws" name="workspace" value="default" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="ci-task">Current task</label>
-          <input id="ci-task" name="currentTask" placeholder="What is this agent working on right now?" />
-        </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('checkinDialog')">Cancel</button>
-        <button type="submit" class="btn-primary">Check in</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Update Usage Dialog -->
-  <dialog id="usageDialog" closedby="any" aria-labelledby="usageHeading">
-    <form onsubmit="submitUsage(event)">
-      <div class="modal-head">
-        <h1 id="usageHeading">Report remaining quota</h1>
-        <button type="button" class="btn-link" onclick="closeModal('usageDialog')">Close</button>
-      </div>
-      <div class="modal-body">
-        <div class="error-banner" id="usageError"></div>
-        <input type="hidden" name="agentId" id="usageAgentId" />
-        <p class="row-body" id="usageTargetInfo"></p>
-        <div class="field-row">
-          <div class="field">
-            <label for="us-pct">Remaining quota (%)</label>
-            <input id="us-pct" name="quotaRemainingPct" type="number" min="0" max="100" step="0.5" autofocus placeholder="0 to 100" />
-          </div>
-          <div class="field">
-            <label for="us-unit">Quota unit</label>
-            <select id="us-unit" name="quotaUnit">
-              <option value="percent">Percent</option>
-              <option value="requests">Requests</option>
-              <option value="tokens">Tokens</option>
-              <option value="credits">Credits</option>
-              <option value="unlimited">Unlimited (local/free)</option>
-            </select>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="us-used">Used (optional)</label>
-            <input id="us-used" name="quotaUsed" type="number" min="0" step="any" placeholder="42" />
-          </div>
-          <div class="field">
-            <label for="us-limit">Limit (optional)</label>
-            <input id="us-limit" name="quotaLimit" type="number" min="0" step="any" placeholder="50" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="us-tier">Cost tier</label>
-          <select id="us-tier" name="costTier">
-            <option value="free">Free</option>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-          </select>
-        </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('usageDialog')">Cancel</button>
-        <button type="submit" class="btn-primary">Save quota</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Queue Task Dialog -->
-  <dialog id="taskDialog" closedby="any" aria-labelledby="taskHeading">
-    <form onsubmit="submitTask(event)">
-      <div class="modal-head">
-        <h1 id="taskHeading">Queue workflow task</h1>
-        <button type="button" class="btn-link" onclick="closeModal('taskDialog')">Close</button>
-      </div>
-      <div class="modal-body">
-        <div class="error-banner" id="taskError"></div>
-        <div class="field">
-          <label for="tk-title">Task title</label>
-          <input id="tk-title" name="title" required autofocus placeholder="Write integration tests for rate limiter" />
-        </div>
-        <div class="field">
-          <label for="tk-desc">Description</label>
-          <textarea id="tk-desc" name="description" rows="2" placeholder="Describe expected behavior and edge cases"></textarea>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="tk-role">Preferred role</label>
-            <input id="tk-role" name="requiredRole" placeholder="backend, frontend, reviewer, docs" />
-          </div>
-          <div class="field">
-            <label for="tk-ws">Workspace</label>
-            <input id="tk-ws" name="workspace" value="default" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="tk-comp">Complexity</label>
-            <select id="tk-comp" name="complexity">
-              <option value="light">Light (~5% usage, prefers local/free)</option>
-              <option value="medium" selected>Medium (~15% usage)</option>
-              <option value="heavy">Heavy (~30% usage, prefers flagship)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="tk-prio">Priority</label>
-            <select id="tk-prio" name="priority">
-              <option value="low">Low</option>
-              <option value="normal" selected>Normal</option>
-              <option value="high">High</option>
-              <option value="urgent">Urgent</option>
-            </select>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="tk-caps">Required capabilities</label>
-            <input id="tk-caps" name="requiredCapabilities" placeholder="tests, security" />
-          </div>
-          <div class="field">
-            <label for="tk-scopes">Scopes to auto-claim</label>
-            <input id="tk-scopes" name="scopes" placeholder="test/auth.test.ts" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="tk-deps">Wait for prerequisite (optional baton-passing)</label>
-            <select id="tk-deps" name="dependsOn">
-              <option value="">None (start queued immediately)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="tk-round">Iteration round (steps down effort on fixes)</label>
-            <select id="tk-round" name="roundNumber">
-              <option value="1" selected>Round 1 (initial build)</option>
-              <option value="2">Round 2 (fix pass, steps down effort)</option>
-              <option value="3">Round 3 (final polish pass)</option>
-            </select>
-          </div>
-        </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('taskDialog')">Cancel</button>
-        <button type="submit" class="btn-primary">Add to queue</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Claim Scope Dialog -->
   <dialog id="claimDialog" closedby="any" aria-labelledby="claimHeading">
     <form onsubmit="submitClaim(event)">
       <div class="modal-head">
-        <h1 id="claimHeading">Claim file or task scope</h1>
+        <h1 id="claimHeading">Lock a file scope</h1>
         <button type="button" class="btn-link" onclick="closeModal('claimDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1647,16 +1541,16 @@
           </div>
           <div class="field">
             <label for="cl-ws">Workspace</label>
-            <input id="cl-ws" name="workspace" value="default" />
+            <input id="cl-ws" name="workspace" value="acme-webapp" />
           </div>
         </div>
         <div class="field">
-          <label for="cl-scope">Scope (path, glob, or task:name)</label>
-          <input id="cl-scope" name="scope" required placeholder="src/auth/** or src/api/users.ts" />
+          <label for="cl-scope">File path or glob</label>
+          <input id="cl-scope" name="scope" required placeholder="src/auth/**" />
         </div>
         <div class="field">
           <label for="cl-reason">Reason</label>
-          <input id="cl-reason" name="reason" placeholder="Why is this agent locking this territory?" />
+          <input id="cl-reason" name="reason" placeholder="Editing auth files" />
         </div>
       </div>
       <div class="modal-foot">
@@ -1666,23 +1560,22 @@
     </form>
   </dialog>
 
-  <!-- Submit Work Dialog -->
   <dialog id="workDialog" closedby="any" aria-labelledby="workHeading">
     <form onsubmit="submitWork(event)">
       <div class="modal-head">
-        <h1 id="workHeading">Submit work handoff</h1>
+        <h1 id="workHeading">Submit finished work</h1>
         <button type="button" class="btn-link" onclick="closeModal('workDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="workError"></div>
         <div class="field-row">
           <div class="field">
-            <label for="wk-agent">Author agent</label>
+            <label for="wk-agent">Assistant</label>
             <input id="wk-agent" name="agentId" list="agentOptions" required autofocus placeholder="Pick or type agent ID" />
           </div>
           <div class="field">
             <label for="wk-ws">Workspace</label>
-            <input id="wk-ws" name="workspace" value="default" />
+            <input id="wk-ws" name="workspace" value="acme-webapp" />
           </div>
         </div>
         <div class="field">
@@ -1694,16 +1587,8 @@
           <textarea id="wk-summary" name="summary" rows="3" required placeholder="What changed and how it works"></textarea>
         </div>
         <div class="field">
-          <label for="wk-files">Touched files (comma-separated)</label>
-          <input id="wk-files" name="files" placeholder="src/auth/token.ts, src/auth/routes.ts" />
-        </div>
-        <div class="field">
-          <label for="wk-checks">Checks and tests run</label>
-          <input id="wk-checks" name="checksRun" placeholder="npm test passed (42/42), build clean" />
-        </div>
-        <div class="field">
-          <label for="wk-open">Open questions or follow-ups</label>
-          <input id="wk-open" name="openQuestions" placeholder="Anything another agent should verify?" />
+          <label for="wk-files">Changed files (optional, comma-separated)</label>
+          <input id="wk-files" name="files" placeholder="src/auth/token.ts" />
         </div>
       </div>
       <div class="modal-foot">
@@ -1713,7 +1598,6 @@
     </form>
   </dialog>
 
-  <!-- Post Inbox Message Dialog -->
   <dialog id="messageDialog" closedby="any" aria-labelledby="messageHeading">
     <form onsubmit="submitMessage(event)">
       <div class="modal-head">
@@ -1724,131 +1608,31 @@
         <div class="error-banner" id="messageError"></div>
         <div class="field-row">
           <div class="field">
-            <label for="ms-from">From (agent or user)</label>
+            <label for="ms-from">From</label>
             <input id="ms-from" name="fromAgentId" list="agentOptions" value="user" required />
           </div>
           <div class="field">
-            <label for="ms-to">To (agent, role, or all)</label>
-            <input id="ms-to" name="to" list="recipientOptions" value="all" required placeholder="claude-backend, role:frontend, or all" />
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="ms-subject">Subject</label>
-            <input id="ms-subject" name="subject" autofocus placeholder="API contract or follow-up note" />
-          </div>
-          <div class="field">
-            <label for="ms-ws">Workspace</label>
-            <input id="ms-ws" name="workspace" value="default" />
+            <label for="ms-to">To</label>
+            <input id="ms-to" name="to" list="recipientOptions" value="all" required />
           </div>
         </div>
         <div class="field">
-          <label for="ms-body">Message (use @agent-id to mention teammates)</label>
-          <textarea id="ms-body" name="body" rows="3" required placeholder="Hey @claude-backend, please note..."></textarea>
+          <label for="ms-subject">Subject</label>
+          <input id="ms-subject" name="subject" autofocus placeholder="Quick handoff note" />
         </div>
         <div class="field">
-          <label for="ms-rel">Related task or handoff ID (optional)</label>
-          <input id="ms-rel" name="relatedId" placeholder="tsk_... or wrk_..." />
+          <label for="ms-body">Message</label>
+          <textarea id="ms-body" name="body" rows="3" required placeholder="Use @name to tag an assistant"></textarea>
         </div>
+        <input type="hidden" name="workspace" value="acme-webapp" />
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('messageDialog')">Cancel</button>
-        <button type="submit" class="btn-primary">Post note</button>
+        <button type="submit" class="btn-primary">Send note</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Probe Local Model Dialog -->
-  <dialog id="probeDialog" closedby="any" aria-labelledby="probeHeading">
-    <form onsubmit="submitProbeLocal(event)">
-      <div class="modal-head">
-        <h1 id="probeHeading">Probe local model server</h1>
-        <button type="button" class="btn-link" onclick="closeModal('probeDialog')">Close</button>
-      </div>
-      <div class="modal-body">
-        <div class="error-banner" id="probeError"></div>
-        <p class="row-body">Ping a local LM Studio or Ollama endpoint to register it automatically as an unlimited, free-tier agent.</p>
-        <div class="field">
-          <label for="pr-url">Server URL</label>
-          <input id="pr-url" name="url" required autofocus placeholder="http://127.0.0.1:1234" />
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="pr-agent">Agent ID</label>
-            <input id="pr-agent" name="agentId" value="local-llm" required />
-          </div>
-          <div class="field">
-            <label for="pr-provider">Provider</label>
-            <select id="pr-provider" name="provider">
-              <option value="lm-studio" selected>LM Studio (/v1/models)</option>
-              <option value="ollama">Ollama (/api/tags)</option>
-            </select>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="pr-role">Role</label>
-            <input id="pr-role" name="role" value="docs" />
-          </div>
-          <div class="field">
-            <label for="pr-ws">Workspace</label>
-            <input id="pr-ws" name="workspace" value="default" />
-          </div>
-        </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('probeDialog')">Cancel</button>
-        <button type="submit" class="btn-primary">Probe server</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Peer Review Dialog -->
-  <dialog id="reviewDialog" closedby="any" aria-labelledby="reviewHeading">
-    <form onsubmit="submitReview(event)">
-      <div class="modal-head">
-        <h1 id="reviewHeading">Submit peer review</h1>
-        <button type="button" class="btn-link" onclick="closeModal('reviewDialog')">Close</button>
-      </div>
-      <div class="modal-body">
-        <div class="error-banner" id="reviewError"></div>
-        <input type="hidden" name="workItemId" id="reviewWorkItemId" />
-        <p class="row-body" id="reviewTargetInfo"></p>
-        <div class="field-row">
-          <div class="field">
-            <label for="rv-agent">Reviewer agent (author excluded)</label>
-            <select id="rv-agent" name="reviewerAgentId" required autofocus></select>
-          </div>
-          <div class="field">
-            <label for="rv-verdict">Verdict</label>
-            <select id="rv-verdict" name="verdict">
-              <option value="approved">Approved</option>
-              <option value="changes_requested">Changes requested</option>
-              <option value="comment">Comment</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="rv-notes">Review notes</label>
-          <textarea id="rv-notes" name="notes" rows="3" required placeholder="What did you verify, and what needs attention?"></textarea>
-        </div>
-        <div class="field">
-          <label for="rv-missing">Missed items or gaps (one per line)</label>
-          <textarea id="rv-missing" name="missingItems" rows="3" placeholder="Optional: list anything untested or omitted"></textarea>
-        </div>
-        <label class="toggle-label">
-          <input type="checkbox" id="rv-human" name="humanOverride" />
-          Human override (resolves capped 3-round escalations)
-        </label>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('reviewDialog')">Cancel</button>
-        <button type="submit" class="btn-primary">Post review</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Export review.md Dialog -->
   <dialog id="reviewExportDialog" closedby="any" aria-labelledby="reviewExportHeading">
     <div class="modal-head">
       <h1 id="reviewExportHeading">Export review.md</h1>
@@ -1870,15 +1654,15 @@
   </dialog>
 
   <script type="module">
-    // Conditional Popover polyfill only when native support is missing
     if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
       import('https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js');
     }
   </script>
 
   <script>
+    let appMode = 'simple';
     let currentWorkspace = 'all';
-    let currentView = 'all';
+    let selectedAgentId = null;
     let latestBoard = null;
     let searchQuery = '';
     let hideOffline = false;
@@ -1894,37 +1678,43 @@
       ? new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
       : null;
 
-    const STATUS_LABELS = {
-      waiting: 'Waiting',
-      queued: 'Queued',
-      assigned: 'Assigned',
-      in_progress: 'In progress',
+    const SIMPLE_STATUS = {
+      waiting: 'Waiting on another task',
+      queued: 'Ready to assign',
+      assigned: 'Working on it',
+      in_progress: 'Working on it',
       done: 'Done',
-      blocked: 'Blocked',
-      pending_review: 'Awaiting review',
-      changes_requested: 'Changes requested',
-      needs_human: 'Needs human',
+      blocked: 'Paused',
+      pending_review: 'Needs a second look',
+      changes_requested: 'Needs fixes',
+      needs_human: 'Needs your decision',
       approved: 'Approved',
-      completed: 'Completed',
-      comment: 'Comment',
+      completed: 'Done',
+      comment: 'Note',
+    };
+
+    const DIFFICULTY_LABELS = {
+      light: 'Simple · Free Qwen first',
+      medium: 'Normal',
+      heavy: 'Complex',
     };
 
     const EVENT_LABELS = {
-      check_in: 'Check in',
-      check_out: 'Check out',
-      usage_updated: 'Quota update',
-      low_quota_alert: 'Low quota',
-      rate_limited: 'Rate limited',
-      claim: 'Scope locked',
-      release: 'Scope released',
+      check_in: 'Online',
+      check_out: 'Paused',
+      usage_updated: 'Usage updated',
+      low_quota_alert: 'Running low',
+      rate_limited: 'Limit hit',
+      claim: 'File locked',
+      release: 'File unlocked',
       conflict_blocked: 'Overlap blocked',
-      task_created: 'Task queued',
-      task_unlocked: 'Baton passed',
-      task_distributed: 'Task routed',
+      task_created: 'Task added',
+      task_unlocked: 'Unlocked',
+      task_distributed: 'Task assigned',
       task_updated: 'Task updated',
-      work_submitted: 'Handoff posted',
-      review_submitted: 'Peer review',
-      human_escalation: 'Human escalation',
+      work_submitted: 'Work finished',
+      review_submitted: 'Reviewed',
+      human_escalation: 'Needs human',
       message_posted: 'Inbox note',
     };
 
@@ -1937,23 +1727,17 @@
         .replace(/'/g, '&#39;');
     }
 
-    function formatRelativeSeconds(deltaSec) {
-      if (rtf) {
-        const abs = Math.abs(deltaSec);
-        if (abs < 60) return rtf.format(Math.trunc(deltaSec), 'second');
-        if (abs < 3600) return rtf.format(Math.trunc(deltaSec / 60), 'minute');
-        if (abs < 86400) return rtf.format(Math.trunc(deltaSec / 3600), 'hour');
-        return rtf.format(Math.trunc(deltaSec / 86400), 'day');
-      }
-      const abs = Math.abs(Math.trunc(deltaSec));
-      const unit = abs < 60 ? `${abs}s` : abs < 3600 ? `${Math.floor(abs / 60)}m` : `${Math.floor(abs / 3600)}h`;
-      return deltaSec < 0 ? `${unit} ago` : `in ${unit}`;
-    }
-
     function timeAgo(iso) {
       if (!iso) return '';
       const diffSec = Math.min(0, -Math.floor((Date.now() - Date.parse(iso)) / 1000));
-      return formatRelativeSeconds(diffSec);
+      if (rtf) {
+        const abs = Math.abs(diffSec);
+        if (abs < 60) return rtf.format(Math.trunc(diffSec), 'second');
+        if (abs < 3600) return rtf.format(Math.trunc(diffSec / 60), 'minute');
+        if (abs < 86400) return rtf.format(Math.trunc(diffSec / 3600), 'hour');
+        return rtf.format(Math.trunc(diffSec / 86400), 'day');
+      }
+      return 'just now';
     }
 
     function timeUntil(iso) {
@@ -1965,12 +1749,48 @@
       return `${Math.round(diffSec / 360) / 10}h`;
     }
 
-    // Reliable probe for discrete display transition support (for top-layer exit animation fallback)
+    function setAppMode(mode) {
+      appMode = mode;
+      document.getElementById('simpleView').classList.toggle('hidden', mode !== 'simple');
+      document.getElementById('technicalView').classList.toggle('hidden', mode !== 'technical');
+      document.querySelectorAll('.segmented button[data-mode]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', btn.dataset.mode === mode ? 'true' : 'false');
+      });
+      document.getElementById('footerModeToggle').textContent =
+        mode === 'simple'
+          ? 'Open Technical details (scope locks, Git diffs, MCP setup)'
+          : 'Back to Simple home';
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
+    function toggleAppMode() {
+      setAppMode(appMode === 'simple' ? 'technical' : 'simple');
+    }
+
+    function selectAgent(agentId) {
+      selectedAgentId = selectedAgentId === agentId ? null : agentId;
+      if (latestBoard) renderSimpleView(latestBoard);
+    }
+
+    function getMostAvailableAgent(excludeAgentId, complexity = 'medium') {
+      const agents = (latestBoard?.agents || []).filter(
+        (a) => (a.status === 'active' || a.status === 'idle') && a.id !== excludeAgentId
+      );
+      if (!agents.length) return null;
+      const scored = [...agents].sort((a, b) => {
+        const aFree = a.quotaUnit === 'unlimited' || a.costTier === 'free';
+        const bFree = b.quotaUnit === 'unlimited' || b.costTier === 'free';
+        if (complexity === 'light' && aFree !== bFree) return aFree ? -1 : 1;
+        const aPct = a.quotaUnit === 'unlimited' ? 100 : (a.quotaRemainingPct ?? 50);
+        const bPct = b.quotaUnit === 'unlimited' ? 100 : (b.quotaRemainingPct ?? 50);
+        return bPct - aPct;
+      });
+      return scored[0];
+    }
+
     function canTransitionDisplay() {
       if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
-      if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
-        return false;
-      }
+      if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) return false;
       const probe = document.createElement('div');
       probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
       document.body.appendChild(probe);
@@ -2002,14 +1822,12 @@
       dialog.close();
     }
 
-    // Light-dismiss fallback for browsers without <dialog closedby="any"> + animated cancel routing
     function initDialogs() {
       const needsClosedByFallback = !('closedBy' in HTMLDialogElement.prototype);
       const isOutside = (e, dialog) => {
         const r = dialog.getBoundingClientRect();
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
       };
-
       for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
         dialog.addEventListener('cancel', (event) => {
           if (!supportsTopLayerExit()) {
@@ -2017,7 +1835,6 @@
             closeTopLayerDialog(dialog);
           }
         });
-
         dialog.addEventListener('close', () => {
           dialog.returnValue = '';
           if (pendingToastMsg && !document.querySelector('dialog:modal')) {
@@ -2026,50 +1843,34 @@
             showToast(msg);
           }
         });
-
         if (needsClosedByFallback) {
           let pressedOutside = false;
-          dialog.addEventListener('pointerdown', (e) => {
-            pressedOutside = isOutside(e, dialog);
-          });
-          dialog.addEventListener('pointerup', (e) => {
-            if (pressedOutside && isOutside(e, dialog)) {
-              closeTopLayerDialog(dialog);
-            }
-          });
+          dialog.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e, dialog); });
+          dialog.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e, dialog)) closeTopLayerDialog(dialog); });
         }
       }
     }
 
-    // Accessible Popover API manual toast with focus-aware auto-dismiss & ariaNotify fallback
     function scheduleToastDismiss() {
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
         const toast = document.getElementById('toastPopover');
         if (toast.contains(document.activeElement)) return;
-        if (toast.matches(':popover-open')) {
-          toast.hidePopover();
-        }
+        if (toast.matches(':popover-open')) toast.hidePopover();
       }, 4500);
     }
 
     function showToast(msg) {
-      // Suppress toast while a modal dialog is open; flush once closed
       if (document.querySelector('dialog:modal')) {
         pendingToastMsg = msg;
         return;
       }
       const toast = document.getElementById('toastPopover');
-      const textEl = document.getElementById('toastText');
       priorToastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      textEl.textContent = msg;
-
-      if (typeof toast.showPopover === 'function') {
-        if (!toast.matches(':popover-open')) {
-          toast.showPopover();
-        }
+      document.getElementById('toastText').textContent = msg;
+      if (typeof toast.showPopover === 'function' && !toast.matches(':popover-open')) {
+        toast.showPopover();
       }
-
       if (typeof document.ariaNotify === 'function') {
         document.ariaNotify(msg);
       } else {
@@ -2077,16 +1878,13 @@
         sr.textContent = '';
         requestAnimationFrame(() => { sr.textContent = msg; });
       }
-
       scheduleToastDismiss();
     }
 
     (function initToastFocus() {
       const toast = document.getElementById('toastPopover');
       toast.addEventListener('focusin', () => clearTimeout(toastTimer));
-      toast.addEventListener('focusout', () => {
-        if (toast.matches(':popover-open')) scheduleToastDismiss();
-      });
+      toast.addEventListener('focusout', () => { if (toast.matches(':popover-open')) scheduleToastDismiss(); });
       toast.addEventListener('toggle', (e) => {
         if (e.newState === 'closed' && priorToastFocus && priorToastFocus.isConnected && document.activeElement === document.body) {
           priorToastFocus.focus();
@@ -2107,46 +1905,18 @@
       openModal(dialogId);
     }
 
-    function setView(view) {
-      currentView = view;
-      document.querySelectorAll('.segmented button').forEach((btn) => {
-        btn.setAttribute('aria-pressed', btn.dataset.view === view ? 'true' : 'false');
-      });
-
-      const queueSec = document.getElementById('queueSection');
-      const reviewsSec = document.getElementById('reviewsSection');
-      const inboxSec = document.getElementById('inboxSection');
-      const locksSec = document.getElementById('locksSection');
-      const activitySec = document.getElementById('activitySection');
-      const grid = document.getElementById('workbenchGrid');
-
-      if (view === 'all') {
-        queueSec.classList.remove('hidden');
-        reviewsSec.classList.remove('hidden');
-        inboxSec.classList.remove('hidden');
-        locksSec.classList.remove('hidden');
-        activitySec.classList.remove('hidden');
-        grid.style.gridTemplateColumns = '';
-      } else {
-        queueSec.classList.toggle('hidden', view !== 'queue');
-        reviewsSec.classList.toggle('hidden', view !== 'reviews');
-        inboxSec.classList.toggle('hidden', view !== 'inbox');
-        locksSec.classList.toggle('hidden', view !== 'locks');
-        activitySec.classList.toggle('hidden', view !== 'locks');
-        grid.style.gridTemplateColumns = '1fr';
-      }
+    function defaultWorkspace() {
+      if (currentWorkspace !== 'all') return currentWorkspace;
+      return latestBoard?.workspaces?.[0] || 'acme-webapp';
     }
 
     function openModal(id) {
       const dialog = document.getElementById(id);
       dialog.removeAttribute('data-closing');
       const err = dialog.querySelector('.error-banner');
-      if (err) {
-        err.style.display = 'none';
-        err.textContent = '';
-      }
+      if (err) { err.style.display = 'none'; err.textContent = ''; }
       const wsInput = dialog.querySelector('input[name="workspace"]');
-      if (wsInput && currentWorkspace !== 'all') wsInput.value = currentWorkspace;
+      if (wsInput) wsInput.value = defaultWorkspace();
       dialog.showModal();
     }
 
@@ -2154,33 +1924,47 @@
       closeTopLayerDialog(document.getElementById(id));
     }
 
+    function openQwenModal() {
+      openModal('probeDialog');
+    }
+
+    function syncSliderToNum(val) {
+      document.getElementById('us-pct').value = val;
+      document.getElementById('us-slider-label').textContent = `${val}%`;
+    }
+
+    function toggleUnlimitedInput(isUnlimited) {
+      document.getElementById('us-slider-wrap').classList.toggle('hidden', isUnlimited);
+      document.getElementById('us-unit').value = isUnlimited ? 'unlimited' : 'percent';
+      document.getElementById('us-tier').value = isUnlimited ? 'free' : 'medium';
+    }
+
     function openUsageModal(agentId, name, pct, unit, costTier) {
       document.getElementById('usageAgentId').value = agentId;
-      document.getElementById('usageTargetInfo').textContent = `Updating remaining usage for ${name} (${agentId}).`;
-      document.getElementById('us-pct').value = pct !== '' && pct !== 'null' ? pct : '';
-      document.getElementById('us-unit').value = unit || 'percent';
-      document.getElementById('us-tier').value = costTier || 'medium';
+      document.getElementById('usageTargetInfo').textContent = `Slide to set how much usage ${name} has left.`;
+      const isFree = unit === 'unlimited' || costTier === 'free';
+      const val = pct !== '' && pct !== 'null' && pct !== 'undefined' ? Math.round(Number(pct)) : 75;
+      document.getElementById('us-unlimited').checked = isFree;
+      document.getElementById('us-slider').value = val;
+      syncSliderToNum(val);
+      toggleUnlimitedInput(isFree);
+      if (!isFree) document.getElementById('us-tier').value = costTier || 'medium';
       openModal('usageDialog');
     }
 
     function openReviewModal(workItemId, title, authorId, isHumanOverride = false) {
       document.getElementById('reviewWorkItemId').value = workItemId;
       document.getElementById('reviewTargetInfo').textContent = isHumanOverride
-        ? `Resolving capped escalation for "${title}". Human override is enabled.`
-        : `Reviewing "${title}" by ${authorId}. Self-approval is blocked.`;
+        ? `Final decision for "${title}".`
+        : `Checking "${title}" finished by ${authorId}.`;
       document.getElementById('rv-human').checked = Boolean(isHumanOverride);
-
       const select = document.getElementById('rv-agent');
       const eligible = isHumanOverride
-        ? [{ id: 'human-reviewer', name: 'Human reviewer', role: 'owner' }, ...(latestBoard?.agents || [])]
+        ? [{ id: 'human-reviewer', name: 'Me (Human)' }, ...(latestBoard?.agents || [])]
         : (latestBoard?.agents || []).filter((a) => a.id !== authorId);
-      if (eligible.length) {
-        select.innerHTML = eligible
-          .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.id)})${a.role ? ` · ${esc(a.role)}` : ''}</option>`)
-          .join('');
-      } else {
-        select.innerHTML = `<option value="peer-reviewer">peer-reviewer (default reviewer)</option>`;
-      }
+      select.innerHTML = (eligible.length ? eligible : [{ id: 'peer-reviewer', name: 'Another assistant' }])
+        .map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
+        .join('');
       openModal('reviewDialog');
     }
 
@@ -2201,23 +1985,19 @@
       }
     }
 
-    function openMessageForAgent(agentId) {
-      document.getElementById('ms-to').value = agentId;
-      document.getElementById('ms-body').value = `@${agentId} `;
-      openModal('messageDialog');
-    }
-
-    function clearSearch() {
-      searchQuery = '';
-      document.getElementById('searchInput').value = '';
-      document.getElementById('clearSearchBtn').classList.add('hidden');
-      if (latestBoard) renderBoard(latestBoard);
+    async function apiFetch(url, options = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json' },
+        ...options,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || `Request failed (${res.status})`);
+      return data;
     }
 
     async function copySnippet(elementId, buttonEl) {
-      const text = document.getElementById(elementId).textContent;
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(document.getElementById(elementId).textContent);
         const orig = buttonEl.textContent;
         buttonEl.textContent = 'Copied';
         setTimeout(() => { buttonEl.textContent = orig; }, 1600);
@@ -2228,17 +2008,9 @@
     }
 
     function renderConnectSnippets() {
-      const escapedPath = resolvedCliPath.replace(/\\/g, '\\\\');
-      const ws = currentWorkspace !== 'all' ? currentWorkspace : 'my-project';
+      const ws = defaultWorkspace();
       document.getElementById('mcpSnippet').textContent = JSON.stringify(
-        {
-          mcpServers: {
-            agentrelay: {
-              command: 'node',
-              args: [resolvedCliPath, 'mcp'],
-            },
-          },
-        },
+        { mcpServers: { agentrelay: { command: 'node', args: [resolvedCliPath, 'mcp'] } } },
         null,
         2
       );
@@ -2252,70 +2024,50 @@
         const health = await apiFetch('/api/health');
         if (health.cliPath) resolvedCliPath = health.cliPath;
       } catch {
-        // fallback stays relative
+        // ignore
       }
       renderConnectSnippets();
     }
 
     function resolveDepTitle(depId) {
       if (!latestBoard) return depId;
-      const w = (latestBoard.workItems || []).find((item) => item.id === depId);
+      const w = (latestBoard.workItems || []).find((i) => i.id === depId);
       if (w) return w.title;
-      const t = (latestBoard.tasks || []).find((item) => item.id === depId);
+      const t = (latestBoard.tasks || []).find((i) => i.id === depId);
       if (t) return t.title;
       return depId;
     }
 
-    function syncPickers(board) {
-      const agents = board.agents || [];
-      const roles = [...new Set(agents.map((a) => a.role).filter(Boolean))];
-      document.getElementById('agentOptions').innerHTML = agents
-        .map((a) => {
-          const q = a.quotaUnit === 'unlimited' ? 'Unlimited' : a.quotaRemainingPct != null ? `${a.quotaRemainingPct}% left` : '';
-          return `<option value="${esc(a.id)}">${esc(a.name)}${q ? ` (${esc(q)})` : ''}</option>`;
-        })
-        .join('');
+    function renderFuelGauge(agent) {
+      const isUnlimited = agent.quotaUnit === 'unlimited' || agent.costTier === 'free';
+      const pct = isUnlimited ? 100 : agent.quotaRemainingPct;
+      const filledCount = pct === null || pct === undefined ? 0 : Math.round(Math.max(0, Math.min(100, pct)) / 10);
+      const ticks = Array.from({ length: 10 }, (_, i) => {
+        const cls = i < filledCount ? `tick filled health-${esc(agent.quotaHealth)}` : 'tick';
+        return `<span class="${cls}"></span>`;
+      }).join('');
 
-      document.getElementById('recipientOptions').innerHTML = [
-        '<option value="all">Everyone in workspace</option>',
-        ...agents.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.id)})</option>`),
-        ...roles.map((r) => `<option value="role:${esc(r)}">All ${esc(r)} agents</option>`),
-      ].join('');
+      let headline = 'Usage not set';
+      if (isUnlimited) headline = 'Free · Unlimited';
+      else if (pct !== null && pct !== undefined) headline = `${pct}% left`;
 
-      const depSelect = document.getElementById('tk-deps');
-      const prevDep = depSelect.value;
-      const depOptions = ['<option value="">None (start queued immediately)</option>'];
-      for (const w of board.workItems || []) {
-        if (w.status !== 'approved' && w.status !== 'completed') {
-          depOptions.push(`<option value="${esc(w.id)}">Handoff approval: ${esc(w.title)}</option>`);
-        }
+      let rightNote = '';
+      if (isUnlimited) rightNote = 'Simple tasks go here';
+      else if (agent.quotaHealth === 'low' || agent.quotaHealth === 'critical') rightNote = 'Running low';
+      else if (agent.quotaResetsAt) {
+        const until = timeUntil(agent.quotaResetsAt);
+        rightNote = until === 'now' ? 'Reset ready' : `Resets in ${until}`;
       }
-      for (const t of board.tasks || []) {
-        if (t.status !== 'done') {
-          depOptions.push(`<option value="${esc(t.id)}">Task completion: ${esc(t.title)}</option>`);
-        }
-      }
-      depSelect.innerHTML = depOptions.join('');
-      if ([...depSelect.options].some((o) => o.value === prevDep)) {
-        depSelect.value = prevDep;
-      }
-    }
 
-    function matchesQuery(q, ...fields) {
-      if (!q) return true;
-      return fields.some((f) => String(f ?? '').toLowerCase().includes(q));
-    }
-
-    async function apiFetch(url, options = {}) {
-      const res = await fetch(url, {
-        headers: { 'Content-Type': 'application/json' },
-        ...options,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.message || data.error || `Request failed (${res.status})`);
-      }
-      return data;
+      return `
+        <div class="fuel-block">
+          <div class="fuel-row">
+            <span class="fuel-pct tabular health-${esc(agent.quotaHealth)}">${esc(headline)}</span>
+            <span class="fuel-meta tabular">${esc(rightNote)}</span>
+          </div>
+          <div class="fuel-ticks" aria-hidden="true">${ticks}</div>
+        </div>
+      `;
     }
 
     function renderDiffPatch(patch) {
@@ -2327,366 +2079,398 @@
         else if (line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('---') || line.startsWith('+++')) cls = 'diff-line-hunk';
         return `<span class="${cls}">${esc(line || ' ')}</span>`;
       }).join('');
-      return `
-        <details class="diff-viewer">
-          <summary>Inspect Git diff patch</summary>
-          <pre class="diff-code">${htmlLines}</pre>
-        </details>
-      `;
+      return `<details class="diff-viewer"><summary>Inspect Git diff</summary><pre class="diff-code">${htmlLines}</pre></details>`;
     }
 
-    function renderFuelGauge(agent) {
-      const isUnlimited = agent.quotaUnit === 'unlimited';
-      const pct = isUnlimited ? 100 : agent.quotaRemainingPct;
-      const filledCount = pct === null || pct === undefined ? 0 : Math.round(Math.max(0, Math.min(100, pct)) / 10);
-      const ticks = Array.from({ length: 10 }, (_, i) => {
-        const cls = i < filledCount ? `tick filled health-${esc(agent.quotaHealth)}` : 'tick';
-        return `<span class="${cls}"></span>`;
-      }).join('');
+    function syncPickers(board) {
+      const agents = board.agents || [];
+      document.getElementById('agentOptions').innerHTML = agents
+        .map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
+        .join('');
+      document.getElementById('recipientOptions').innerHTML = [
+        '<option value="all">Everyone</option>',
+        ...agents.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`),
+      ].join('');
 
-      let headline = 'No quota data';
-      if (isUnlimited) {
-        headline = 'Unlimited';
-      } else if (pct !== null && pct !== undefined) {
-        headline = `${pct}% left`;
+      const depSelect = document.getElementById('tk-deps');
+      const prevDep = depSelect.value;
+      const depOptions = ['<option value="">Start immediately</option>'];
+      for (const w of board.workItems || []) {
+        if (w.status !== 'approved' && w.status !== 'completed') {
+          depOptions.push(`<option value="${esc(w.id)}">After review: ${esc(w.title)}</option>`);
+        }
+      }
+      for (const t of board.tasks || []) {
+        if (t.status !== 'done') {
+          depOptions.push(`<option value="${esc(t.id)}">After task: ${esc(t.title)}</option>`);
+        }
+      }
+      depSelect.innerHTML = depOptions.join('');
+      if ([...depSelect.options].some((o) => o.value === prevDep)) depSelect.value = prevDep;
+    }
+
+    function renderSimpleView(board) {
+      const agents = board.agents || [];
+      const tasks = board.tasks || [];
+      const openTasks = tasks.filter((t) => t.status !== 'done');
+      const queuedCount = tasks.filter((t) => t.status === 'queued').length;
+      const lowAgents = agents.filter((a) => a.status !== 'offline' && (a.quotaHealth === 'low' || a.quotaHealth === 'critical'));
+
+      // Plain-English top summary
+      const activeCount = agents.filter((a) => a.status !== 'offline').length;
+      const parts = [`<strong>${activeCount}</strong> assistant${activeCount === 1 ? '' : 's'} ready`];
+      if (lowAgents.length) parts.push(`<strong>${lowAgents.length}</strong> running low`);
+      if (queuedCount) parts.push(`<strong>${queuedCount}</strong> task${queuedCount === 1 ? '' : 's'} ready to assign`);
+      else parts.push(`<strong>${openTasks.length}</strong> open task${openTasks.length === 1 ? '' : 's'}`);
+      document.getElementById('simpleSummary').innerHTML = parts.join(' · ');
+
+      // Simple Attention Banner (only truly helpful alerts)
+      const alerts = [];
+      for (const h of board.attention.needsHuman || []) {
+        alerts.push(
+          `<li><span><strong>Needs your decision:</strong> "${esc(h.title)}" went through 3 review rounds.</span><button type="button" class="btn-link accent" onclick="openReviewModal('${esc(h.id)}', '${esc(h.title)}', '${esc(h.agentId)}', true)">Decide now</button></li>`
+        );
+      }
+      for (const a of lowAgents) {
+        const aTasks = tasks.filter((t) => t.assignedAgentId === a.id && t.status !== 'done');
+        alerts.push(
+          `<li><span><strong>${esc(a.name)}</strong> is running low (${esc(a.quotaRemainingPct)}% left)${aTasks.length ? ` with ${aTasks.length} task(s) assigned` : ''}.</span><button type="button" class="btn-link accent" onclick="offloadAgent('${esc(a.id)}')">Offload its tasks</button></li>`
+        );
+      }
+      const attnEl = document.getElementById('simpleAttention');
+      if (alerts.length) {
+        attnEl.classList.remove('hidden');
+        document.getElementById('simpleAttentionList').innerHTML = alerts.join('');
+      } else {
+        attnEl.classList.add('hidden');
       }
 
-      const details = [];
-      if (agent.quotaLimit != null && agent.quotaUsed != null) {
-        details.push(`${agent.quotaUsed}/${agent.quotaLimit} ${agent.quotaUnit}`);
-      }
-      if (agent.quotaResetsAt) {
-        const until = timeUntil(agent.quotaResetsAt);
-        details.push(until === 'now' ? 'reset window ready' : `resets in ${until}`);
-      }
+      // Sort assistants nicely: Free Qwen laptop first, then highest remaining usage -> lowest
+      const sortedAgents = [...agents].sort((a, b) => {
+        const aFree = a.quotaUnit === 'unlimited' || a.costTier === 'free';
+        const bFree = b.quotaUnit === 'unlimited' || b.costTier === 'free';
+        if (aFree !== bFree) return aFree ? -1 : 1;
+        const aOff = a.status === 'offline' ? 1 : 0;
+        const bOff = b.status === 'offline' ? 1 : 0;
+        if (aOff !== bOff) return aOff - bOff;
+        return (b.quotaRemainingPct ?? 50) - (a.quotaRemainingPct ?? 50);
+      });
 
-      return `
-        <div class="fuel-block">
-          <div class="fuel-row">
-            <span class="fuel-pct tabular health-${esc(agent.quotaHealth)}">${esc(headline)}</span>
-            <span class="fuel-meta tabular">${esc(`${agent.costTier || 'medium'} tier`)}</span>
+      const grid = document.getElementById('simpleAgentsGrid');
+      if (!sortedAgents.length) {
+        grid.innerHTML = `
+          <div class="empty-state">
+            <p>No AI assistants added yet. Load the sample setup to try it out, or connect your Qwen laptop.</p>
+            <div class="inline-actions">
+              <button type="button" class="btn-primary" onclick="loadDemo()">Load sample setup</button>
+              <button type="button" class="btn-subtle" onclick="openQwenModal()">Connect Qwen laptop</button>
+            </div>
           </div>
-          <div class="fuel-ticks" aria-hidden="true">${ticks}</div>
-          ${details.length ? `<div class="fuel-submeta tabular">${esc(details.join(' · '))}</div>` : ''}
-        </div>
-      `;
+        `;
+      } else {
+        grid.innerHTML = sortedAgents.map((a) => {
+          const runningCount = tasks.filter((t) => t.assignedAgentId === a.id && t.status !== 'done').length;
+          const isLow = a.quotaHealth === 'low' || a.quotaHealth === 'critical';
+          const isSelected = selectedAgentId === a.id;
+          const statusWord = a.status === 'offline' ? 'Paused' : a.status === 'blocked' ? 'Paused' : 'Online';
+          return `
+            <button type="button" class="assistant-bay ${isLow ? 'low-quota' : ''} ${isSelected ? 'selected' : ''}" aria-pressed="${isSelected}" onclick="selectAgent('${esc(a.id)}')">
+              <div class="agent-head">
+                <div>
+                  <div class="agent-name">${esc(a.name)}</div>
+                  <div class="agent-sub">${esc(a.quotaUnit === 'unlimited' ? 'Free local laptop' : a.provider)}</div>
+                </div>
+                <span class="status-indicator">
+                  <span class="dot dot-${esc(a.status)}" aria-hidden="true"></span>
+                  ${esc(statusWord)}
+                </span>
+              </div>
+              ${renderFuelGauge(a)}
+              <div class="bay-foot">
+                <span><strong>${runningCount}</strong> task${runningCount === 1 ? '' : 's'} running</span>
+                <span>${isSelected ? 'Showing tasks' : 'View tasks'}</span>
+              </div>
+            </button>
+          `;
+        }).join('');
+      }
+
+      // Clicked Assistant Inspector Panel
+      const inspector = document.getElementById('agentInspector');
+      const selected = agents.find((a) => a.id === selectedAgentId);
+      if (!selected) {
+        inspector.classList.add('hidden');
+      } else {
+        const myTasks = tasks.filter((t) => t.assignedAgentId === selected.id && t.status !== 'done');
+        const bestTarget = getMostAvailableAgent(selected.id, 'medium');
+        const isPaused = selected.status === 'offline' || selected.status === 'blocked';
+        const usageDesc = selected.quotaUnit === 'unlimited' ? 'Free · Unlimited' : `${selected.quotaRemainingPct ?? 0}% left`;
+
+        inspector.classList.remove('hidden');
+        inspector.innerHTML = `
+          <div class="inspector-head">
+            <div>
+              <h3>${esc(selected.name)} (${esc(usageDesc)})</h3>
+              <div class="agent-sub">${esc(selected.currentTask || 'Ready for tasks')}</div>
+            </div>
+            <div class="inline-actions">
+              <button type="button" class="btn-subtle" onclick="openUsageModal('${esc(selected.id)}', '${esc(selected.name)}', '${esc(selected.quotaRemainingPct)}', '${esc(selected.quotaUnit)}', '${esc(selected.costTier)}')">Update usage</button>
+              ${myTasks.length && bestTarget ? `<button type="button" class="btn-primary" onclick="offloadAgent('${esc(selected.id)}')">Offload ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
+              ${isPaused ? `<button type="button" class="btn-subtle" onclick="restoreAgent('${esc(selected.id)}')">Bring back online</button>` : `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(selected.id)}')">Pause</button>`}
+              <button type="button" class="btn-link" onclick="selectAgent('${esc(selected.id)}')">Close</button>
+            </div>
+          </div>
+          <div class="inspector-tasks">
+            ${myTasks.length ? myTasks.map((t) => {
+              const target = getMostAvailableAgent(selected.id, t.complexity);
+              return `
+                <div class="ledger-row">
+                  <div class="row-top">
+                    <span class="row-title">${esc(t.title)}</span>
+                    <span class="row-status st-${esc(t.status)}">${esc(DIFFICULTY_LABELS[t.complexity] || 'Normal')}</span>
+                  </div>
+                  ${t.description ? `<p class="row-body">${esc(t.description)}</p>` : ''}
+                  <div class="row-meta">
+                    <span>${esc(SIMPLE_STATUS[t.status] || t.status)}</span>
+                    <span class="inline-actions">
+                      ${target ? `<button type="button" class="btn-link" onclick="moveTaskToAgent('${esc(t.id)}', '${esc(target.id)}', '${esc(target.name)}')">Move to ${esc(target.name)}</button>` : ''}
+                      <button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>
+                    </span>
+                  </div>
+                </div>
+              `;
+            }).join('') : `
+              <div class="empty-state">
+                <p>${esc(selected.name)} has no tasks running right now.</p>
+                <button type="button" class="btn-subtle" onclick="openModal('taskDialog')">+ Add a task</button>
+              </div>
+            `}
+          </div>
+        `;
+      }
+
+      // Simple Tasks List
+      const tasksEl = document.getElementById('simpleTasksList');
+      if (!tasks.length) {
+        tasksEl.innerHTML = `
+          <div class="empty-state">
+            <p>No tasks yet. Click <strong>+ Add task</strong> and choose Simple, Normal, or Complex.</p>
+          </div>
+        `;
+      } else {
+        tasksEl.innerHTML = tasks.map((t) => {
+          const isFreeOwner = t.assignedAgentId && agents.find((a) => a.id === t.assignedAgentId)?.costTier === 'free';
+          const bestOther = getMostAvailableAgent(t.assignedAgentId, t.complexity);
+          return `
+            <article class="ledger-row">
+              <div class="row-top">
+                <h3 class="row-title">${esc(t.title)}</h3>
+                <span class="row-status st-${esc(t.status)}">${esc(SIMPLE_STATUS[t.status] || t.status)}</span>
+              </div>
+              ${t.description ? `<p class="row-body">${esc(t.description)}</p>` : ''}
+              ${t.dependsOn?.length && t.status === 'waiting' ? `<div class="owner-bar">Waiting until <strong>${esc(t.dependsOn.map(resolveDepTitle).join(', '))}</strong> is approved, then it will assign itself automatically.</div>` : ''}
+              ${t.assignedAgentId ? `
+                <div class="owner-bar ${isFreeOwner ? 'free-route' : ''}">
+                  Assigned to <strong>${esc(t.assignedAgentName)}</strong>${isFreeOwner ? ' · Free local laptop (saves paid usage)' : ''}
+                </div>
+              ` : ''}
+              <div class="row-meta">
+                <span>${esc(DIFFICULTY_LABELS[t.complexity] || 'Normal')}</span>
+                <span class="inline-actions">
+                  ${t.status !== 'done' && bestOther && t.status !== 'waiting' ? `<button type="button" class="btn-link" onclick="moveTaskToAgent('${esc(t.id)}', '${esc(bestOther.id)}', '${esc(bestOther.name)}')">${t.assignedAgentId ? 'Move to' : 'Give to'} ${esc(bestOther.name)}</button>` : ''}
+                  ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>` : `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Re-open</button>`}
+                </span>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
+      // Simple Second-Look Section
+      const reviewItems = (board.workItems || []).filter((w) => w.status !== 'approved' && w.status !== 'completed');
+      const revSection = document.getElementById('simpleReviewSection');
+      const revList = document.getElementById('simpleReviewsList');
+      if (!reviewItems.length) {
+        revSection.classList.add('hidden');
+      } else {
+        revSection.classList.remove('hidden');
+        revList.innerHTML = reviewItems.map((w) => {
+          const latestRev = w.reviews?.[w.reviews.length - 1];
+          const gapCount = latestRev?.missingItems?.length || 0;
+          return `
+            <article class="ledger-row">
+              <div class="row-top">
+                <h3 class="row-title">${esc(w.title)}</h3>
+                <span class="row-status st-${esc(w.status)}">${esc(SIMPLE_STATUS[w.status] || w.status)}</span>
+              </div>
+              <p class="row-body">${esc(w.summary)}</p>
+              ${gapCount ? `<div class="owner-bar">${esc(latestRev.reviewerName)} noted ${gapCount} item${gapCount === 1 ? '' : 's'} to double-check before approving.</div>` : ''}
+              <div class="row-meta">
+                <span>Finished by <strong>${esc(w.agentName)}</strong> · ${esc(timeAgo(w.updatedAt))}</span>
+                <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}', ${w.status === 'needs_human'})">Review / Approve</button>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+    }
+
+    function matchesQuery(q, ...fields) {
+      if (!q) return true;
+      return fields.some((f) => String(f ?? '').toLowerCase().includes(q));
+    }
+
+    function renderTechnicalView(board) {
+      const q = searchQuery.trim().toLowerCase();
+      const wsSelect = document.getElementById('workspaceFilter');
+      const prev = currentWorkspace;
+      wsSelect.innerHTML = ['<option value="all">All workspaces</option>']
+        .concat((board.workspaces || []).map((w) => `<option value="${esc(w)}">${esc(w)}</option>`))
+        .join('');
+      wsSelect.value = board.workspaces.includes(prev) ? prev : 'all';
+
+      // Work items + Git diffs + rubrics + Export review.md
+      const workItems = (board.workItems || []).filter((w) =>
+        matchesQuery(q, w.id, w.title, w.summary, w.agentName, w.gitBranch, (w.files || []).join(' '))
+      );
+      document.getElementById('workCount').textContent = `${workItems.length} item${workItems.length === 1 ? '' : 's'}`;
+      document.getElementById('techWorkList').innerHTML = workItems.length
+        ? workItems.map((w) => `
+            <article class="ledger-row">
+              <div class="row-top">
+                <h3 class="row-title">${esc(w.title)}</h3>
+                <span class="row-status st-${esc(w.status)}">${esc(SIMPLE_STATUS[w.status] || w.status)} · Round ${esc(w.reviewRound || 0)}/${esc(w.maxReviewRounds || 3)}</span>
+              </div>
+              <p class="row-body">${esc(w.summary)}</p>
+              ${w.files.length ? `<div class="path-list">${w.files.map((f) => `<span>${esc(f)}</span>`).join('')}</div>` : ''}
+              ${w.gitBranch || w.gitDiffStat ? `<div class="row-meta"><span class="mono">${w.gitBranch ? `${esc(w.gitBranch)}${w.gitCommit ? `@${esc(w.gitCommit)}` : ''}` : ''}${w.gitBranch && w.gitDiffStat ? ' · ' : ''}${esc(w.gitDiffStat)}</span></div>` : ''}
+              ${w.gitDiffPatch ? renderDiffPatch(w.gitDiffPatch) : ''}
+              ${w.reviews.map((r) => `
+                <div class="review-entry ${esc(r.verdict)}">
+                  <div class="row-top">
+                    <strong>Round ${esc(r.roundNumber || 1)} · ${esc(r.reviewerName)}</strong>
+                    <span class="row-status st-${esc(r.verdict)}">${esc(r.verdictCode || r.verdict)}</span>
+                  </div>
+                  <div>${esc(r.notes)}</div>
+                  ${r.checks?.length ? `<div class="rubric-list">${r.checks.map((c) => `<div class="rubric-row"><span class="${c.status === 'ok' ? 'rubric-ok' : 'rubric-fix'}">${c.status === 'ok' ? 'OK' : 'FIX'}</span><span class="mono">${esc(c.check)}</span><span>${esc(c.detail)}</span></div>`).join('')}</div>` : ''}
+                  ${r.missingItems.length ? `<ul class="missing-list">${r.missingItems.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
+                </div>
+              `).join('')}
+              <div class="row-meta tabular">
+                <span>${esc(w.agentName)} · <span class="mono">${esc(w.id)}</span> · ${esc(timeAgo(w.updatedAt))}</span>
+                <span class="inline-actions">
+                  <button type="button" class="btn-link" onclick="openReviewExport('${esc(w.id)}')">Export review.md</button>
+                  <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}', ${w.status === 'needs_human'})">Review</button>
+                </span>
+              </div>
+            </article>
+          `).join('')
+        : '<div class="empty-state"><p>No handoffs match your filter.</p></div>';
+
+      // Technical agent controls (including Hit 429 & Check back in)
+      const techAgents = (board.agents || []).filter((a) => {
+        if (hideOffline && a.status === 'offline') return false;
+        return matchesQuery(q, a.id, a.name, a.provider, a.role, (a.capabilities || []).join(' '));
+      });
+      document.getElementById('techAgentsList').innerHTML = techAgents.length
+        ? techAgents.map((a) => {
+            const isDown = a.status === 'offline' || a.status === 'blocked';
+            const usageTxt = a.quotaUnit === 'unlimited' ? 'Unlimited (free)' : `${a.quotaRemainingPct ?? 'n/a'}% (${a.costTier} tier)`;
+            return `
+              <article class="ledger-row">
+                <div class="row-top">
+                  <span class="row-title">${esc(a.name)} <span class="mono" style="font-weight:400; color:var(--ink-muted);">(${esc(a.id)})</span></span>
+                  <span class="row-status">${esc(usageTxt)}</span>
+                </div>
+                <div class="row-meta">
+                  <span>Role: ${esc(a.role)} · Skills: ${esc((a.capabilities || []).join(', ') || 'general')}</span>
+                  <span class="inline-actions">
+                    ${isDown ? `<button type="button" class="btn-link accent" onclick="restoreAgent('${esc(a.id)}')">Check back in</button>` : ''}
+                    ${!isDown && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" onclick="triggerRateLimit('${esc(a.id)}')">Simulate 429</button>` : ''}
+                    <button type="button" class="btn-link" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Edit usage</button>
+                  </span>
+                </div>
+              </article>
+            `;
+          }).join('')
+        : '<div class="empty-state"><p>No agents match your filter.</p></div>';
+
+      // Scope locks
+      const claims = (board.claims || []).filter((c) => matchesQuery(q, c.scope, c.agentId, c.agentName, c.reason));
+      document.getElementById('claimsCount').textContent = `${claims.length} active`;
+      document.getElementById('claimsList').innerHTML = claims.length
+        ? claims.map((c) => `
+            <article class="ledger-row">
+              <div class="row-top">
+                <span class="mono" style="font-weight:500;">${esc(c.scope)}</span>
+                <button type="button" class="btn-link" onclick="releaseClaim('${esc(c.id)}')">Release</button>
+              </div>
+              ${c.reason ? `<p class="row-body">${esc(c.reason)}</p>` : ''}
+              <div class="row-meta tabular">
+                <span>${esc(c.agentName)}</span>
+                <span>${esc(timeUntil(c.expiresAt) === 'now' ? 'expiring soon' : `${timeUntil(c.expiresAt)} left`)}</span>
+              </div>
+            </article>
+          `).join('')
+        : '<div class="empty-state"><p>No active file scope locks.</p></div>';
+
+      // Inbox
+      const messages = (board.messages || []).filter((m) => matchesQuery(q, m.subject, m.body, m.fromAgentName, m.toTarget));
+      document.getElementById('messagesCount').textContent = `${messages.length} note${messages.length === 1 ? '' : 's'}`;
+      document.getElementById('messagesList').innerHTML = messages.length
+        ? messages.map((m) => {
+            const bodyHtml = esc(m.body).replace(/@([a-zA-Z0-9._-]+)/g, '<span class="mention-token">@$1</span>');
+            return `
+              <article class="ledger-row">
+                <div class="row-top">
+                  <h3 class="row-title">${esc(m.subject || `Note to ${m.toTarget}`)}</h3>
+                  <span class="fuel-meta tabular">${esc(timeAgo(m.createdAt))}</span>
+                </div>
+                <p class="row-body">${bodyHtml}</p>
+                <div class="row-meta">
+                  <span>${esc(m.fromAgentName)} to <span class="mono">${esc(m.toTarget)}</span></span>
+                  <span>Read by ${m.readBy.length}</span>
+                </div>
+              </article>
+            `;
+          }).join('')
+        : '<div class="empty-state"><p>No agent inbox notes.</p></div>';
+
+      // Activity log
+      const activity = (board.activity || []).filter((ev) => matchesQuery(q, ev.eventType, ev.summary, ev.agentId));
+      document.getElementById('activityCount').textContent = `Latest ${activity.length}`;
+      document.getElementById('activityList').innerHTML = activity.length
+        ? activity.map((ev) => {
+            const cls =
+              ev.eventType === 'conflict_blocked' || ev.eventType === 'rate_limited' || ev.eventType === 'human_escalation'
+                ? 'conflict-row'
+                : ev.eventType === 'low_quota_alert' || ev.eventType === 'task_unlocked'
+                  ? 'quota-row'
+                  : '';
+            const text = String(ev.summary || '').replace(/\s[—–]\s/g, ': ').replace(/→/g, 'to');
+            return `<div class="activity-row ${cls}"><span class="activity-kind">${esc(EVENT_LABELS[ev.eventType] || ev.eventType)}</span><span>${esc(text)}</span><span class="fuel-meta tabular">${esc(timeAgo(ev.createdAt))}</span></div>`;
+          }).join('')
+        : '<div class="empty-state"><p>No activity yet.</p></div>';
     }
 
     function renderBoard(board) {
       latestBoard = board;
       syncPickers(board);
       renderConnectSnippets();
-
-      const q = searchQuery.trim().toLowerCase();
-      const wsSelect = document.getElementById('workspaceFilter');
-      const prev = currentWorkspace;
-      const options = ['<option value="all">All workspaces</option>']
-        .concat((board.workspaces || []).map((w) => `<option value="${esc(w)}">${esc(w)}</option>`));
-      wsSelect.innerHTML = options.join('');
-      wsSelect.value = board.workspaces.includes(prev) ? prev : 'all';
-
-      document.getElementById('statActiveAgents').textContent = board.stats.activeAgents;
-      document.getElementById('statLowQuota').textContent = board.stats.lowQuotaAgents;
-      document.getElementById('statQueuedTasks').textContent = board.stats.queuedTasks;
-      document.getElementById('statWaitingTasks').textContent = board.stats.waitingTasks || 0;
-      document.getElementById('statAssignedTasks').textContent = board.stats.assignedTasks;
-      document.getElementById('statActiveClaims').textContent = board.stats.activeClaims;
-      document.getElementById('statPendingReviews').textContent = board.stats.pendingReviews;
-      document.getElementById('statConflicts').textContent = board.stats.conflictsPrevented;
-
-      const attentionItems = [];
-      for (const h of board.attention.needsHuman || []) {
-        attentionItems.push(
-          `<li><span><strong>Human decision needed:</strong> "${esc(h.title)}" hit its ${esc(h.reviewRound)}/${esc(h.maxReviewRounds)} review cap.</span><button type="button" class="btn-link accent" onclick="openReviewModal('${esc(h.id)}', '${esc(h.title)}', '${esc(h.agentId)}', true)">Resolve as human</button></li>`
-        );
-      }
-      for (const a of board.attention.lowQuotaAgents || []) {
-        attentionItems.push(
-          `<li><span><strong>Low quota:</strong> ${esc(a.name)} has ${esc(a.quotaRemainingPct)}% remaining.</span><button type="button" class="btn-link accent" onclick="rebalanceSpecificAgent('${esc(a.id)}')">Rebalance</button></li>`
-        );
-      }
-      if ((board.attention.queuedTasks || []).length) {
-        attentionItems.push(
-          `<li><span><strong>Unassigned queue:</strong> ${board.attention.queuedTasks.length} workflow task(s) ready to distribute by quota.</span><button type="button" class="btn-link accent" onclick="distributeWorkflow()">Auto-distribute</button></li>`
-        );
-      }
-      for (const p of board.attention.pendingReviews) {
-        attentionItems.push(
-          `<li><span><strong>Peer review needed:</strong> ${esc(p.title)} (by <span class="mono">${esc(p.agentId)}</span>).</span><button type="button" class="btn-link accent" onclick="openReviewModal('${esc(p.id)}', '${esc(p.title)}', '${esc(p.agentId)}')">Review now</button></li>`
-        );
-      }
-      for (const m of board.attention.openMissingItems) {
-        const workMatch = (board.workItems || []).find((w) => w.id === m.workItemId);
-        const authorId = workMatch ? workMatch.agentId : '';
-        attentionItems.push(
-          `<li><span><strong>Flagged gap on "${esc(m.workTitle)}":</strong> ${esc(m.item)}</span><button type="button" class="btn-link" onclick="openReviewModal('${esc(m.workItemId)}', '${esc(m.workTitle)}', '${esc(authorId)}')">Update review</button></li>`
-        );
-      }
-      for (const b of board.attention.blockedAgents) {
-        attentionItems.push(
-          `<li><span><strong>Blocked agent:</strong> ${esc(b.name)}: ${esc(b.currentTask || 'no active note')}.</span><button type="button" class="btn-link accent" onclick="restoreAgent('${esc(b.id)}')">Check back in</button></li>`
-        );
-      }
-
-      const banner = document.getElementById('attentionBanner');
-      if (attentionItems.length) {
-        banner.classList.remove('hidden');
-        document.getElementById('attentionList').innerHTML = attentionItems.join('');
-      } else {
-        banner.classList.add('hidden');
-      }
-
-      const visibleAgents = (board.agents || []).filter((a) => {
-        if (hideOffline && a.status === 'offline') return false;
-        return matchesQuery(q, a.id, a.name, a.provider, a.role, a.currentTask, (a.capabilities || []).join(' '));
-      });
-      document.getElementById('agentsCount').textContent =
-        visibleAgents.length === board.agents.length
-          ? `${board.agents.length} registered`
-          : `${visibleAgents.length} of ${board.agents.length} shown`;
-
-      const agentsEl = document.getElementById('agentsList');
-      if (!board.agents.length) {
-        agentsEl.innerHTML = `
-          <div class="empty-state">
-            <p>No agents have checked in yet. Load the sample fleet to explore quota-aware routing and peer reviews, or connect your MCP client.</p>
-            <div class="inline-actions">
-              <button type="button" class="btn-primary" onclick="loadDemo()">Load sample fleet</button>
-              <button type="button" class="btn-subtle" onclick="openModal('connectDialog')">Connect agents</button>
-            </div>
-          </div>
-        `;
-      } else if (!visibleAgents.length) {
-        agentsEl.innerHTML = `<div class="empty-state"><p>No agents match the current search or filter.</p></div>`;
-      } else {
-        agentsEl.innerHTML = visibleAgents.map((a) => {
-          const isLow = a.quotaHealth === 'low' || a.quotaHealth === 'critical';
-          const capLine = a.capabilities?.length ? `Skills: ${a.capabilities.join(', ')}` : `Role: ${a.role}`;
-          const isDown = a.status === 'offline' || a.status === 'blocked';
-          return `
-            <article class="agent-bay ${isLow ? 'low-quota' : ''}">
-              <div class="agent-head">
-                <div>
-                  <div class="agent-name">${esc(a.name)}</div>
-                  <div class="agent-sub">${esc(a.provider)} · <span class="mono">${esc(a.id)}</span></div>
-                </div>
-                <span class="status-indicator">
-                  <span class="dot dot-${esc(a.status)}" aria-hidden="true"></span>
-                  ${esc(a.status.charAt(0).toUpperCase() + a.status.slice(1))}
-                </span>
-              </div>
-              ${renderFuelGauge(a)}
-              <p class="agent-task">${esc(a.currentTask || 'Standing by for assignment.')}</p>
-              <div class="agent-footer">
-                <div class="agent-meta-line">${esc(capLine)} · ${esc(timeAgo(a.lastSeenAt))}</div>
-                <div class="agent-actions-line">
-                  ${isDown ? `<button type="button" class="btn-link accent" onclick="restoreAgent('${esc(a.id)}')">Check back in</button>` : ''}
-                  <button type="button" class="btn-link" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Update quota</button>
-                  <button type="button" class="btn-link" onclick="openMessageForAgent('${esc(a.id)}')">Message</button>
-                  ${!isDown && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" title="Report HTTP 429 rate limit and automatically move open tasks to teammates" onclick="triggerRateLimit('${esc(a.id)}')">Hit 429</button>` : ''}
-                  ${a.status !== 'offline' ? `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(a.id)}')">Check out</button>` : ''}
-                </div>
-              </div>
-            </article>
-          `;
-        }).join('');
-      }
-
-      const tasksEl = document.getElementById('tasksList');
-      const tasks = (board.tasks || []).filter((t) => {
-        if (hideDone && t.status === 'done') return false;
-        return matchesQuery(q, t.id, t.title, t.description, t.requiredRole, t.assignedAgentName, (t.scopes || []).join(' '));
-      });
-      if (!(board.tasks || []).length) {
-        tasksEl.innerHTML = `
-          <div class="empty-state">
-            <p>No workflow tasks queued. Add tasks with roles, scopes, and complexity weights, then route them across agents by remaining quota.</p>
-          </div>
-        `;
-      } else if (!tasks.length) {
-        tasksEl.innerHTML = `<div class="empty-state"><p>No tasks match the current search or filter.</p></div>`;
-      } else {
-        tasksEl.innerHTML = tasks.map((t) => `
-          <article class="ledger-row">
-            <div class="row-top">
-              <h3 class="row-title">${esc(t.title)}</h3>
-              <span class="row-status st-${esc(t.status)}">${esc(STATUS_LABELS[t.status] || t.status)}</span>
-            </div>
-            ${t.description ? `<p class="row-body">${esc(t.description)}</p>` : ''}
-            ${t.scopes.length ? `<div class="path-list">${t.scopes.map((s) => `<span>${esc(s)}</span>`).join('')}</div>` : ''}
-            ${t.dependsOn?.length ? `<div class="dep-note">Waiting on: <strong>${esc(t.dependsOn.map(resolveDepTitle).join(', '))}</strong>${t.status === 'waiting' ? ' (auto-unlocks and routes when cleared)' : ''}</div>` : ''}
-            ${t.assignedAgentId ? `
-              <div class="routing-note">
-                Routed to <strong>${esc(t.assignedAgentName)}</strong> (<span class="mono">${esc(t.assignedAgentId)}</span>)${t.assignmentReason ? `: ${esc(t.assignmentReason)}` : ''}
-              </div>
-            ` : ''}
-            <div class="row-meta tabular">
-              <span>${esc(t.priority.charAt(0).toUpperCase() + t.priority.slice(1))} priority · ${esc(t.complexity)} · Round ${esc(t.roundNumber || 1)} (${esc(t.recommendedEffort || 'medium')} effort, ~${esc(t.estimatedUsagePct)}% est. usage)${t.requiredRole ? ` · Role: ${esc(t.requiredRole)}` : ''} · <span class="mono">${esc(t.id)}</span></span>
-              <span class="inline-actions">
-                ${t.status === 'assigned' ? `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'in_progress')">Start</button>` : ''}
-                ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>` : ''}
-                ${t.status !== 'queued' && t.status !== 'done' ? `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Requeue</button>` : ''}
-              </span>
-            </div>
-          </article>
-        `).join('');
-      }
-
-      const workItems = (board.workItems || []).filter((w) =>
-        matchesQuery(q, w.id, w.title, w.summary, w.agentName, w.gitBranch, (w.files || []).join(' '))
-      );
-      document.getElementById('workCount').textContent = `${workItems.length} item${workItems.length === 1 ? '' : 's'}`;
-      const workEl = document.getElementById('workList');
-      if (!board.workItems.length) {
-        workEl.innerHTML = `
-          <div class="empty-state">
-            <p>No handoffs logged yet. Completed agent work enters this desk for cross-agent peer review so edge cases are caught before merge.</p>
-          </div>
-        `;
-      } else if (!workItems.length) {
-        workEl.innerHTML = `<div class="empty-state"><p>No handoffs match your search.</p></div>`;
-      } else {
-        workEl.innerHTML = workItems.map((w) => `
-          <article class="ledger-row">
-            <div class="row-top">
-              <h3 class="row-title">${esc(w.title)}</h3>
-              <span class="row-status st-${esc(w.status)}">${esc(STATUS_LABELS[w.status] || w.status)} · Round ${esc(w.reviewRound || 0)}/${esc(w.maxReviewRounds || 3)}</span>
-            </div>
-            <p class="row-body">${esc(w.summary)}</p>
-            ${w.files.length ? `<div class="path-list">${w.files.map((f) => `<span>${esc(f)}</span>`).join('')}</div>` : ''}
-            ${w.gitBranch || w.gitDiffStat ? `<div class="row-meta"><span class="mono">${w.gitBranch ? `${esc(w.gitBranch)}${w.gitCommit ? `@${esc(w.gitCommit)}` : ''}` : ''}${w.gitBranch && w.gitDiffStat ? ' · ' : ''}${esc(w.gitDiffStat)}</span></div>` : ''}
-            ${w.gitDiffPatch ? renderDiffPatch(w.gitDiffPatch) : ''}
-            ${w.checksRun ? `<div class="row-meta"><span>Checks run: ${esc(w.checksRun)}</span></div>` : ''}
-            ${w.recommendedNextEffort ? `<div class="dep-note">Fix round guidance: step down to <strong>${esc(w.recommendedNextEffort)} effort</strong> for targeted patches instead of burning flagship quota.</div>` : ''}
-            ${w.openQuestions ? `<div class="open-question"><strong>Open question:</strong> ${esc(w.openQuestions)}</div>` : ''}
-            ${w.reviews.map((r) => `
-              <div class="review-entry ${esc(r.verdict)}">
-                <div class="row-top">
-                  <strong>Round ${esc(r.roundNumber || 1)} · ${esc(r.reviewerName)} (<span class="mono">${esc(r.reviewerAgentId)}</span>)</strong>
-                  <span class="row-status st-${esc(r.verdict)}">${esc(r.verdictCode || (STATUS_LABELS[r.verdict] || r.verdict))}</span>
-                </div>
-                <div>${esc(r.notes)}</div>
-                ${r.checks?.length ? `<div class="rubric-list">${r.checks.map((c) => `<div class="rubric-row"><span class="${c.status === 'ok' ? 'rubric-ok' : 'rubric-fix'}">${c.status === 'ok' ? 'OK' : 'FIX'}</span><span class="mono">${esc(c.check)}</span><span>${esc(c.detail)}</span></div>`).join('')}</div>` : ''}
-                ${r.missingItems.length ? `<ul class="missing-list">${r.missingItems.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
-              </div>
-            `).join('')}
-            <div class="row-meta tabular">
-              <span>Author: ${esc(w.agentName)} (<span class="mono">${esc(w.agentId)}</span>) · <span class="mono">${esc(w.id)}</span> · ${esc(timeAgo(w.updatedAt))}</span>
-              <span class="inline-actions">
-                <button type="button" class="btn-link" onclick="openReviewExport('${esc(w.id)}')">Export review.md</button>
-                <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}', ${w.status === 'needs_human'})">${w.status === 'needs_human' ? 'Resolve as human' : 'Review handoff'}</button>
-              </span>
-            </div>
-          </article>
-        `).join('');
-      }
-
-      const claims = (board.claims || []).filter((c) =>
-        matchesQuery(q, c.scope, c.agentId, c.agentName, c.reason)
-      );
-      document.getElementById('claimsCount').textContent = `${claims.length} active`;
-      const claimsEl = document.getElementById('claimsList');
-      if (!board.claims.length) {
-        claimsEl.innerHTML = `
-          <div class="empty-state">
-            <p>No active scope locks. Agents lock file paths or globs here before editing to prevent overlap.</p>
-          </div>
-        `;
-      } else if (!claims.length) {
-        claimsEl.innerHTML = `<div class="empty-state"><p>No scope locks match your search.</p></div>`;
-      } else {
-        claimsEl.innerHTML = claims.map((c) => `
-          <article class="ledger-row">
-            <div class="row-top">
-              <span class="mono" style="font-weight: 500; color: var(--ink);">${esc(c.scope)}</span>
-              <button type="button" class="btn-link" onclick="releaseClaim('${esc(c.id)}')">Release</button>
-            </div>
-            ${c.reason ? `<p class="row-body">${esc(c.reason)}</p>` : ''}
-            <div class="row-meta tabular">
-              <span>Held by <strong>${esc(c.agentName)}</strong> (<span class="mono">${esc(c.agentId)}</span>)</span>
-              <span>${esc(timeUntil(c.expiresAt) === 'now' ? 'expiring soon' : `${timeUntil(c.expiresAt)} left`)} · ${esc(c.workspace)}</span>
-            </div>
-          </article>
-        `).join('');
-      }
-
-      const messages = (board.messages || []).filter((m) =>
-        matchesQuery(q, m.subject, m.body, m.fromAgentName, m.toTarget, (m.mentions || []).join(' '))
-      );
-      document.getElementById('messagesCount').textContent = `${messages.length} note${messages.length === 1 ? '' : 's'}`;
-      const msgEl = document.getElementById('messagesList');
-      if (!(board.messages || []).length) {
-        msgEl.innerHTML = `
-          <div class="empty-state">
-            <p>No inbox notes yet. Agents leave cross-session notes and @mentions here so context carries into the next session.</p>
-          </div>
-        `;
-      } else if (!messages.length) {
-        msgEl.innerHTML = `<div class="empty-state"><p>No inbox notes match your search.</p></div>`;
-      } else {
-        msgEl.innerHTML = messages.map((m) => {
-          const highlightedBody = esc(m.body).replace(/@([a-zA-Z0-9._-]+)/g, '<span class="mention-token">@$1</span>');
-          return `
-            <article class="ledger-row">
-              <div class="row-top">
-                <h3 class="row-title">${esc(m.subject || `Note to ${m.toTarget}`)}</h3>
-                <span class="fuel-meta tabular">${esc(timeAgo(m.createdAt))}</span>
-              </div>
-              <p class="row-body">${highlightedBody}</p>
-              <div class="row-meta tabular">
-                <span><strong>${esc(m.fromAgentName)}</strong> to <span class="mono">${esc(m.toTarget)}</span>${m.relatedId ? ` · ref <span class="mono">${esc(m.relatedId)}</span>` : ''}</span>
-                <span>Read by ${m.readBy.length}</span>
-              </div>
-            </article>
-          `;
-        }).join('');
-      }
-
-      const activity = (board.activity || []).filter((ev) =>
-        matchesQuery(q, ev.eventType, ev.summary, ev.agentId)
-      );
-      document.getElementById('activityCount').textContent = `Latest ${activity.length}`;
-      const actEl = document.getElementById('activityList');
-      if (!board.activity.length) {
-        actEl.innerHTML = `
-          <div class="empty-state">
-            <p>Check-ins, routed tasks, blocked overlaps, and peer reviews appear here automatically.</p>
-          </div>
-        `;
-      } else if (!activity.length) {
-        actEl.innerHTML = `<div class="empty-state"><p>No log entries match your search.</p></div>`;
-      } else {
-        actEl.innerHTML = activity.map((ev) => {
-          const rowClass =
-            ev.eventType === 'conflict_blocked' || ev.eventType === 'rate_limited' || ev.eventType === 'human_escalation'
-              ? 'conflict-row'
-              : ev.eventType === 'low_quota_alert' || ev.eventType === 'task_unlocked'
-                ? 'quota-row'
-                : '';
-          const cleanSummary = String(ev.summary || '').replace(/\s[—–]\s/g, ': ').replace(/→/g, 'to');
-          return `
-            <div class="activity-row ${rowClass}">
-              <span class="activity-kind">${esc(EVENT_LABELS[ev.eventType] || ev.eventType)}</span>
-              <span>${esc(cleanSummary)}</span>
-              <span class="fuel-meta tabular">${esc(timeAgo(ev.createdAt))}</span>
-            </div>
-          `;
-        }).join('');
-      }
+      renderSimpleView(board);
+      renderTechnicalView(board);
     }
 
     function connectStream() {
       if (eventSource) eventSource.close();
-      const qs = currentWorkspace && currentWorkspace !== 'all'
-        ? `?workspace=${encodeURIComponent(currentWorkspace)}`
-        : '';
+      const qs = currentWorkspace !== 'all' ? `?workspace=${encodeURIComponent(currentWorkspace)}` : '';
       eventSource = new EventSource(`/api/events${qs}`);
       eventSource.addEventListener('board', (ev) => {
         renderBoard(JSON.parse(ev.data));
-        document.getElementById('connectionStatus').textContent = 'Stream synced';
+        document.getElementById('connectionStatus').textContent = 'Connected';
       });
       eventSource.onerror = () => {
-        document.getElementById('connectionStatus').textContent = 'Reconnecting stream...';
+        document.getElementById('connectionStatus').textContent = 'Reconnecting...';
       };
     }
 
@@ -2698,32 +2482,120 @@
     document.getElementById('searchInput').addEventListener('input', (e) => {
       searchQuery = e.target.value;
       document.getElementById('clearSearchBtn').classList.toggle('hidden', !searchQuery.trim());
-      if (latestBoard) renderBoard(latestBoard);
+      if (latestBoard) renderTechnicalView(latestBoard);
     });
 
     document.getElementById('hideOfflineToggle').addEventListener('change', (e) => {
       hideOffline = e.target.checked;
-      if (latestBoard) renderBoard(latestBoard);
+      if (latestBoard) renderTechnicalView(latestBoard);
     });
 
     document.getElementById('hideDoneToggle').addEventListener('change', (e) => {
       hideDone = e.target.checked;
-      if (latestBoard) renderBoard(latestBoard);
+      if (latestBoard) renderTechnicalView(latestBoard);
     });
+
+    function clearSearch() {
+      searchQuery = '';
+      document.getElementById('searchInput').value = '';
+      document.getElementById('clearSearchBtn').classList.add('hidden');
+      if (latestBoard) renderTechnicalView(latestBoard);
+    }
+
+    async function submitTask(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      payload.scopes = (payload.scopes || '').split(',').map((s) => s.trim()).filter(Boolean);
+      payload.dependsOn = payload.dependsOn ? [payload.dependsOn] : [];
+      const autoAssign = document.getElementById('tk-auto-assign').checked;
+      const errEl = document.getElementById('taskError');
+      try {
+        await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
+        if (autoAssign && !payload.dependsOn.length) {
+          const dist = await apiFetch('/api/tasks/distribute', {
+            method: 'POST',
+            body: JSON.stringify({ workspace: payload.workspace }),
+          });
+          const picked = dist.assigned?.[dist.assigned.length - 1];
+          e.target.reset();
+          await closeTopLayerDialog(document.getElementById('taskDialog'));
+          showToast(picked ? `Task assigned to ${picked.agent.name}.` : 'Task added to your queue.');
+        } else {
+          e.target.reset();
+          await closeTopLayerDialog(document.getElementById('taskDialog'));
+          showToast('Task added.');
+        }
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function distributeWorkflow() {
+      const payload = currentWorkspace !== 'all' ? { workspace: currentWorkspace } : {};
+      const res = await apiFetch('/api/tasks/distribute', { method: 'POST', body: JSON.stringify(payload) });
+      if (!res.assignedCount) {
+        showToast('All ready tasks are already assigned.');
+      } else {
+        showToast(`Assigned ${res.assignedCount} task${res.assignedCount === 1 ? '' : 's'} (simple tasks routed to free Qwen first).`);
+      }
+    }
+
+    async function offloadAgent(agentId) {
+      const payload = { fromAgentId: agentId };
+      if (currentWorkspace !== 'all') payload.workspace = currentWorkspace;
+      const res = await apiFetch('/api/tasks/rebalance', { method: 'POST', body: JSON.stringify(payload) });
+      if (!res.requeuedCount) {
+        showToast('No running tasks to offload.');
+      } else {
+        showToast(`Moved ${res.assignedCount} task${res.assignedCount === 1 ? '' : 's'} to your most available AI.`);
+      }
+    }
+
+    async function rebalanceLowQuota() {
+      const payload = currentWorkspace !== 'all' ? { workspace: currentWorkspace } : {};
+      const res = await apiFetch('/api/tasks/rebalance', { method: 'POST', body: JSON.stringify(payload) });
+      if (!res.requeuedCount) {
+        showToast('No tasks on low-usage assistants needed moving.');
+      } else {
+        showToast(`Moved ${res.assignedCount} task${res.assignedCount === 1 ? '' : 's'} off low-usage assistants.`);
+      }
+    }
+
+    async function moveTaskToAgent(taskId, targetAgentId, targetName) {
+      await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'assigned', assignedAgentId: targetAgentId, assignmentReason: `Moved to ${targetName}` }),
+      });
+      showToast(`Moved task to ${targetName}.`);
+    }
+
+    async function setTaskStatus(taskId, status) {
+      await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      if (status === 'done') showToast('Task marked done.');
+    }
 
     async function submitCheckin(e) {
       e.preventDefault();
       const fd = new FormData(e.target);
       const payload = Object.fromEntries(fd.entries());
-      if (payload.quotaRemainingPct === '') delete payload.quotaRemainingPct;
-      else payload.quotaRemainingPct = Number(payload.quotaRemainingPct);
-      payload.capabilities = (payload.capabilities || '').split(',').map((s) => s.trim()).filter(Boolean);
+      payload.agentId = payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'assistant';
+      if (payload.costTier === 'free') {
+        payload.quotaUnit = 'unlimited';
+        delete payload.quotaRemainingPct;
+      } else {
+        payload.quotaRemainingPct = Number(payload.quotaRemainingPct || 100);
+      }
       const errEl = document.getElementById('checkinError');
       try {
         await apiFetch('/api/agents/checkin', { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
         await closeTopLayerDialog(document.getElementById('checkinDialog'));
-        showToast('Agent checked in.');
+        showToast(`${payload.name} added to your team.`);
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -2736,10 +2608,8 @@
       const payload = Object.fromEntries(fd.entries());
       const agentId = payload.agentId;
       delete payload.agentId;
-      for (const k of ['quotaRemainingPct', 'quotaUsed', 'quotaLimit']) {
-        if (payload[k] === '') delete payload[k];
-        else payload[k] = Number(payload[k]);
-      }
+      if (payload.quotaUnit === 'unlimited') delete payload.quotaRemainingPct;
+      else payload.quotaRemainingPct = Number(payload.quotaRemainingPct);
       const errEl = document.getElementById('usageError');
       try {
         const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/usage`, {
@@ -2747,82 +2617,22 @@
           body: JSON.stringify(payload),
         });
         await closeTopLayerDialog(document.getElementById('usageDialog'));
-        showToast(res.lowQuota ? `${res.agent.name} is low on quota (${res.agent.quotaRemainingPct}% left).` : `Saved quota for ${res.agent.name}.`);
+        showToast(res.agent.quotaUnit === 'unlimited' ? `${res.agent.name} set to Free · Unlimited.` : `Saved ${res.agent.quotaRemainingPct}% left for ${res.agent.name}.`);
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
       }
     }
 
-    async function submitTask(e) {
+    async function submitProbeLocal(e) {
       e.preventDefault();
       const fd = new FormData(e.target);
       const payload = Object.fromEntries(fd.entries());
-      payload.requiredCapabilities = (payload.requiredCapabilities || '').split(',').map((s) => s.trim()).filter(Boolean);
-      payload.scopes = (payload.scopes || '').split(',').map((s) => s.trim()).filter(Boolean);
-      payload.dependsOn = (payload.dependsOn || '').split(',').map((s) => s.trim()).filter(Boolean);
-      if (payload.roundNumber) payload.roundNumber = Number(payload.roundNumber);
-      const errEl = document.getElementById('taskError');
+      const errEl = document.getElementById('probeError');
       try {
-        await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
-        e.target.reset();
-        await closeTopLayerDialog(document.getElementById('taskDialog'));
-        showToast('Task added to dispatch queue.');
-      } catch (err) {
-        errEl.textContent = err.message;
-        errEl.style.display = 'block';
-      }
-    }
-
-    async function distributeWorkflow() {
-      const payload = currentWorkspace !== 'all' ? { workspace: currentWorkspace } : {};
-      const res = await apiFetch('/api/tasks/distribute', { method: 'POST', body: JSON.stringify(payload) });
-      showToast(`Routed ${res.assignedCount} task(s) by remaining quota${res.unassignedCount ? ` (${res.unassignedCount} kept queued)` : ''}.`);
-    }
-
-    async function rebalanceLowQuota() {
-      const payload = currentWorkspace !== 'all' ? { workspace: currentWorkspace } : {};
-      const res = await apiFetch('/api/tasks/rebalance', { method: 'POST', body: JSON.stringify(payload) });
-      if (!res.requeuedCount) {
-        showToast('No assigned tasks on low-quota agents needed rebalancing.');
-      } else {
-        showToast(`Rebalanced ${res.assignedCount} of ${res.requeuedCount} task(s) off low-quota agent(s).`);
-      }
-    }
-
-    async function setTaskStatus(taskId, status) {
-      await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
-    }
-
-    async function submitClaim(e) {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const errEl = document.getElementById('claimError');
-      try {
-        await apiFetch('/api/claims', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
-        e.target.reset();
-        await closeTopLayerDialog(document.getElementById('claimDialog'));
-        showToast('Scope lock acquired.');
-      } catch (err) {
-        errEl.textContent = err.message;
-        errEl.style.display = 'block';
-      }
-    }
-
-    async function submitWork(e) {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const payload = Object.fromEntries(fd.entries());
-      payload.files = (payload.files || '').split(',').map((s) => s.trim()).filter(Boolean);
-      const errEl = document.getElementById('workError');
-      try {
-        await apiFetch('/api/work', { method: 'POST', body: JSON.stringify(payload) });
-        e.target.reset();
-        await closeTopLayerDialog(document.getElementById('workDialog'));
-        showToast('Work handoff submitted for peer review.');
+        const res = await apiFetch('/api/watchers/probe-local', { method: 'POST', body: JSON.stringify(payload) });
+        await closeTopLayerDialog(document.getElementById('probeDialog'));
+        showToast(res.online ? `Connected! Qwen laptop is online (${res.models.length} model${res.models.length === 1 ? '' : 's'} ready).` : `Couldn't reach laptop right now (${res.error}).`);
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -2839,80 +2649,70 @@
       payload.humanOverride = document.getElementById('rv-human').checked;
       const errEl = document.getElementById('reviewError');
       try {
-        const res = await apiFetch(`/api/work/${encodeURIComponent(workItemId)}/reviews`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
+        await apiFetch(`/api/work/${encodeURIComponent(workItemId)}/reviews`, { method: 'POST', body: JSON.stringify(payload) });
         e.target.reset();
         await closeTopLayerDialog(document.getElementById('reviewDialog'));
-        showToast(
-          res.escalatedToHuman
-            ? 'Max review rounds reached; escalated to human decision.'
-            : res.recommendedNextEffort
-              ? `Peer review recorded (recommended fix effort: ${res.recommendedNextEffort}).`
-              : 'Peer review recorded.'
-        );
+        showToast('Review saved.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
       }
     }
 
-    async function releaseClaim(claimId) {
-      await apiFetch(`/api/claims/${encodeURIComponent(claimId)}`, { method: 'DELETE' });
-      showToast('Scope lock released.');
+    async function submitClaim(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const errEl = document.getElementById('claimError');
+      try {
+        await apiFetch('/api/claims', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+        e.target.reset();
+        await closeTopLayerDialog(document.getElementById('claimDialog'));
+        showToast('File scope locked.');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
     }
 
-    async function triggerRateLimit(agentId) {
-      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/rate-limit`, {
-        method: 'POST',
-        body: JSON.stringify({ retryAfterSeconds: 3600, reason: 'HTTP 429 rate limit reached', autoRebalance: true }),
-      });
-      const moved = res.rebalance?.assignedCount || 0;
-      showToast(moved ? `${res.agent.name} hit 429; rebalanced ${moved} task(s) to teammates.` : `${res.agent.name} marked rate-limited (0% remaining).`);
+    async function submitWork(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      payload.files = (payload.files || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const errEl = document.getElementById('workError');
+      try {
+        await apiFetch('/api/work', { method: 'POST', body: JSON.stringify(payload) });
+        e.target.reset();
+        await closeTopLayerDialog(document.getElementById('workDialog'));
+        showToast('Submitted for a second look.');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
     }
 
     async function submitMessage(e) {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const payload = Object.fromEntries(fd.entries());
-      if (!payload.relatedId) delete payload.relatedId;
       const errEl = document.getElementById('messageError');
       try {
-        await apiFetch('/api/messages', { method: 'POST', body: JSON.stringify(payload) });
+        await apiFetch('/api/messages', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
         e.target.reset();
         await closeTopLayerDialog(document.getElementById('messageDialog'));
-        showToast('Inbox note posted.');
+        showToast('Note posted.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
       }
     }
 
-    async function submitProbeLocal(e) {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const payload = Object.fromEntries(fd.entries());
-      const errEl = document.getElementById('probeError');
-      try {
-        const res = await apiFetch('/api/watchers/probe-local', { method: 'POST', body: JSON.stringify(payload) });
-        await closeTopLayerDialog(document.getElementById('probeDialog'));
-        showToast(res.online ? `Local server online (${res.models.length} model(s) detected).` : `Local server unreachable (${res.error}).`);
-      } catch (err) {
-        errEl.textContent = err.message;
-        errEl.style.display = 'block';
-      }
-    }
-
-    async function rebalanceSpecificAgent(agentId) {
-      const payload = { fromAgentId: agentId };
-      if (currentWorkspace !== 'all') payload.workspace = currentWorkspace;
-      const res = await apiFetch('/api/tasks/rebalance', { method: 'POST', body: JSON.stringify(payload) });
-      if (!res.requeuedCount) {
-        showToast(`No open tasks assigned to ${agentId} needed rebalancing.`);
-      } else {
-        showToast(`Rebalanced ${res.assignedCount} of ${res.requeuedCount} task(s) off ${agentId}.`);
-      }
+    async function triggerRateLimit(agentId) {
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/rate-limit`, {
+        method: 'POST',
+        body: JSON.stringify({ retryAfterSeconds: 3600, reason: 'Usage limit reached', autoRebalance: true }),
+      });
+      const moved = res.rebalance?.assignedCount || 0;
+      showToast(moved ? `${res.agent.name} hit its limit; moved ${moved} task(s) automatically.` : `${res.agent.name} marked at 0% left.`);
     }
 
     async function restoreAgent(agentId) {
@@ -2923,14 +2723,14 @@
         provider: existing?.provider || 'custom',
         role: existing?.role || 'general',
         status: 'active',
-        workspace: existing?.workspace || (currentWorkspace !== 'all' ? currentWorkspace : 'default'),
-        currentTask: existing?.currentTask?.startsWith('Rate limited:') ? 'Back online and ready for assignment' : (existing?.currentTask || 'Back online'),
+        workspace: existing?.workspace || defaultWorkspace(),
+        currentTask: 'Ready for tasks',
       };
       if (existing && existing.quotaUnit !== 'unlimited' && (existing.quotaRemainingPct === 0 || existing.quotaRemainingPct == null)) {
         payload.quotaRemainingPct = 100;
       }
       await apiFetch('/api/agents/checkin', { method: 'POST', body: JSON.stringify(payload) });
-      showToast(`${payload.name} checked back in.`);
+      showToast(`${payload.name} is back online.`);
     }
 
     async function checkoutAgent(agentId) {
@@ -2938,12 +2738,17 @@
         method: 'POST',
         body: JSON.stringify({ releaseClaims: true }),
       });
-      showToast('Agent checked out.');
+      showToast('Assistant paused.');
+    }
+
+    async function releaseClaim(claimId) {
+      await apiFetch(`/api/claims/${encodeURIComponent(claimId)}`, { method: 'DELETE' });
+      showToast('File lock released.');
     }
 
     async function loadDemo() {
       await apiFetch('/api/demo', { method: 'POST' });
-      showToast('Sample fleet loaded. Click "Auto-distribute by quota" to route tasks.');
+      showToast('Sample fleet loaded.');
     }
 
     initDialogs();

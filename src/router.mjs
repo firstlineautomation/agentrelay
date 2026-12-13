@@ -184,19 +184,22 @@ export function selectAgentForTask({
       }
     }
 
-    // 3. Cost-tier & round effort optimization (Round 1 heavy -> high tier; Round 2+ fix passes step down)
+    // 3. Cost-tier & round effort optimization:
+    //    - Simple/light tasks (and low-effort fix rounds) strongly prefer free/local models (e.g. Qwen laptop)
+    //      so paid subscription quota is preserved for normal/complex work.
+    //    - Heavy Round 1 tasks prefer high-capability tiers.
     const tier = agent.costTier || 'medium';
     const roundNumber = Math.max(1, Number(task.roundNumber) || 1);
     const effort = task.recommendedEffort || computeRecommendedEffort({ complexity: task.complexity || 'medium', roundNumber });
     if (effort === 'low') {
-      if (tier === 'free') {
-        score += 28;
-        reasons.push(roundNumber > 1 ? `fix round ${roundNumber} step-down to free/low tier` : 'free tier preferred for light task');
+      if (tier === 'free' || isUnlimited) {
+        score += 75;
+        reasons.push('free local model (saves paid usage)');
       } else if (tier === 'low') {
-        score += 18;
+        score += 24;
         if (roundNumber > 1) reasons.push(`fix round ${roundNumber} step-down to low tier`);
       } else if (tier === 'high') {
-        score -= 20;
+        score -= 28;
       }
     } else if (effort === 'medium') {
       if (tier === 'medium' || tier === 'low') {
@@ -210,7 +213,7 @@ export function selectAgentForTask({
         score += 14;
         reasons.push('high-capability tier for heavy round 1 task');
       } else if (tier === 'free') {
-        score -= 12;
+        score -= 25;
       }
     }
 
@@ -220,10 +223,11 @@ export function selectAgentForTask({
       reasons.push('already holds matching scope lock');
     }
 
-    // 5. Workload spread penalty
+    // 5. Workload spread penalty (lighter penalty for free unlimited models handling simple tasks)
     const currentAssigned = assignedCountByAgent.get(agent.id) || 0;
     if (currentAssigned > 0) {
-      score -= currentAssigned * 16;
+      const penalty = effort === 'low' && (tier === 'free' || isUnlimited) ? 4 : 16;
+      score -= currentAssigned * penalty;
     }
 
     candidates.push({

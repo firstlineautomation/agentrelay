@@ -1940,15 +1940,15 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     });
     checkIn({
       agentId: 'qwen-local',
-      name: 'Local Qwen (LM Studio)',
+      name: 'Qwen Laptop (Free)',
       provider: 'lm-studio',
-      role: 'docs',
-      status: 'idle',
-      currentTask: 'Standing by for summaries, docs, and boilerplate generation',
+      role: 'general',
+      status: 'active',
+      currentTask: 'Ready for simple tasks, summaries, drafts, and cleanup (free local)',
       workspace: ws,
       quotaUnit: 'unlimited',
       costTier: 'free',
-      capabilities: ['docs', 'summaries', 'boilerplate', 'tests'],
+      capabilities: ['docs', 'summaries', 'boilerplate', 'tests', 'cleanup'],
     });
 
     claimScope({

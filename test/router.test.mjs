@@ -107,3 +107,24 @@ test('quota-aware workflow distribution skips low-quota agents, matches tiers/ro
     hub.close();
   }
 });
+
+test('all lower-end / simple tasks route to free local Qwen laptop even across multiple consecutive tasks', () => {
+  const hub = createHub({ dbPath: ':memory:' });
+  try {
+    hub.checkIn({ agentId: 'claude', provider: 'claude-code', role: 'general', workspace: 'home', quotaRemainingPct: 90, costTier: 'high' });
+    hub.checkIn({ agentId: 'cursor', provider: 'cursor', role: 'general', workspace: 'home', quotaRemainingPct: 95, costTier: 'medium' });
+    hub.checkIn({ agentId: 'qwen-laptop', name: 'Qwen Laptop (Free)', provider: 'lm-studio', role: 'general', workspace: 'home', quotaUnit: 'unlimited', costTier: 'free' });
+
+    hub.createTask({ title: 'Summarize meeting notes', complexity: 'light', workspace: 'home' });
+    hub.createTask({ title: 'Clean up CSV headers', complexity: 'light', workspace: 'home' });
+    hub.createTask({ title: 'Draft quick email reply', complexity: 'light', workspace: 'home' });
+
+    const dist = hub.distributeTasks({ workspace: 'home' });
+    assert.equal(dist.assignedCount, 3);
+    for (const item of dist.assigned) {
+      assert.equal(item.agent.id, 'qwen-laptop');
+    }
+  } finally {
+    hub.close();
+  }
+});
