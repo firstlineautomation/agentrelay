@@ -26,6 +26,7 @@
       --green-soft: #f0fdf4;
       --amber: #9a5404;
       --amber-bar: #d97706;
+      --amber-soft: #fffbeb;
       --red: #b91c1c;
       --red-soft: #fef2f2;
       --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -49,15 +50,8 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    button, input, select, textarea {
-      font-family: inherit;
-      font-size: var(--text-sm);
-    }
-
-    :focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
+    button, input, select, textarea { font-family: inherit; font-size: var(--text-sm); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
     .visually-hidden {
       position: absolute;
@@ -76,6 +70,31 @@
 
     @supports not selector(:popover-open) {
       [popover]:not(.\:popover-open) { display: none; }
+    }
+
+    /* Optional Password Unlock Screen */
+    .auth-gate {
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 1.5rem;
+    }
+
+    .auth-card {
+      width: min(420px, 100%);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 1.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .auth-card h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: -0.03em;
     }
 
     /* Masthead */
@@ -174,10 +193,7 @@
       transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .btn-primary:hover {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 
     .btn-dark {
       background: var(--ink);
@@ -205,10 +221,7 @@
       transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .btn-subtle:hover {
-      background: var(--surface-tint);
-      border-color: var(--border-strong);
-    }
+    .btn-subtle:hover { background: var(--surface-tint); border-color: var(--border-strong); }
 
     .btn-link {
       background: transparent;
@@ -225,20 +238,9 @@
       transition: color 140ms cubic-bezier(0.22, 1, 0.36, 1), text-decoration-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .btn-link:hover {
-      color: var(--ink);
-      text-decoration-color: var(--ink);
-    }
-
-    .btn-link.accent {
-      color: var(--accent);
-      text-decoration-color: rgba(217, 70, 31, 0.45);
-    }
-
-    .btn-link.accent:hover {
-      color: var(--accent-hover);
-      text-decoration-color: var(--accent-hover);
-    }
+    .btn-link:hover { color: var(--ink); text-decoration-color: var(--ink); }
+    .btn-link.accent { color: var(--accent); text-decoration-color: rgba(217, 70, 31, 0.45); }
+    .btn-link.accent:hover { color: var(--accent-hover); text-decoration-color: var(--accent-hover); }
 
     .inline-actions {
       display: inline-flex;
@@ -283,7 +285,6 @@
       border-radius: 5px;
       font-weight: 500;
       cursor: pointer;
-      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .action-popover button:hover { background: var(--surface-tint); }
@@ -317,18 +318,11 @@
       line-height: 1.1;
     }
 
-    .summary-line {
-      color: var(--ink-secondary);
-      font-size: var(--text-body);
-    }
-
+    .summary-line { color: var(--ink-secondary); font-size: var(--text-body); }
     .summary-line strong { color: var(--ink); }
 
-    /* Sheets & Section Bars */
-    .sheet {
-      background: var(--surface);
-      border: 1px solid var(--border);
-    }
+    /* Sheets & Bars */
+    .sheet { background: var(--surface); border: 1px solid var(--border); }
 
     .sheet-bar {
       padding: 1rem 1.25rem;
@@ -340,12 +334,7 @@
       flex-wrap: wrap;
     }
 
-    .sheet-bar h2 {
-      margin: 0;
-      font-size: var(--text-heading);
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
+    .sheet-bar h2 { margin: 0; font-size: var(--text-heading); font-weight: 700; letter-spacing: -0.02em; }
 
     .sheet-helper {
       padding: 0.625rem 1.25rem;
@@ -355,7 +344,7 @@
       font-size: var(--text-sm);
     }
 
-    /* Simple View: Clickable AI Assistant Usage Strip */
+    /* Clickable AI Assistant Usage Strip */
     .fleet-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
@@ -380,36 +369,37 @@
 
     .assistant-bay:hover { background: var(--surface-subtle); }
     .assistant-bay.low-quota { background: #fff9f7; }
-
-    .assistant-bay.selected {
-      background: var(--surface-subtle);
-      border-top-color: var(--ink);
-    }
-
-    .assistant-bay.selected.low-quota {
-      border-top-color: var(--accent);
-    }
+    .assistant-bay.selected { background: var(--surface-subtle); border-top-color: var(--ink); }
+    .assistant-bay.selected.low-quota { border-top-color: var(--accent); }
 
     .agent-head {
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 0.5rem;
+      gap: 0.625rem;
       width: 100%;
     }
 
-    .agent-name {
-      font-size: var(--text-body);
-      font-weight: 700;
-      color: var(--ink);
-      line-height: 1.25;
+    .agent-identity {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      min-width: 0;
     }
 
-    .agent-sub {
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-      margin-top: 2px;
+    .provider-icon {
+      width: 28px;
+      height: 28px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-subtle);
     }
+
+    .agent-name { font-size: var(--text-body); font-weight: 700; color: var(--ink); line-height: 1.25; }
+    .agent-sub { font-size: var(--text-sm); color: var(--ink-secondary); margin-top: 2px; }
 
     .status-indicator {
       display: inline-flex;
@@ -421,38 +411,20 @@
       flex-shrink: 0;
     }
 
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      display: inline-block;
-      background: var(--ink-muted);
-    }
-
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: var(--ink-muted); }
     .dot-active { background: var(--green-bar); }
     .dot-idle { background: #3b82f6; }
     .dot-blocked { background: var(--red); }
     .dot-offline { background: var(--border-strong); }
 
     /* Mechanical 10-tick fuel gauge */
-    .fuel-block {
-      display: flex;
-      flex-direction: column;
-      gap: 0.4375rem;
-      width: 100%;
-    }
-
-    .fuel-row {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.5rem;
-    }
+    .fuel-block { display: flex; flex-direction: column; gap: 0.4375rem; width: 100%; }
+    .fuel-row { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
 
     .fuel-pct {
-      font-size: 1.375rem;
+      font-size: 1.25rem;
       font-weight: 700;
-      letter-spacing: -0.025em;
+      letter-spacing: -0.02em;
       line-height: 1;
       white-space: nowrap;
     }
@@ -462,11 +434,7 @@
     .fuel-pct.health-low, .fuel-pct.health-critical { color: var(--accent); }
     .fuel-pct.health-unknown { color: var(--ink-muted); }
 
-    .fuel-meta {
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-      text-align: right;
-    }
+    .fuel-meta { font-size: var(--text-sm); color: var(--ink-secondary); text-align: right; }
 
     .fuel-ticks {
       display: grid;
@@ -476,11 +444,7 @@
       width: 100%;
     }
 
-    .tick {
-      background: var(--surface-tint);
-      border-radius: 1px;
-    }
-
+    .tick { background: var(--surface-tint); border-radius: 1px; }
     .tick.filled.health-healthy, .tick.filled.health-unlimited { background: var(--green-bar); }
     .tick.filled.health-moderate { background: var(--amber-bar); }
     .tick.filled.health-low, .tick.filled.health-critical { background: var(--accent); }
@@ -499,7 +463,7 @@
 
     .bay-foot strong { color: var(--ink); }
 
-    /* Expanded Clicked Assistant Drawer */
+    /* Expanded Clicked Assistant Inspector */
     .inspector-panel {
       border-top: 2px solid var(--ink);
       background: var(--surface-subtle);
@@ -517,15 +481,103 @@
       flex-wrap: wrap;
     }
 
-    .inspector-head h3 {
-      margin: 0;
-      font-size: var(--text-heading);
-      font-weight: 700;
-    }
+    .inspector-head h3 { margin: 0; font-size: var(--text-heading); font-weight: 700; }
 
-    .inspector-tasks {
+    .usage-quick-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.75rem 1rem;
       background: var(--surface);
       border: 1px solid var(--border);
+    }
+
+    .usage-quick-label {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .usage-level-group {
+      display: inline-flex;
+      background: var(--surface-tint);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+      flex-wrap: wrap;
+    }
+
+    .usage-level-group button {
+      border: 0;
+      background: transparent;
+      color: var(--ink-secondary);
+      padding: 0.375rem 0.75rem;
+      border-radius: 4px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .usage-level-group button:hover { color: var(--ink); }
+    .usage-level-group button[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(17, 20, 24, 0.1);
+    }
+
+    .usage-level-group button.lv-plenty[aria-pressed="true"] { color: var(--green); }
+    .usage-level-group button.lv-some[aria-pressed="true"] { color: var(--amber); }
+    .usage-level-group button.lv-low[aria-pressed="true"] { color: var(--accent); }
+
+    .inspector-tasks { background: var(--surface); border: 1px solid var(--border); }
+
+    /* First-Run Setup Wizard Picker */
+    .wizard-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.625rem;
+    }
+
+    .ai-pick-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.75rem;
+      padding: 0.875rem;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--surface);
+      cursor: pointer;
+      transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .ai-pick-card:hover { background: var(--surface-subtle); }
+    .ai-pick-card:has(input:checked) {
+      border-color: var(--ink);
+      background: var(--surface-subtle);
+      box-shadow: inset 0 0 0 1px var(--ink);
+    }
+
+    .ai-pick-card input {
+      accent-color: var(--accent);
+      width: 16px;
+      height: 16px;
+      margin: 4px 0 0;
+      flex-shrink: 0;
+    }
+
+    .ai-pick-title { font-weight: 700; font-size: var(--text-body); color: var(--ink); }
+    .ai-pick-desc { font-size: var(--text-sm); color: var(--ink-secondary); line-height: 1.35; }
+
+    .setup-snippet-card {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 0.875rem 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
     }
 
     /* Simple Ledger Rows */
@@ -543,40 +595,17 @@
     .ledger-row:last-child { border-bottom: 0; }
     .ledger-row:hover { background: var(--surface-subtle); }
 
-    .row-top {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-    }
+    .row-top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+    .row-title { font-size: var(--text-body); font-weight: 700; color: var(--ink); margin: 0; }
 
-    .row-title {
-      font-size: var(--text-body);
-      font-weight: 700;
-      color: var(--ink);
-      margin: 0;
-    }
-
-    .row-status {
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink-secondary);
-      white-space: nowrap;
-    }
-
+    .row-status { font-size: var(--text-sm); font-weight: 600; color: var(--ink-secondary); white-space: nowrap; }
     .row-status.st-pending_review, .row-status.st-queued { color: var(--amber); }
     .row-status.st-waiting { color: var(--ink-muted); }
     .row-status.st-changes_requested, .row-status.st-blocked, .row-status.st-needs_human { color: var(--accent); }
     .row-status.st-approved, .row-status.st-done { color: var(--green); }
     .row-status.st-assigned, .row-status.st-in_progress { color: var(--ink); }
 
-    .row-body {
-      margin: 0;
-      font-size: var(--text-body);
-      color: var(--ink-secondary);
-      max-width: 65ch;
-    }
+    .row-body { margin: 0; font-size: var(--text-body); color: var(--ink-secondary); max-width: 65ch; }
 
     .row-meta {
       display: flex;
@@ -596,12 +625,7 @@
       color: var(--ink-secondary);
     }
 
-    .owner-bar.free-route {
-      background: var(--green-soft);
-      border-left-color: var(--green-bar);
-      color: var(--green);
-    }
-
+    .owner-bar.free-route { background: var(--green-soft); border-left-color: var(--green-bar); color: var(--green); }
     .owner-bar strong { color: var(--ink); }
     .owner-bar.free-route strong { color: var(--green); }
 
@@ -618,22 +642,8 @@
       gap: 0.5rem;
     }
 
-    .attention-items {
-      margin: 0;
-      padding: 0;
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-    }
-
-    .attention-items li {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-    }
+    .attention-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.375rem; }
+    .attention-items li { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
 
     /* Technical View Layout */
     .workbench {
@@ -643,116 +653,31 @@
       align-items: start;
     }
 
-    @media (max-width: 1024px) {
-      .workbench { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 1024px) { .workbench { grid-template-columns: 1fr; } }
 
     .column { display: flex; flex-direction: column; gap: 1.5rem; min-width: 0; }
 
-    .filter-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem 1.25rem;
-      flex-wrap: wrap;
-    }
+    .filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem 1.25rem; flex-wrap: wrap; }
+    .search-group { display: flex; align-items: center; gap: 0.625rem; flex: 1 1 260px; max-width: 460px; }
+    .search-input { width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 6px; padding: 0.4375rem 0.75rem; }
+    .toggle-group { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
 
-    .search-group {
-      display: flex;
-      align-items: center;
-      gap: 0.625rem;
-      flex: 1 1 260px;
-      max-width: 460px;
-    }
+    .toggle-label { display: inline-flex; align-items: center; gap: 0.4375rem; font-size: var(--text-sm); color: var(--ink-secondary); cursor: pointer; user-select: none; }
+    .toggle-label input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
 
-    .search-input {
-      width: 100%;
-      background: var(--surface);
-      color: var(--ink);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 0.4375rem 0.75rem;
-    }
+    .path-list { display: flex; flex-wrap: wrap; gap: 0.375rem 0.875rem; font-family: var(--font-mono); font-size: var(--text-sm); color: var(--ink); overflow-wrap: anywhere; word-break: break-word; }
 
-    .toggle-group {
-      display: flex;
-      align-items: center;
-      gap: 1rem;
-      flex-wrap: wrap;
-    }
-
-    .toggle-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.4375rem;
-      font-size: var(--text-sm);
-      color: var(--ink-secondary);
-      cursor: pointer;
-      user-select: none;
-    }
-
-    .toggle-label input {
-      accent-color: var(--accent);
-      width: 15px;
-      height: 15px;
-      margin: 0;
-    }
-
-    .path-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.375rem 0.875rem;
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      color: var(--ink);
-      overflow-wrap: anywhere;
-      word-break: break-word;
-    }
-
-    .diff-viewer {
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--surface-subtle);
-      overflow: hidden;
-    }
-
-    .diff-viewer summary {
-      padding: 0.4375rem 0.75rem;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .diff-code {
-      margin: 0;
-      padding: 0.625rem 0.75rem;
-      border-top: 1px solid var(--border);
-      background: #ffffff;
-      font-family: var(--font-mono);
-      font-size: 0.78rem;
-      line-height: 1.5;
-      overflow-x: auto;
-      white-space: pre;
-    }
-
+    .diff-viewer { border: 1px solid var(--border); border-radius: 6px; background: var(--surface-subtle); overflow: hidden; }
+    .diff-viewer summary { padding: 0.4375rem 0.75rem; font-size: var(--text-sm); font-weight: 600; cursor: pointer; }
+    .diff-code { margin: 0; padding: 0.625rem 0.75rem; border-top: 1px solid var(--border); background: #ffffff; font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.5; overflow-x: auto; white-space: pre; }
     .diff-line-add { color: var(--green); background: #f0fdf4; display: block; }
     .diff-line-del { color: var(--red); background: #fef2f2; display: block; }
     .diff-line-hunk { color: var(--ink-muted); background: var(--surface-subtle); display: block; }
     .diff-line-ctx { color: var(--ink); display: block; }
 
-    .review-entry {
-      padding: 0.625rem 0.875rem;
-      background: var(--surface-subtle);
-      border-left: 2px solid var(--border-strong);
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      font-size: var(--text-sm);
-    }
-
+    .review-entry { padding: 0.625rem 0.875rem; background: var(--surface-subtle); border-left: 2px solid var(--border-strong); display: flex; flex-direction: column; gap: 0.25rem; font-size: var(--text-sm); }
     .review-entry.approved { border-left-color: var(--green-bar); }
     .review-entry.changes_requested { border-left-color: var(--accent); }
-
     .rubric-list { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.25rem; }
     .rubric-row { display: grid; grid-template-columns: 40px minmax(110px, auto) 1fr; gap: 0.5rem; font-size: var(--text-sm); }
     .rubric-ok { color: var(--green); font-weight: 700; }
@@ -760,16 +685,7 @@
     .missing-list { margin: 0.25rem 0 0; padding-left: 1.125rem; color: var(--ink); }
     .mention-token { font-family: var(--font-mono); font-weight: 500; color: var(--accent); }
 
-    .activity-row {
-      padding: 0.75rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-      display: grid;
-      grid-template-columns: 112px minmax(0, 1fr) auto;
-      gap: 0.75rem;
-      align-items: baseline;
-      font-size: var(--text-sm);
-    }
-
+    .activity-row { padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 0.75rem; align-items: baseline; font-size: var(--text-sm); }
     .activity-row:last-child { border-bottom: 0; }
     .activity-kind { font-weight: 600; color: var(--ink-secondary); }
     .activity-row.conflict-row { border-left: 3px solid var(--red); background: var(--red-soft); }
@@ -777,16 +693,8 @@
     .activity-row.quota-row { border-left: 3px solid var(--accent); background: var(--accent-soft); }
     .activity-row.quota-row .activity-kind { color: var(--accent); }
 
-    .empty-state {
-      padding: 1.75rem 1.25rem;
-      color: var(--ink-secondary);
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 0.75rem;
-    }
-
-    .empty-state p { margin: 0; max-width: 56ch; }
+    .empty-state { padding: 1.75rem 1.25rem; color: var(--ink-secondary); display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; }
+    .empty-state p { margin: 0; max-width: 60ch; }
 
     /* Footer */
     .desk-footer {
@@ -802,12 +710,8 @@
       color: var(--ink-muted);
     }
 
-    /* Radio difficulty picker in Simple Add Task modal */
-    .difficulty-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 0.5rem;
-    }
+    /* Radio difficulty picker */
+    .difficulty-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
 
     .difficulty-option {
       display: flex;
@@ -818,54 +722,43 @@
       border-radius: 6px;
       cursor: pointer;
       background: var(--surface);
+    }
+
+    .difficulty-option:has(input:checked) { border-color: var(--ink); background: var(--surface-subtle); }
+    .difficulty-option input { accent-color: var(--accent); margin: 0 0.375rem 0 0; }
+    .difficulty-title { display: flex; align-items: center; font-weight: 700; font-size: var(--text-sm); color: var(--ink); }
+    .difficulty-desc { font-size: 0.78rem; color: var(--ink-secondary); line-height: 1.35; }
+
+    /* Usage preset buttons inside Usage Modal */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.5rem;
+    }
+
+    .preset-btn {
+      padding: 0.625rem 0.5rem;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
       transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .difficulty-option:has(input:checked) {
-      border-color: var(--ink);
-      background: var(--surface-subtle);
-    }
+    .preset-btn span { font-size: 0.75rem; font-weight: 500; color: var(--ink-secondary); }
+    .preset-btn:hover { background: var(--surface-subtle); }
+    .preset-btn[aria-pressed="true"] { border-color: var(--ink); background: var(--surface-subtle); box-shadow: inset 0 0 0 1px var(--ink); }
 
-    .difficulty-option input {
-      accent-color: var(--accent);
-      margin: 0 0.375rem 0 0;
-    }
+    .slider-row { display: flex; align-items: center; gap: 0.75rem; }
+    .slider-row input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+    .slider-val { font-size: 1.125rem; font-weight: 700; min-width: 56px; text-align: right; }
 
-    .difficulty-title {
-      display: flex;
-      align-items: center;
-      font-weight: 700;
-      font-size: var(--text-sm);
-      color: var(--ink);
-    }
-
-    .difficulty-desc {
-      font-size: 0.78rem;
-      color: var(--ink-secondary);
-      line-height: 1.35;
-    }
-
-    /* Range slider for usage modal */
-    .slider-row {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-    }
-
-    .slider-row input[type="range"] {
-      flex: 1;
-      accent-color: var(--accent);
-      cursor: pointer;
-    }
-
-    .slider-val {
-      font-size: 1.125rem;
-      font-weight: 700;
-      min-width: 56px;
-      text-align: right;
-    }
-
-    /* Code snippets */
     .code-snippet {
       margin: 0;
       padding: 0.75rem 0.875rem;
@@ -880,12 +773,7 @@
       color: var(--ink);
     }
 
-    .snippet-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-    }
+    .snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 
     /* Accessible Manual Popover Toast */
     .toast-popover {
@@ -903,24 +791,8 @@
       font-weight: 500;
     }
 
-    .toast-popover:is(:popover-open, .\:popover-open) {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.875rem;
-    }
-
-    .toast-dismiss {
-      background: transparent;
-      border: 1px solid rgba(255, 255, 255, 0.28);
-      color: #ffffff;
-      border-radius: 4px;
-      padding: 0.25rem 0.5rem;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
+    .toast-popover:is(:popover-open, .\:popover-open) { display: flex; align-items: center; justify-content: space-between; gap: 0.875rem; }
+    .toast-dismiss { background: transparent; border: 1px solid rgba(255, 255, 255, 0.28); color: #ffffff; border-radius: 4px; padding: 0.25rem 0.5rem; font-size: var(--text-sm); font-weight: 600; cursor: pointer; flex-shrink: 0; }
 
     /* Native Modal Dialogs + Top-Layer Transitions */
     dialog {
@@ -929,10 +801,11 @@
       border: 1px solid var(--border-strong);
       border-radius: 8px;
       padding: 0;
-      width: min(540px, 94vw);
+      width: min(560px, 94vw);
       box-shadow: 0 24px 60px rgba(17, 20, 24, 0.24);
     }
 
+    dialog.wide-dialog { width: min(680px, 95vw); }
     dialog:modal { overscroll-behavior: contain; }
 
     dialog::backdrop {
@@ -969,90 +842,30 @@
     dialog[open]:where(:not([data-closing]))::backdrop { background-color: rgba(17, 20, 24, 0.45); }
     @starting-style { dialog[open]:where(:not([data-closing]))::backdrop { background-color: rgba(17, 20, 24, 0); } }
 
-    .modal-head {
-      padding: 1rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 1rem;
-    }
-
+    .modal-head { padding: 1rem 1.25rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
     .modal-head h1 { margin: 0; font-size: var(--text-heading); font-weight: 700; line-height: 1.25; }
-    .modal-body { padding: 1.125rem 1.25rem; display: flex; flex-direction: column; gap: 0.875rem; }
+    .modal-body { padding: 1.125rem 1.25rem; display: flex; flex-direction: column; gap: 0.875rem; max-height: 75vh; overflow-y: auto; }
     .field { display: flex; flex-direction: column; gap: 0.3125rem; }
     .field label { font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
-
-    .field input, .field select, .field textarea {
-      background: var(--surface);
-      color: var(--ink);
-      border: 1px solid var(--border-strong);
-      border-radius: 6px;
-      padding: 0.5rem 0.625rem;
-      font-size: var(--text-body);
-    }
-
+    .field input, .field select, .field textarea { background: var(--surface); color: var(--ink); border: 1px solid var(--border-strong); border-radius: 6px; padding: 0.5rem 0.625rem; font-size: var(--text-body); }
     .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+    .modal-foot { padding: 0.875rem 1.25rem; border-top: 1px solid var(--border); background: var(--surface-subtle); display: flex; justify-content: flex-end; gap: 0.625rem; }
 
-    .modal-foot {
-      padding: 0.875rem 1.25rem;
-      border-top: 1px solid var(--border);
-      background: var(--surface-subtle);
-      display: flex;
-      justify-content: flex-end;
-      gap: 0.625rem;
-    }
-
-    .error-banner {
-      background: var(--red-soft);
-      border-left: 3px solid var(--red);
-      color: var(--red);
-      padding: 0.625rem 0.75rem;
-      font-size: var(--text-sm);
-      font-weight: 500;
-      display: none;
-    }
-
-    .adv-fold {
-      border-top: 1px solid var(--border);
-      padding-top: 0.625rem;
-    }
-
-    .adv-fold summary {
-      font-size: var(--text-sm);
-      font-weight: 600;
-      color: var(--ink-secondary);
-      cursor: pointer;
-    }
-
-    .adv-fold-body {
-      margin-top: 0.75rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
-
+    .error-banner { background: var(--red-soft); border-left: 3px solid var(--red); color: var(--red); padding: 0.625rem 0.75rem; font-size: var(--text-sm); font-weight: 500; display: none; }
+    .adv-fold { border-top: 1px solid var(--border); padding-top: 0.625rem; }
+    .adv-fold summary { font-size: var(--text-sm); font-weight: 600; color: var(--ink-secondary); cursor: pointer; }
+    .adv-fold-body { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.75rem; }
     .hidden { display: none !important; }
 
     @media (max-width: 720px) {
-      .masthead-inner {
-        padding: 0.75rem 1rem;
-        flex-direction: column;
-        align-items: stretch;
-        gap: 0.625rem;
-      }
-
-      .masthead-controls {
-        justify-content: space-between;
-        width: 100%;
-      }
-
+      .masthead-inner { padding: 0.75rem 1rem; flex-direction: column; align-items: stretch; gap: 0.625rem; }
+      .masthead-controls { justify-content: space-between; width: 100%; }
       .shell { padding: 1rem 1rem 3rem; }
       .fleet-grid { grid-template-columns: 1fr; }
       .assistant-bay { border-right: 0; }
-      .difficulty-grid { grid-template-columns: 1fr; }
-      .field-row { grid-template-columns: 1fr; }
+      .difficulty-grid, .preset-grid, .field-row { grid-template-columns: 1fr; }
       .activity-row { grid-template-columns: 1fr; gap: 0.25rem; }
+      .desk-footer .btn-link { white-space: normal; text-align: left; }
       .toast-popover { inset: auto 0.75rem 0.75rem 0.75rem; max-width: none; }
     }
 
@@ -1063,9 +876,10 @@
   </style>
 </head>
 <body>
-  <header class="masthead">
-    <div class="masthead-inner">
-      <a href="/" class="brand" aria-label="AgentRelay home">
+  <!-- Optional Password Gate (only shown when server started with --password / AGENTRELAY_PASSWORD) -->
+  <section id="authGate" class="auth-gate hidden">
+    <form class="auth-card" onsubmit="submitLogin(event)">
+      <div class="brand">
         <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
           <rect x="1" y="1" width="24" height="24" rx="4" stroke="#111418" stroke-width="2" />
           <circle cx="8" cy="13" r="2.75" fill="#111418" />
@@ -1074,171 +888,198 @@
           <path d="M10.5 11.75L15.5 9.25M10.5 14.25L15.5 16.75" stroke="#111418" stroke-width="1.75" stroke-linecap="round" />
         </svg>
         <span class="brand-wordmark">AgentRelay</span>
-      </a>
-
-      <div class="masthead-controls">
-        <div class="segmented" role="group" aria-label="Choose view">
-          <button type="button" data-mode="simple" aria-pressed="true" onclick="setAppMode('simple')">Simple home</button>
-          <button type="button" data-mode="technical" aria-pressed="false" onclick="setAppMode('technical')">Technical details</button>
-        </div>
-        <button type="button" class="btn-primary" onclick="openModal('taskDialog')">+ Add task</button>
       </div>
-    </div>
-  </header>
+      <h1>Unlock your board</h1>
+      <p class="row-body">This AgentRelay server is password-protected.</p>
+      <div class="error-banner" id="loginError"></div>
+      <div class="field">
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" name="password" type="password" required autocomplete="current-password" />
+      </div>
+      <button type="submit" class="btn-primary">Unlock</button>
+    </form>
+  </section>
 
-  <!-- SIMPLE HOME VIEW (Everyday plain-English mode) -->
-  <main class="shell" id="simpleView">
-    <section class="page-header">
-      <h1>Your AI team</h1>
-      <div class="summary-line tabular" id="simpleSummary">Loading your assistants...</div>
-    </section>
+  <!-- Main App Shell -->
+  <div id="appShell">
+    <header class="masthead">
+      <div class="masthead-inner">
+        <a href="/" class="brand" aria-label="AgentRelay home">
+          <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="24" height="24" rx="4" stroke="#111418" stroke-width="2" />
+            <circle cx="8" cy="13" r="2.75" fill="#111418" />
+            <circle cx="18" cy="8" r="2.75" fill="#D9461F" />
+            <circle cx="18" cy="18" r="2.75" fill="#111418" />
+            <path d="M10.5 11.75L15.5 9.25M10.5 14.25L15.5 16.75" stroke="#111418" stroke-width="1.75" stroke-linecap="round" />
+          </svg>
+          <span class="brand-wordmark">AgentRelay</span>
+        </a>
 
-    <section id="simpleAttention" class="attention-strip hidden" aria-live="polite">
-      <ul id="simpleAttentionList" class="attention-items"></ul>
-    </section>
+        <div class="masthead-controls">
+          <div class="segmented" role="group" aria-label="Choose view">
+            <button type="button" data-mode="simple" aria-pressed="true" onclick="setAppMode('simple')">Simple home</button>
+            <button type="button" data-mode="technical" aria-pressed="false" onclick="setAppMode('technical')">Technical details</button>
+          </div>
+          <button type="button" class="btn-subtle" onclick="openSetupWizard()">Setup AIs</button>
+          <button type="button" class="btn-primary" onclick="openModal('taskDialog')">+ Add task</button>
+        </div>
+      </div>
+    </header>
 
-    <!-- 1. Leftover usage strip (click any assistant to inspect its running tasks) -->
-    <section class="sheet">
-      <div class="sheet-bar">
-        <h2>Leftover usage</h2>
+    <!-- SIMPLE HOME VIEW (Plain-English everyday mode) -->
+    <main class="shell" id="simpleView">
+      <section class="page-header">
+        <h1>Your AI team</h1>
+        <div class="summary-line tabular" id="simpleSummary">Loading your assistants...</div>
+      </section>
+
+      <section id="simpleAttention" class="attention-strip hidden" aria-live="polite">
+        <ul id="simpleAttentionList" class="attention-items"></ul>
+      </section>
+
+      <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
+      <section class="sheet">
+        <div class="sheet-bar">
+          <h2>Leftover usage</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link accent" onclick="openModal('probeDialog')">Connect a local AI</button>
+            <button type="button" class="btn-link" onclick="openSetupWizard()">Setup wizard</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Click any AI below to see what it is working on, update its leftover usage (Plenty, Some, Almost out), or move its tasks to another AI with more room.
+        </div>
+        <div class="fleet-grid" id="simpleAgentsGrid"></div>
+
+        <!-- Clicked Assistant Inspector -->
+        <div id="agentInspector" class="inspector-panel hidden" aria-live="polite"></div>
+      </section>
+
+      <!-- 2. Simple Task Queue -->
+      <section class="sheet">
+        <div class="sheet-bar">
+          <h2>Tasks</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-subtle" onclick="rebalanceLowQuota()">Move tasks off low AIs</button>
+            <button type="button" class="btn-primary" onclick="distributeWorkflow()">Assign tasks automatically</button>
+          </div>
+        </div>
+        <div class="sheet-helper" id="simpleRoutingHelper">
+          Tasks go automatically to whichever AI has the most room. Connect a free local AI if you want simple tasks handled for free.
+        </div>
+        <div class="ledger" id="simpleTasksList"></div>
+      </section>
+
+      <!-- 3. Finished work ready for a second look -->
+      <section class="sheet" id="simpleReviewSection">
+        <div class="sheet-bar">
+          <h2>Finished work ready for a second look</h2>
+          <button type="button" class="btn-link" onclick="setAppMode('technical')">See Git diffs &amp; reports</button>
+        </div>
+        <div class="ledger" id="simpleReviewsList"></div>
+      </section>
+    </main>
+
+    <!-- TECHNICAL DETAILS VIEW (Developer / Power-user mode) -->
+    <main class="shell hidden" id="technicalView">
+      <section class="page-header">
+        <h1>Technical details</h1>
         <div class="inline-actions">
-          <button type="button" class="btn-link accent" onclick="openQwenModal()">Connect Qwen laptop</button>
-          <button type="button" class="btn-link" onclick="openModal('checkinDialog')">+ Add assistant</button>
-        </div>
-      </div>
-      <div class="sheet-helper">
-        Click any assistant below to see the tasks it is running, adjust its leftover usage, or move its work to another AI with more room.
-      </div>
-      <div class="fleet-grid" id="simpleAgentsGrid"></div>
-
-      <!-- Clicked Assistant Inspector -->
-      <div id="agentInspector" class="inspector-panel hidden" aria-live="polite"></div>
-    </section>
-
-    <!-- 2. Simple Task Queue & 1-Click Auto-Distribute -->
-    <section class="sheet">
-      <div class="sheet-bar">
-        <h2>Tasks</h2>
-        <div class="inline-actions">
-          <button type="button" class="btn-subtle" onclick="rebalanceLowQuota()">Offload low-usage AIs</button>
-          <button type="button" class="btn-primary" onclick="distributeWorkflow()">Distribute tasks automatically</button>
-        </div>
-      </div>
-      <div class="sheet-helper">
-        Simple tasks go to your free Qwen laptop first. Normal and complex tasks go to whichever AI has the most leftover usage.
-      </div>
-      <div class="ledger" id="simpleTasksList"></div>
-    </section>
-
-    <!-- 3. Ready for a second look (calm plain-English review section) -->
-    <section class="sheet" id="simpleReviewSection">
-      <div class="sheet-bar">
-        <h2>Finished work ready for a second look</h2>
-        <button type="button" class="btn-link" onclick="setAppMode('technical')">See Git diffs &amp; reports</button>
-      </div>
-      <div class="ledger" id="simpleReviewsList"></div>
-    </section>
-  </main>
-
-  <!-- TECHNICAL DETAILS VIEW (Developer / Power-user mode) -->
-  <main class="shell hidden" id="technicalView">
-    <section class="page-header">
-      <h1>Technical details</h1>
-      <div class="inline-actions">
-        <select id="workspaceFilter" class="workspace-select" aria-label="Filter by workspace">
-          <option value="all">All workspaces</option>
-        </select>
-        <button type="button" id="dispatchTrigger" class="btn-dark" popovertarget="dispatchPanel">+ Tools &amp; setup</button>
-        <div id="dispatchPanel" popover="auto" class="action-popover">
-          <button type="button" onclick="triggerAction('connectDialog')">Connect agents (MCP &amp; CLI)</button>
-          <button type="button" onclick="triggerAction('probeDialog')">Probe local LM Studio / Ollama</button>
-          <button type="button" onclick="triggerAction('claimDialog')">Lock a file scope</button>
-          <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
-          <button type="button" onclick="triggerAction('messageDialog')">Post agent inbox note</button>
-          <hr />
-          <button type="button" onclick="closeDispatchPanel(); loadDemo();">Reset sample fleet</button>
-        </div>
-      </div>
-    </section>
-
-    <section class="filter-bar" aria-label="Search and view filters">
-      <div class="search-group">
-        <input type="search" id="searchInput" class="search-input" placeholder="Search tasks, handoffs, files, locks, notes, or logs..." aria-label="Search technical details" />
-        <button type="button" id="clearSearchBtn" class="btn-link hidden" onclick="clearSearch()">Clear</button>
-      </div>
-      <div class="toggle-group">
-        <label class="toggle-label">
-          <input type="checkbox" id="hideOfflineToggle" />
-          Hide offline agents
-        </label>
-        <label class="toggle-label">
-          <input type="checkbox" id="hideDoneToggle" />
-          Hide done tasks
-        </label>
-        <button type="button" class="btn-link" onclick="openModal('connectDialog')">MCP &amp; CLI setup</button>
-      </div>
-    </section>
-
-    <section class="workbench">
-      <div class="column">
-        <section class="sheet">
-          <div class="sheet-bar">
-            <h2>Peer reviews, Git diffs &amp; review.md</h2>
-            <span class="fuel-meta tabular" id="workCount">0 items</span>
+          <select id="workspaceFilter" class="workspace-select" aria-label="Filter by workspace">
+            <option value="all">All workspaces</option>
+          </select>
+          <button type="button" id="dispatchTrigger" class="btn-dark" popovertarget="dispatchPanel">+ Tools &amp; setup</button>
+          <div id="dispatchPanel" popover="auto" class="action-popover">
+            <button type="button" onclick="closeDispatchPanel(); openSetupWizard();">First-run AI setup wizard</button>
+            <button type="button" onclick="triggerAction('connectDialog')">MCP &amp; CLI setup snippets</button>
+            <button type="button" onclick="triggerAction('probeDialog')">Probe local LM Studio / Ollama</button>
+            <button type="button" onclick="triggerAction('claimDialog')">Lock a file scope</button>
+            <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
+            <button type="button" onclick="triggerAction('messageDialog')">Post agent inbox note</button>
+            <hr />
+            <button type="button" onclick="closeDispatchPanel(); loadDemo();">Load sample workspace</button>
           </div>
-          <div class="ledger" id="techWorkList"></div>
-        </section>
+        </div>
+      </section>
 
-        <section class="sheet">
-          <div class="sheet-bar">
-            <h2>Agent rate limits &amp; controls</h2>
-            <button type="button" class="btn-link" onclick="openModal('checkinDialog')">Check in agent</button>
-          </div>
-          <div class="ledger" id="techAgentsList"></div>
-        </section>
-      </div>
+      <section class="filter-bar" aria-label="Search and view filters">
+        <div class="search-group">
+          <input type="search" id="searchInput" class="search-input" placeholder="Search handoffs, files in use, notes, or logs..." aria-label="Search technical details" />
+          <button type="button" id="clearSearchBtn" class="btn-link hidden" onclick="clearSearch()">Clear</button>
+        </div>
+        <div class="toggle-group">
+          <label class="toggle-label">
+            <input type="checkbox" id="hideOfflineToggle" />
+            Hide offline agents
+          </label>
+          <button type="button" class="btn-link" onclick="openModal('connectDialog')">MCP &amp; CLI setup</button>
+        </div>
+      </section>
 
-      <div class="column">
-        <section class="sheet">
-          <div class="sheet-bar">
-            <h2>Active file scope locks</h2>
-            <div class="inline-actions">
-              <span class="fuel-meta tabular" id="claimsCount">0 locks</span>
-              <button type="button" class="btn-link" onclick="openModal('claimDialog')">Lock scope</button>
+      <section class="workbench">
+        <div class="column">
+          <section class="sheet">
+            <div class="sheet-bar">
+              <h2>Peer reviews, Git diffs &amp; review.md</h2>
+              <span class="fuel-meta tabular" id="workCount">0 items</span>
             </div>
-          </div>
-          <div class="ledger" id="claimsList"></div>
-        </section>
+            <div class="ledger" id="techWorkList"></div>
+          </section>
 
-        <section class="sheet">
-          <div class="sheet-bar">
-            <h2>Agent inbox &amp; @mentions</h2>
-            <div class="inline-actions">
-              <span class="fuel-meta tabular" id="messagesCount">0 notes</span>
-              <button type="button" class="btn-link" onclick="openModal('messageDialog')">Post note</button>
+          <section class="sheet">
+            <div class="sheet-bar">
+              <h2>Agent rate limits &amp; controls</h2>
+              <button type="button" class="btn-link" onclick="openModal('checkinDialog')">Add custom agent</button>
             </div>
-          </div>
-          <div class="ledger" id="messagesList"></div>
-        </section>
+            <div class="ledger" id="techAgentsList"></div>
+          </section>
+        </div>
 
-        <section class="sheet">
-          <div class="sheet-bar">
-            <h2>Relay activity log</h2>
-            <span class="fuel-meta tabular" id="activityCount">Latest 0</span>
-          </div>
-          <div class="ledger" id="activityList"></div>
-        </section>
-      </div>
-    </section>
-  </main>
+        <div class="column">
+          <section class="sheet">
+            <div class="sheet-bar">
+              <h2>Files currently in use (scope locks)</h2>
+              <div class="inline-actions">
+                <span class="fuel-meta tabular" id="claimsCount">0 locks</span>
+                <button type="button" class="btn-link" onclick="openModal('claimDialog')">Lock file</button>
+              </div>
+            </div>
+            <div class="ledger" id="claimsList"></div>
+          </section>
 
-  <footer class="desk-footer">
-    <span>
-      AgentRelay ·
-      <button type="button" class="btn-link" id="footerModeToggle" onclick="toggleAppMode()">Open Technical details (scope locks, Git diffs, MCP setup)</button>
-    </span>
-    <span id="connectionStatus" class="tabular">Connected</span>
-  </footer>
+          <section class="sheet">
+            <div class="sheet-bar">
+              <h2>Agent inbox &amp; @mentions</h2>
+              <div class="inline-actions">
+                <span class="fuel-meta tabular" id="messagesCount">0 notes</span>
+                <button type="button" class="btn-link" onclick="openModal('messageDialog')">Post note</button>
+              </div>
+            </div>
+            <div class="ledger" id="messagesList"></div>
+          </section>
+
+          <section class="sheet">
+            <div class="sheet-bar">
+              <h2>Relay activity log</h2>
+              <span class="fuel-meta tabular" id="activityCount">Latest 0</span>
+            </div>
+            <div class="ledger" id="activityList"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="desk-footer">
+      <span>
+        AgentRelay ·
+        <button type="button" class="btn-link" id="footerModeToggle" onclick="toggleAppMode()">Open Technical details (files in use, Git diffs, setup snippets)</button>
+      </span>
+      <span class="inline-actions">
+        <button type="button" id="logoutBtn" class="btn-link hidden" onclick="logoutAuth()">Lock board</button>
+        <span id="connectionStatus" class="tabular">Connected</span>
+      </span>
+    </footer>
+  </div>
 
   <!-- Accessible Notifications Region -->
   <div role="region" aria-label="Notifications">
@@ -1253,6 +1094,30 @@
   <datalist id="agentOptions"></datalist>
   <datalist id="recipientOptions"></datalist>
 
+  <!-- First-Run Visual AI Setup Wizard Dialog -->
+  <dialog id="setupDialog" class="wide-dialog" closedby="any" aria-labelledby="setupHeading">
+    <div class="modal-head">
+      <h1 id="setupHeading">Pick the AIs you use</h1>
+      <button type="button" class="btn-link" onclick="closeModal('setupDialog')">Close</button>
+    </div>
+    <div class="modal-body" id="setupStep1">
+      <p class="row-body">Select the AI assistants you use so AgentRelay can add them to your board and generate each tool's 1-click setup snippet.</p>
+      <div class="wizard-grid" id="setupPickerGrid"></div>
+    </div>
+    <div class="modal-body hidden" id="setupStep2">
+      <p class="row-body">Your AIs are on the board. Copy the setup snippet below into each tool you want connected automatically:</p>
+      <div id="setupSnippetsList" style="display:flex; flex-direction:column; gap:0.75rem;"></div>
+    </div>
+    <div class="modal-foot" id="setupFoot1">
+      <button type="button" class="btn-link" onclick="closeModal('setupDialog'); loadDemo();">Try sample data instead</button>
+      <button type="button" class="btn-primary" onclick="applySetupWizard()">Add selected AIs &amp; get snippets</button>
+    </div>
+    <div class="modal-foot hidden" id="setupFoot2">
+      <button type="button" class="btn-subtle" onclick="showSetupStep(1)">Back</button>
+      <button type="button" class="btn-primary" onclick="closeModal('setupDialog')">Done</button>
+    </div>
+  </dialog>
+
   <!-- Simple Add Task Dialog -->
   <dialog id="taskDialog" closedby="any" aria-labelledby="taskHeading">
     <form onsubmit="submitTask(event)">
@@ -1264,7 +1129,7 @@
         <div class="error-banner" id="taskError"></div>
         <div class="field">
           <label for="tk-title">What needs to be done?</label>
-          <input id="tk-title" name="title" required autofocus placeholder="e.g. Summarize my meeting notes or build login page" />
+          <input id="tk-title" name="title" required autofocus placeholder="e.g. Summarize meeting notes or build settings page" />
         </div>
         <div class="field">
           <label for="tk-desc">Details (optional)</label>
@@ -1275,11 +1140,11 @@
           <div class="difficulty-grid">
             <label class="difficulty-option">
               <span class="difficulty-title"><input type="radio" name="complexity" value="light" checked /> Simple</span>
-              <span class="difficulty-desc">Goes straight to your free Qwen laptop</span>
+              <span class="difficulty-desc" id="simpleDiffDesc">Uses a free local AI if connected, or the AI with the most room</span>
             </label>
             <label class="difficulty-option">
               <span class="difficulty-title"><input type="radio" name="complexity" value="medium" /> Normal</span>
-              <span class="difficulty-desc">Goes to the AI with the most usage left</span>
+              <span class="difficulty-desc">Goes to the AI with the most leftover usage</span>
             </label>
             <label class="difficulty-option">
               <span class="difficulty-title"><input type="radio" name="complexity" value="heavy" /> Complex</span>
@@ -1293,7 +1158,7 @@
         </label>
 
         <details class="adv-fold">
-          <summary>Advanced options (optional)</summary>
+          <summary>More options (optional)</summary>
           <div class="adv-fold-body">
             <div class="field-row">
               <div class="field">
@@ -1318,11 +1183,11 @@
                 </select>
               </div>
               <div class="field">
-                <label for="tk-scopes">Files to lock (optional)</label>
+                <label for="tk-scopes">Files to mark in use</label>
                 <input id="tk-scopes" name="scopes" placeholder="src/page.tsx" />
               </div>
             </div>
-            <input type="hidden" name="workspace" value="acme-webapp" />
+            <input type="hidden" name="workspace" value="default" />
           </div>
         </details>
       </div>
@@ -1333,7 +1198,7 @@
     </form>
   </dialog>
 
-  <!-- Friendly Update Usage Modal (with Slider) -->
+  <!-- Friendly Update Usage Modal (Plenty / Some / Almost out + optional slider) -->
   <dialog id="usageDialog" closedby="any" aria-labelledby="usageHeading">
     <form onsubmit="submitUsage(event)">
       <div class="modal-head">
@@ -1345,20 +1210,36 @@
         <input type="hidden" name="agentId" id="usageAgentId" />
         <p class="row-body" id="usageTargetInfo"></p>
 
-        <label class="toggle-label">
-          <input type="checkbox" id="us-unlimited" onchange="toggleUnlimitedInput(this.checked)" />
-          This assistant is free / unlimited (like a local Qwen laptop)
-        </label>
-
-        <div class="field" id="us-slider-wrap">
-          <label for="us-slider">How much usage is left?</label>
-          <div class="slider-row">
-            <input id="us-slider" type="range" min="0" max="100" step="1" value="75" oninput="syncSliderToNum(this.value)" />
-            <span class="slider-val tabular" id="us-slider-label">75%</span>
-          </div>
-          <input id="us-pct" name="quotaRemainingPct" type="hidden" value="75" />
+        <div class="preset-grid" role="group" aria-label="Quick usage level">
+          <button type="button" class="preset-btn" data-preset="plenty" aria-pressed="false" onclick="chooseUsagePreset('plenty')">
+            Plenty
+            <span>~85% left</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="some" aria-pressed="false" onclick="chooseUsagePreset('some')">
+            Some
+            <span>~45% left</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="low" aria-pressed="false" onclick="chooseUsagePreset('low')">
+            Almost out
+            <span>~10% left</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="free" aria-pressed="false" onclick="chooseUsagePreset('free')">
+            Free local
+            <span>Unlimited</span>
+          </button>
         </div>
 
+        <details class="adv-fold" id="exactSliderFold">
+          <summary>Set exact percentage instead</summary>
+          <div class="adv-fold-body">
+            <div class="slider-row">
+              <input id="us-slider" type="range" min="0" max="100" step="1" value="85" oninput="syncSliderToNum(this.value)" />
+              <span class="slider-val tabular" id="us-slider-label">85%</span>
+            </div>
+          </div>
+        </details>
+
+        <input id="us-pct" name="quotaRemainingPct" type="hidden" value="85" />
         <input type="hidden" name="quotaUnit" id="us-unit" value="percent" />
         <input type="hidden" name="costTier" id="us-tier" value="medium" />
       </div>
@@ -1369,11 +1250,11 @@
     </form>
   </dialog>
 
-  <!-- Add Assistant Dialog -->
+  <!-- Add Custom Assistant Dialog -->
   <dialog id="checkinDialog" closedby="any" aria-labelledby="checkinHeading">
     <form onsubmit="submitCheckin(event)">
       <div class="modal-head">
-        <h1 id="checkinHeading">Add an AI assistant</h1>
+        <h1 id="checkinHeading">Add a custom AI assistant</h1>
         <button type="button" class="btn-link" onclick="closeModal('checkinDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1381,32 +1262,37 @@
         <div class="field-row">
           <div class="field">
             <label for="ci-name">Name</label>
-            <input id="ci-name" name="name" required autofocus placeholder="e.g. Claude, ChatGPT, My Qwen Laptop" />
+            <input id="ci-name" name="name" required autofocus placeholder="e.g. Claude, Cursor, Local AI" />
           </div>
           <div class="field">
             <label for="ci-provider">App or service</label>
-            <input id="ci-provider" name="provider" value="claude-code" placeholder="claude, cursor, lm-studio" />
+            <input id="ci-provider" name="provider" value="custom" placeholder="claude-code, cursor, ollama" />
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label for="ci-quota">Leftover usage (%)</label>
-            <input id="ci-quota" name="quotaRemainingPct" type="number" min="0" max="100" value="100" />
+            <label for="ci-level">Leftover usage</label>
+            <select id="ci-level" name="usageLevel">
+              <option value="plenty" selected>Plenty (~85%)</option>
+              <option value="some">Some (~45%)</option>
+              <option value="low">Almost out (~10%)</option>
+              <option value="free">Free / unlimited local AI</option>
+            </select>
           </div>
           <div class="field">
             <label for="ci-cost">Plan type</label>
             <select id="ci-cost" name="costTier">
-              <option value="free">Free / local (gets simple tasks first)</option>
-              <option value="medium" selected>Standard paid subscription</option>
+              <option value="free">Free / local</option>
+              <option value="medium" selected>Standard subscription</option>
               <option value="high">Flagship / limited subscription</option>
             </select>
           </div>
         </div>
         <div class="field">
-          <label for="ci-task">What is it focused on? (optional)</label>
+          <label for="ci-task">Current focus (optional)</label>
           <input id="ci-task" name="currentTask" placeholder="Available for new tasks" />
         </div>
-        <input type="hidden" name="workspace" value="acme-webapp" />
+        <input type="hidden" name="workspace" value="default" />
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('checkinDialog')">Cancel</button>
@@ -1415,36 +1301,36 @@
     </form>
   </dialog>
 
-  <!-- Connect Qwen Laptop / Local Model Dialog -->
+  <!-- Connect a Local AI Dialog (LM Studio / Ollama) -->
   <dialog id="probeDialog" closedby="any" aria-labelledby="probeHeading">
     <form onsubmit="submitProbeLocal(event)">
       <div class="modal-head">
-        <h1 id="probeHeading">Connect your Qwen laptop</h1>
+        <h1 id="probeHeading">Connect a free local AI</h1>
         <button type="button" class="btn-link" onclick="closeModal('probeDialog')">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="probeError"></div>
-        <p class="row-body">Check if LM Studio or Ollama is reachable on your network and automatically add it as your free assistant for all simple tasks.</p>
-        <div class="field">
-          <label for="pr-url">Laptop server address</label>
-          <input id="pr-url" name="url" required autofocus value="http://192.168.1.109:1235" placeholder="http://192.168.1.109:1235" />
-        </div>
+        <p class="row-body">Connect a local model server (LM Studio or Ollama on this computer or your local network) so simple tasks run for free.</p>
         <div class="field-row">
           <div class="field">
-            <label for="pr-name">Display name</label>
-            <input id="pr-name" name="name" value="Qwen Laptop (Free)" required />
-          </div>
-          <div class="field">
             <label for="pr-provider">Local app</label>
-            <select id="pr-provider" name="provider">
+            <select id="pr-provider" name="provider" onchange="updateLocalUrlPlaceholder(this.value)">
               <option value="lm-studio" selected>LM Studio</option>
               <option value="ollama">Ollama</option>
             </select>
           </div>
+          <div class="field">
+            <label for="pr-name">Display name</label>
+            <input id="pr-name" name="name" value="Local AI (LM Studio)" required />
+          </div>
         </div>
-        <input type="hidden" name="agentId" value="qwen-local" />
+        <div class="field">
+          <label for="pr-url">Local server address</label>
+          <input id="pr-url" name="url" required autofocus placeholder="http://127.0.0.1:1234" />
+        </div>
+        <input type="hidden" name="agentId" value="local-ai" />
         <input type="hidden" name="role" value="general" />
-        <input type="hidden" name="workspace" value="acme-webapp" />
+        <input type="hidden" name="workspace" value="default" />
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('probeDialog')">Cancel</button>
@@ -1453,7 +1339,7 @@
     </form>
   </dialog>
 
-  <!-- Quick Review / Second Look Dialog -->
+  <!-- Review Finished Work Dialog -->
   <dialog id="reviewDialog" closedby="any" aria-labelledby="reviewHeading">
     <form onsubmit="submitReview(event)">
       <div class="modal-head">
@@ -1498,14 +1384,14 @@
     </form>
   </dialog>
 
-  <!-- Technical Dialogs (Connect MCP, Lock Scope, Submit Handoff, Inbox Note, Export review.md) -->
+  <!-- Technical Dialogs -->
   <dialog id="connectDialog" closedby="any" aria-labelledby="connectHeading">
     <div class="modal-head">
-      <h1 id="connectHeading">Connect agents (MCP &amp; CLI)</h1>
+      <h1 id="connectHeading">MCP &amp; CLI setup</h1>
       <button type="button" class="btn-link" onclick="closeModal('connectDialog')">Close</button>
     </div>
     <div class="modal-body">
-      <p class="row-body">Paste this into your MCP config (Antigravity, Claude Code, Cursor, Codex) so your agents update this board automatically.</p>
+      <p class="row-body">Add AgentRelay to your MCP client config so your AI tools check in and share status automatically.</p>
       <div class="field">
         <div class="snippet-head">
           <label for="mcpSnippet">MCP config JSON</label>
@@ -1529,7 +1415,7 @@
   <dialog id="claimDialog" closedby="any" aria-labelledby="claimHeading">
     <form onsubmit="submitClaim(event)">
       <div class="modal-head">
-        <h1 id="claimHeading">Lock a file scope</h1>
+        <h1 id="claimHeading">Mark a file as in use</h1>
         <button type="button" class="btn-link" onclick="closeModal('claimDialog')">Close</button>
       </div>
       <div class="modal-body">
@@ -1541,7 +1427,7 @@
           </div>
           <div class="field">
             <label for="cl-ws">Workspace</label>
-            <input id="cl-ws" name="workspace" value="acme-webapp" />
+            <input id="cl-ws" name="workspace" value="default" />
           </div>
         </div>
         <div class="field">
@@ -1555,7 +1441,7 @@
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('claimDialog')">Cancel</button>
-        <button type="submit" class="btn-primary">Lock scope</button>
+        <button type="submit" class="btn-primary">Lock file</button>
       </div>
     </form>
   </dialog>
@@ -1575,7 +1461,7 @@
           </div>
           <div class="field">
             <label for="wk-ws">Workspace</label>
-            <input id="wk-ws" name="workspace" value="acme-webapp" />
+            <input id="wk-ws" name="workspace" value="default" />
           </div>
         </div>
         <div class="field">
@@ -1618,13 +1504,13 @@
         </div>
         <div class="field">
           <label for="ms-subject">Subject</label>
-          <input id="ms-subject" name="subject" autofocus placeholder="Quick handoff note" />
+          <input id="ms-subject" name="subject" autofocus placeholder="Quick note" />
         </div>
         <div class="field">
           <label for="ms-body">Message</label>
           <textarea id="ms-body" name="body" rows="3" required placeholder="Use @name to tag an assistant"></textarea>
         </div>
-        <input type="hidden" name="workspace" value="acme-webapp" />
+        <input type="hidden" name="workspace" value="default" />
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('messageDialog')">Cancel</button>
@@ -1666,8 +1552,8 @@
     let latestBoard = null;
     let searchQuery = '';
     let hideOffline = false;
-    let hideDone = false;
     let resolvedCliPath = 'bin/agentrelay.mjs';
+    let authRequired = false;
     let eventSource = null;
     let toastTimer = null;
     let pendingToastMsg = null;
@@ -1677,6 +1563,89 @@
     const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat
       ? new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
       : null;
+
+    const AI_CATALOG = [
+      {
+        id: 'claude-code',
+        agentId: 'claude-code',
+        name: 'Claude Code',
+        provider: 'claude-code',
+        role: 'backend',
+        costTier: 'high',
+        quotaRemainingPct: 85,
+        desc: 'Deep coding, architecture, and complex edits',
+        configPath: '~/.claude.json (or .mcp.json)',
+        snippet: (cli) => JSON.stringify({ mcpServers: { agentrelay: { command: 'node', args: [cli, 'mcp'] } } }, null, 2),
+      },
+      {
+        id: 'cursor',
+        agentId: 'cursor',
+        name: 'Cursor',
+        provider: 'cursor',
+        role: 'frontend',
+        costTier: 'medium',
+        quotaRemainingPct: 85,
+        desc: 'Editor-integrated coding and UI iterations',
+        configPath: '.cursor/mcp.json',
+        snippet: (cli) => JSON.stringify({ mcpServers: { agentrelay: { command: 'node', args: [cli, 'mcp'] } } }, null, 2),
+      },
+      {
+        id: 'antigravity',
+        agentId: 'antigravity',
+        name: 'Antigravity / Gemini',
+        provider: 'antigravity',
+        role: 'reviewer',
+        costTier: 'medium',
+        quotaRemainingPct: 85,
+        desc: 'Planning, verification, and cross-checking work',
+        configPath: '~/.gemini/config/mcp_config.json',
+        snippet: (cli) => JSON.stringify({ mcpServers: { agentrelay: { command: 'node', args: [cli, 'mcp'] } } }, null, 2),
+      },
+      {
+        id: 'codex',
+        agentId: 'codex',
+        name: 'ChatGPT / Codex',
+        provider: 'codex',
+        role: 'general',
+        costTier: 'medium',
+        quotaRemainingPct: 85,
+        desc: 'General coding, tests, and refactors',
+        configPath: '~/.codex/config.toml',
+        snippet: (cli) => `[mcp_servers.agentrelay]\ncommand = "node"\nargs = [${JSON.stringify(cli)}, "mcp"]`,
+      },
+      {
+        id: 'local-ai',
+        agentId: 'local-ai',
+        name: 'Local AI (LM Studio / Ollama)',
+        provider: 'lm-studio',
+        role: 'general',
+        costTier: 'free',
+        quotaUnit: 'unlimited',
+        desc: 'Free local model — takes all simple tasks first',
+        configPath: 'Connect via local address (or CLI watcher)',
+        snippet: (cli) => `node ${JSON.stringify(cli)} probe-local --url http://127.0.0.1:1234 --agent local-ai --watch 30`,
+      },
+    ];
+
+    function providerSvg(provider) {
+      const p = String(provider || '').toLowerCase();
+      if (p.includes('claude')) {
+        return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5V14.5M2.4 4.75L13.6 11.25M13.6 4.75L2.4 11.25" stroke="#D9461F" stroke-width="1.8" stroke-linecap="round"/></svg>';
+      }
+      if (p.includes('cursor')) {
+        return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 2.5L13 7.5L8.2 9.1L6.5 13.8L3 2.5Z" stroke="#111418" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+      }
+      if (p.includes('antigravity') || p.includes('gemini')) {
+        return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5C8.5 5.4 10.6 7.5 14.5 8C10.6 8.5 8.5 10.6 8 14.5C7.5 10.6 5.4 8.5 1.5 8C5.4 7.5 7.5 5.4 8 1.5Z" stroke="#111418" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+      }
+      if (p.includes('codex') || p.includes('openai') || p.includes('gpt')) {
+        return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><polygon points="8,1.5 13.5,4.75 13.5,11.25 8,14.5 2.5,11.25 2.5,4.75" stroke="#111418" stroke-width="1.5"/><circle cx="8" cy="8" r="2" fill="#111418"/></svg>';
+      }
+      if (p.includes('lm-studio') || p.includes('ollama') || p.includes('local')) {
+        return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" stroke="#15803D" stroke-width="1.5"/><path d="M1 13H15" stroke="#15803D" stroke-width="1.5" stroke-linecap="round"/></svg>';
+      }
+      return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="#4C5561" stroke-width="1.5"/></svg>';
+    }
 
     const SIMPLE_STATUS = {
       waiting: 'Waiting on another task',
@@ -1693,28 +1662,22 @@
       comment: 'Note',
     };
 
-    const DIFFICULTY_LABELS = {
-      light: 'Simple · Free Qwen first',
-      medium: 'Normal',
-      heavy: 'Complex',
-    };
-
     const EVENT_LABELS = {
       check_in: 'Online',
       check_out: 'Paused',
       usage_updated: 'Usage updated',
-      low_quota_alert: 'Running low',
+      low_quota_alert: 'Almost out',
       rate_limited: 'Limit hit',
-      claim: 'File locked',
-      release: 'File unlocked',
+      claim: 'File in use',
+      release: 'File freed',
       conflict_blocked: 'Overlap blocked',
       task_created: 'Task added',
       task_unlocked: 'Unlocked',
       task_distributed: 'Task assigned',
       task_updated: 'Task updated',
-      work_submitted: 'Work finished',
+      work_submitted: 'Finished work',
       review_submitted: 'Reviewed',
-      human_escalation: 'Needs human',
+      human_escalation: 'Needs decision',
       message_posted: 'Inbox note',
     };
 
@@ -1749,6 +1712,37 @@
       return `${Math.round(diffSec / 360) / 10}h`;
     }
 
+    function getUsageBucket(agent) {
+      if (agent.quotaUnit === 'unlimited' || agent.costTier === 'free') return 'free';
+      if (agent.quotaRemainingPct == null) return 'unknown';
+      if (agent.quotaRemainingPct <= 15) return 'low';
+      if (agent.quotaRemainingPct <= 60) return 'some';
+      return 'plenty';
+    }
+
+    function getUsageLabel(agent) {
+      const b = getUsageBucket(agent);
+      if (b === 'free') return 'Free · Unlimited';
+      if (b === 'plenty') return `Plenty (${Math.round(agent.quotaRemainingPct)}%)`;
+      if (b === 'some') return `Some (${Math.round(agent.quotaRemainingPct)}%)`;
+      if (b === 'low') return `Almost out (${Math.round(agent.quotaRemainingPct)}%)`;
+      return 'Usage not set';
+    }
+
+    function getConnectedFreeLocalAgent(board) {
+      return (board?.agents || []).find(
+        (a) => a.status !== 'offline' && (a.quotaUnit === 'unlimited' || a.costTier === 'free')
+      ) || null;
+    }
+
+    function getDifficultyLabel(complexity, freeLocal) {
+      if (complexity === 'light') {
+        return freeLocal ? `Simple · ${freeLocal.name} first` : 'Simple';
+      }
+      if (complexity === 'heavy') return 'Complex';
+      return 'Normal';
+    }
+
     function setAppMode(mode) {
       appMode = mode;
       document.getElementById('simpleView').classList.toggle('hidden', mode !== 'simple');
@@ -1758,7 +1752,7 @@
       });
       document.getElementById('footerModeToggle').textContent =
         mode === 'simple'
-          ? 'Open Technical details (scope locks, Git diffs, MCP setup)'
+          ? 'Open Technical details (files in use, Git diffs, setup snippets)'
           : 'Back to Simple home';
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
@@ -1777,15 +1771,14 @@
         (a) => (a.status === 'active' || a.status === 'idle') && a.id !== excludeAgentId
       );
       if (!agents.length) return null;
-      const scored = [...agents].sort((a, b) => {
+      return [...agents].sort((a, b) => {
         const aFree = a.quotaUnit === 'unlimited' || a.costTier === 'free';
         const bFree = b.quotaUnit === 'unlimited' || b.costTier === 'free';
         if (complexity === 'light' && aFree !== bFree) return aFree ? -1 : 1;
         const aPct = a.quotaUnit === 'unlimited' ? 100 : (a.quotaRemainingPct ?? 50);
         const bPct = b.quotaUnit === 'unlimited' ? 100 : (b.quotaRemainingPct ?? 50);
         return bPct - aPct;
-      });
-      return scored[0];
+      })[0];
     }
 
     function canTransitionDisplay() {
@@ -1895,9 +1888,7 @@
 
     function closeDispatchPanel() {
       const panel = document.getElementById('dispatchPanel');
-      if (typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) {
-        panel.hidePopover();
-      }
+      if (typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) panel.hidePopover();
     }
 
     function triggerAction(dialogId) {
@@ -1907,7 +1898,7 @@
 
     function defaultWorkspace() {
       if (currentWorkspace !== 'all') return currentWorkspace;
-      return latestBoard?.workspaces?.[0] || 'acme-webapp';
+      return latestBoard?.workspaces?.[0] || 'default';
     }
 
     function openModal(id) {
@@ -1924,39 +1915,170 @@
       closeTopLayerDialog(document.getElementById(id));
     }
 
-    function openQwenModal() {
-      openModal('probeDialog');
+    /* Setup Wizard */
+    function renderSetupPicker() {
+      const existingProviders = new Set((latestBoard?.agents || []).map((a) => a.provider));
+      document.getElementById('setupPickerGrid').innerHTML = AI_CATALOG.map((item) => {
+        const alreadyConnected = existingProviders.has(item.provider);
+        const preChecked = existingProviders.size ? alreadyConnected : item.id === 'claude-code' || item.id === 'cursor';
+        return `
+          <label class="ai-pick-card">
+            <input type="checkbox" name="setupAi" value="${esc(item.id)}" ${preChecked ? 'checked' : ''} />
+            <div class="provider-icon">${providerSvg(item.provider)}</div>
+            <div>
+              <div class="ai-pick-title">${esc(item.name)}${alreadyConnected ? ' <span style="font-weight:500;color:var(--green);font-size:0.75rem;">(on board)</span>' : ''}</div>
+              <div class="ai-pick-desc">${esc(item.desc)}</div>
+            </div>
+          </label>
+        `;
+      }).join('');
+    }
+
+    function showSetupStep(step) {
+      document.getElementById('setupStep1').classList.toggle('hidden', step !== 1);
+      document.getElementById('setupFoot1').classList.toggle('hidden', step !== 1);
+      document.getElementById('setupStep2').classList.toggle('hidden', step !== 2);
+      document.getElementById('setupFoot2').classList.toggle('hidden', step !== 2);
+      document.getElementById('setupHeading').textContent = step === 1 ? 'Pick the AIs you use' : 'Copy your setup snippets';
+    }
+
+    function openSetupWizard() {
+      renderSetupPicker();
+      showSetupStep(1);
+      openModal('setupDialog');
+    }
+
+    async function applySetupWizard() {
+      const selectedIds = [...document.querySelectorAll('#setupPickerGrid input[name="setupAi"]:checked')].map((el) => el.value);
+      if (!selectedIds.length) {
+        showToast('Pick at least one AI assistant first.');
+        return;
+      }
+      const existingProviders = new Set((latestBoard?.agents || []).map((a) => a.provider));
+      const ws = defaultWorkspace();
+      const chosen = AI_CATALOG.filter((item) => selectedIds.includes(item.id));
+      for (const item of chosen) {
+        if (existingProviders.has(item.provider)) continue;
+        await apiFetch('/api/agents/checkin', {
+          method: 'POST',
+          body: JSON.stringify({
+            agentId: item.agentId,
+            name: item.name,
+            provider: item.provider,
+            role: item.role,
+            status: 'active',
+            currentTask: 'Ready for tasks',
+            workspace: ws,
+            costTier: item.costTier,
+            quotaUnit: item.quotaUnit || 'percent',
+            quotaRemainingPct: item.quotaRemainingPct,
+          }),
+        });
+      }
+
+      document.getElementById('setupSnippetsList').innerHTML = chosen.map((item, idx) => {
+        const preId = `wizSnippet-${idx}`;
+        return `
+          <div class="setup-snippet-card">
+            <div class="snippet-head">
+              <div class="agent-identity">
+                <div class="provider-icon">${providerSvg(item.provider)}</div>
+                <div>
+                  <div class="agent-name">${esc(item.name)}</div>
+                  <div class="agent-sub mono">${esc(item.configPath)}</div>
+                </div>
+              </div>
+              <button type="button" class="btn-link accent" onclick="copySnippet('${preId}', this)">Copy snippet</button>
+            </div>
+            <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+          </div>
+        `;
+      }).join('');
+
+      showSetupStep(2);
+    }
+
+    function updateLocalUrlPlaceholder(provider) {
+      const urlInput = document.getElementById('pr-url');
+      const nameInput = document.getElementById('pr-name');
+      if (provider === 'ollama') {
+        urlInput.placeholder = 'http://127.0.0.1:11434';
+        if (nameInput.value === 'Local AI (LM Studio)') nameInput.value = 'Local AI (Ollama)';
+      } else {
+        urlInput.placeholder = 'http://127.0.0.1:1234';
+        if (nameInput.value === 'Local AI (Ollama)') nameInput.value = 'Local AI (LM Studio)';
+      }
+    }
+
+    /* Quick Usage Presets + Slider */
+    function setPresetPressed(preset) {
+      document.querySelectorAll('.preset-btn').forEach((b) => {
+        b.setAttribute('aria-pressed', b.dataset.preset === preset ? 'true' : 'false');
+      });
+    }
+
+    function chooseUsagePreset(preset) {
+      setPresetPressed(preset);
+      if (preset === 'free') {
+        document.getElementById('us-unit').value = 'unlimited';
+        document.getElementById('us-tier').value = 'free';
+        document.getElementById('us-pct').value = '100';
+        return;
+      }
+      const pctMap = { plenty: 85, some: 45, low: 10 };
+      const pct = pctMap[preset] ?? 75;
+      document.getElementById('us-unit').value = 'percent';
+      if (document.getElementById('us-tier').value === 'free') document.getElementById('us-tier').value = 'medium';
+      document.getElementById('us-slider').value = pct;
+      syncSliderToNum(pct);
     }
 
     function syncSliderToNum(val) {
       document.getElementById('us-pct').value = val;
       document.getElementById('us-slider-label').textContent = `${val}%`;
-    }
-
-    function toggleUnlimitedInput(isUnlimited) {
-      document.getElementById('us-slider-wrap').classList.toggle('hidden', isUnlimited);
-      document.getElementById('us-unit').value = isUnlimited ? 'unlimited' : 'percent';
-      document.getElementById('us-tier').value = isUnlimited ? 'free' : 'medium';
+      document.getElementById('us-unit').value = 'percent';
+      const n = Number(val);
+      setPresetPressed(n <= 15 ? 'low' : n <= 60 ? 'some' : 'plenty');
     }
 
     function openUsageModal(agentId, name, pct, unit, costTier) {
       document.getElementById('usageAgentId').value = agentId;
-      document.getElementById('usageTargetInfo').textContent = `Slide to set how much usage ${name} has left.`;
+      document.getElementById('usageTargetInfo').textContent = `How much usage does ${name} have left?`;
+      document.getElementById('us-tier').value = costTier || 'medium';
+      document.getElementById('exactSliderFold').open = false;
       const isFree = unit === 'unlimited' || costTier === 'free';
-      const val = pct !== '' && pct !== 'null' && pct !== 'undefined' ? Math.round(Number(pct)) : 75;
-      document.getElementById('us-unlimited').checked = isFree;
-      document.getElementById('us-slider').value = val;
-      syncSliderToNum(val);
-      toggleUnlimitedInput(isFree);
-      if (!isFree) document.getElementById('us-tier').value = costTier || 'medium';
+      if (isFree) {
+        chooseUsagePreset('free');
+      } else {
+        const n = pct !== '' && pct !== 'null' && pct !== 'undefined' ? Math.round(Number(pct)) : 85;
+        document.getElementById('us-slider').value = n;
+        syncSliderToNum(n);
+      }
       openModal('usageDialog');
+    }
+
+    async function setQuickUsageLevel(agentId, level) {
+      const map = {
+        plenty: { quotaRemainingPct: 85, quotaUnit: 'percent' },
+        some: { quotaRemainingPct: 45, quotaUnit: 'percent' },
+        low: { quotaRemainingPct: 10, quotaUnit: 'percent' },
+        free: { quotaUnit: 'unlimited', costTier: 'free' },
+      };
+      const payload = map[level];
+      if (!payload) return;
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/usage`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const label = level === 'free' ? 'Free · Unlimited' : level === 'plenty' ? 'Plenty' : level === 'some' ? 'Some' : 'Almost out';
+      showToast(`${res.agent.name} set to ${label}.`);
     }
 
     function openReviewModal(workItemId, title, authorId, isHumanOverride = false) {
       document.getElementById('reviewWorkItemId').value = workItemId;
       document.getElementById('reviewTargetInfo').textContent = isHumanOverride
         ? `Final decision for "${title}".`
-        : `Checking "${title}" finished by ${authorId}.`;
+        : `Checking finished work "${title}" by ${authorId}.`;
       document.getElementById('rv-human').checked = Boolean(isHumanOverride);
       const select = document.getElementById('rv-agent');
       const eligible = isHumanOverride
@@ -1990,6 +2112,10 @@
         headers: { 'Content-Type': 'application/json' },
         ...options,
       });
+      if (res.status === 401) {
+        showAuthGate(true);
+        throw new Error('Authentication required');
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || data.error || `Request failed (${res.status})`);
       return data;
@@ -2019,14 +2145,61 @@
         `node "${resolvedCliPath}" hook install --dir . --workspace "${ws}"`;
     }
 
-    async function loadConnectMeta() {
-      try {
-        const health = await apiFetch('/api/health');
-        if (health.cliPath) resolvedCliPath = health.cliPath;
-      } catch {
-        // ignore
+    function showAuthGate(locked) {
+      document.getElementById('authGate').classList.toggle('hidden', !locked);
+      document.getElementById('appShell').classList.toggle('hidden', locked);
+      if (locked && eventSource) {
+        eventSource.close();
+        eventSource = null;
       }
-      renderConnectSnippets();
+    }
+
+    async function submitLogin(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const errEl = document.getElementById('loginError');
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: fd.get('password') }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Incorrect password');
+        e.target.reset();
+        errEl.style.display = 'none';
+        showAuthGate(false);
+        document.getElementById('logoutBtn').classList.remove('hidden');
+        connectStream();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function logoutAuth() {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      showAuthGate(true);
+    }
+
+    async function bootstrapApp() {
+      try {
+        const res = await fetch('/api/health');
+        const health = await res.json();
+        if (health.cliPath) resolvedCliPath = health.cliPath;
+        authRequired = Boolean(health.authRequired);
+        renderConnectSnippets();
+        if (authRequired && !health.authenticated) {
+          showAuthGate(true);
+          return;
+        }
+        if (authRequired) {
+          document.getElementById('logoutBtn').classList.remove('hidden');
+        }
+      } catch {
+        renderConnectSnippets();
+      }
+      connectStream();
     }
 
     function resolveDepTitle(depId) {
@@ -2047,13 +2220,8 @@
         return `<span class="${cls}"></span>`;
       }).join('');
 
-      let headline = 'Usage not set';
-      if (isUnlimited) headline = 'Free · Unlimited';
-      else if (pct !== null && pct !== undefined) headline = `${pct}% left`;
-
       let rightNote = '';
       if (isUnlimited) rightNote = 'Simple tasks go here';
-      else if (agent.quotaHealth === 'low' || agent.quotaHealth === 'critical') rightNote = 'Running low';
       else if (agent.quotaResetsAt) {
         const until = timeUntil(agent.quotaResetsAt);
         rightNote = until === 'now' ? 'Reset ready' : `Resets in ${until}`;
@@ -2062,7 +2230,7 @@
       return `
         <div class="fuel-block">
           <div class="fuel-row">
-            <span class="fuel-pct tabular health-${esc(agent.quotaHealth)}">${esc(headline)}</span>
+            <span class="fuel-pct tabular health-${esc(agent.quotaHealth)}">${esc(getUsageLabel(agent))}</span>
             <span class="fuel-meta tabular">${esc(rightNote)}</span>
           </div>
           <div class="fuel-ticks" aria-hidden="true">${ticks}</div>
@@ -2084,6 +2252,11 @@
 
     function syncPickers(board) {
       const agents = board.agents || [];
+      const freeLocal = getConnectedFreeLocalAgent(board);
+      document.getElementById('simpleDiffDesc').textContent = freeLocal
+        ? `Goes to ${freeLocal.name} first (saves paid usage)`
+        : 'Uses a free local AI if connected, or whichever AI has the most room';
+
       document.getElementById('agentOptions').innerHTML = agents
         .map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
         .join('');
@@ -2112,19 +2285,26 @@
     function renderSimpleView(board) {
       const agents = board.agents || [];
       const tasks = board.tasks || [];
+      const claims = board.claims || [];
+      const freeLocal = getConnectedFreeLocalAgent(board);
       const openTasks = tasks.filter((t) => t.status !== 'done');
       const queuedCount = tasks.filter((t) => t.status === 'queued').length;
       const lowAgents = agents.filter((a) => a.status !== 'offline' && (a.quotaHealth === 'low' || a.quotaHealth === 'critical'));
 
+      // Dynamic generic routing helper text (only mentions free local AI if one is connected)
+      document.getElementById('simpleRoutingHelper').textContent = freeLocal
+        ? `Simple tasks go to ${freeLocal.name} first so your paid plans last longer. Normal and complex tasks go to whichever AI has the most room.`
+        : 'Tasks automatically go to whichever AI has the most leftover usage. Connect a free local AI (LM Studio or Ollama) anytime to run simple tasks for free.';
+
       // Plain-English top summary
       const activeCount = agents.filter((a) => a.status !== 'offline').length;
       const parts = [`<strong>${activeCount}</strong> assistant${activeCount === 1 ? '' : 's'} ready`];
-      if (lowAgents.length) parts.push(`<strong>${lowAgents.length}</strong> running low`);
+      if (lowAgents.length) parts.push(`<strong>${lowAgents.length}</strong> almost out`);
       if (queuedCount) parts.push(`<strong>${queuedCount}</strong> task${queuedCount === 1 ? '' : 's'} ready to assign`);
       else parts.push(`<strong>${openTasks.length}</strong> open task${openTasks.length === 1 ? '' : 's'}`);
       document.getElementById('simpleSummary').innerHTML = parts.join(' · ');
 
-      // Simple Attention Banner (only truly helpful alerts)
+      // Simple Attention Banner
       const alerts = [];
       for (const h of board.attention.needsHuman || []) {
         alerts.push(
@@ -2134,7 +2314,7 @@
       for (const a of lowAgents) {
         const aTasks = tasks.filter((t) => t.assignedAgentId === a.id && t.status !== 'done');
         alerts.push(
-          `<li><span><strong>${esc(a.name)}</strong> is running low (${esc(a.quotaRemainingPct)}% left)${aTasks.length ? ` with ${aTasks.length} task(s) assigned` : ''}.</span><button type="button" class="btn-link accent" onclick="offloadAgent('${esc(a.id)}')">Offload its tasks</button></li>`
+          `<li><span><strong>${esc(a.name)}</strong> is almost out (${esc(Math.round(a.quotaRemainingPct))}% left)${aTasks.length ? ` with ${aTasks.length} task(s) assigned` : ''}.</span><button type="button" class="btn-link accent" onclick="offloadAgent('${esc(a.id)}')">Move its tasks</button></li>`
         );
       }
       const attnEl = document.getElementById('simpleAttention');
@@ -2145,7 +2325,7 @@
         attnEl.classList.add('hidden');
       }
 
-      // Sort assistants nicely: Free Qwen laptop first, then highest remaining usage -> lowest
+      // Sort assistants: connected free local AI first (only if present), then highest leftover usage
       const sortedAgents = [...agents].sort((a, b) => {
         const aFree = a.quotaUnit === 'unlimited' || a.costTier === 'free';
         const bFree = b.quotaUnit === 'unlimited' || b.costTier === 'free';
@@ -2160,25 +2340,30 @@
       if (!sortedAgents.length) {
         grid.innerHTML = `
           <div class="empty-state">
-            <p>No AI assistants added yet. Load the sample setup to try it out, or connect your Qwen laptop.</p>
+            <p><strong>Welcome to AgentRelay.</strong> Pick the AI assistants you use (Claude Code, Cursor, Antigravity, Codex, or a free local AI) and we'll give you a 1-click setup snippet for each one.</p>
             <div class="inline-actions">
-              <button type="button" class="btn-primary" onclick="loadDemo()">Load sample setup</button>
-              <button type="button" class="btn-subtle" onclick="openQwenModal()">Connect Qwen laptop</button>
+              <button type="button" class="btn-primary" onclick="openSetupWizard()">Pick your AIs</button>
+              <button type="button" class="btn-subtle" onclick="loadDemo()">Try sample workspace</button>
             </div>
           </div>
         `;
       } else {
         grid.innerHTML = sortedAgents.map((a) => {
           const runningCount = tasks.filter((t) => t.assignedAgentId === a.id && t.status !== 'done').length;
+          const filesInUse = claims.filter((c) => c.agentId === a.id).length;
           const isLow = a.quotaHealth === 'low' || a.quotaHealth === 'critical';
           const isSelected = selectedAgentId === a.id;
-          const statusWord = a.status === 'offline' ? 'Paused' : a.status === 'blocked' ? 'Paused' : 'Online';
+          const statusWord = a.status === 'offline' || a.status === 'blocked' ? 'Paused' : 'Online';
+          const subLabel = a.quotaUnit === 'unlimited' || a.costTier === 'free' ? 'Free local AI' : a.provider;
           return `
             <button type="button" class="assistant-bay ${isLow ? 'low-quota' : ''} ${isSelected ? 'selected' : ''}" aria-pressed="${isSelected}" onclick="selectAgent('${esc(a.id)}')">
               <div class="agent-head">
-                <div>
-                  <div class="agent-name">${esc(a.name)}</div>
-                  <div class="agent-sub">${esc(a.quotaUnit === 'unlimited' ? 'Free local laptop' : a.provider)}</div>
+                <div class="agent-identity">
+                  <div class="provider-icon">${providerSvg(a.provider)}</div>
+                  <div>
+                    <div class="agent-name">${esc(a.name)}</div>
+                    <div class="agent-sub">${esc(subLabel)}</div>
+                  </div>
                 </div>
                 <span class="status-indicator">
                   <span class="dot dot-${esc(a.status)}" aria-hidden="true"></span>
@@ -2187,7 +2372,7 @@
               </div>
               ${renderFuelGauge(a)}
               <div class="bay-foot">
-                <span><strong>${runningCount}</strong> task${runningCount === 1 ? '' : 's'} running</span>
+                <span><strong>${runningCount}</strong> task${runningCount === 1 ? '' : 's'}${filesInUse ? ` · ${filesInUse} file${filesInUse === 1 ? '' : 's'} in use` : ''}</span>
                 <span>${isSelected ? 'Showing tasks' : 'View tasks'}</span>
               </div>
             </button>
@@ -2195,31 +2380,46 @@
         }).join('');
       }
 
-      // Clicked Assistant Inspector Panel
+      // Clicked Assistant Inspector Panel (with 1-click Plenty / Some / Almost out)
       const inspector = document.getElementById('agentInspector');
       const selected = agents.find((a) => a.id === selectedAgentId);
       if (!selected) {
         inspector.classList.add('hidden');
       } else {
         const myTasks = tasks.filter((t) => t.assignedAgentId === selected.id && t.status !== 'done');
+        const myFiles = claims.filter((c) => c.agentId === selected.id);
         const bestTarget = getMostAvailableAgent(selected.id, 'medium');
         const isPaused = selected.status === 'offline' || selected.status === 'blocked';
-        const usageDesc = selected.quotaUnit === 'unlimited' ? 'Free · Unlimited' : `${selected.quotaRemainingPct ?? 0}% left`;
+        const bucket = getUsageBucket(selected);
 
         inspector.classList.remove('hidden');
         inspector.innerHTML = `
           <div class="inspector-head">
-            <div>
-              <h3>${esc(selected.name)} (${esc(usageDesc)})</h3>
-              <div class="agent-sub">${esc(selected.currentTask || 'Ready for tasks')}</div>
+            <div class="agent-identity">
+              <div class="provider-icon">${providerSvg(selected.provider)}</div>
+              <div>
+                <h3>${esc(selected.name)}</h3>
+                <div class="agent-sub">${esc(selected.currentTask || 'Ready for tasks')}${myFiles.length ? ` · ${myFiles.length} file${myFiles.length === 1 ? '' : 's'} in use` : ''}</div>
+              </div>
             </div>
             <div class="inline-actions">
-              <button type="button" class="btn-subtle" onclick="openUsageModal('${esc(selected.id)}', '${esc(selected.name)}', '${esc(selected.quotaRemainingPct)}', '${esc(selected.quotaUnit)}', '${esc(selected.costTier)}')">Update usage</button>
-              ${myTasks.length && bestTarget ? `<button type="button" class="btn-primary" onclick="offloadAgent('${esc(selected.id)}')">Offload ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
+              ${myTasks.length && bestTarget ? `<button type="button" class="btn-primary" onclick="offloadAgent('${esc(selected.id)}')">Move ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
               ${isPaused ? `<button type="button" class="btn-subtle" onclick="restoreAgent('${esc(selected.id)}')">Bring back online</button>` : `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(selected.id)}')">Pause</button>`}
               <button type="button" class="btn-link" onclick="selectAgent('${esc(selected.id)}')">Close</button>
             </div>
           </div>
+
+          <div class="usage-quick-bar">
+            <span class="usage-quick-label">Leftover usage:</span>
+            <div class="usage-level-group" role="group" aria-label="Quick leftover usage level">
+              <button type="button" class="lv-plenty" aria-pressed="${bucket === 'plenty'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'plenty')">Plenty</button>
+              <button type="button" class="lv-some" aria-pressed="${bucket === 'some'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'some')">Some</button>
+              <button type="button" class="lv-low" aria-pressed="${bucket === 'low'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'low')">Almost out</button>
+              <button type="button" class="lv-plenty" aria-pressed="${bucket === 'free'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'free')">Free local</button>
+            </div>
+            <button type="button" class="btn-link" onclick="openUsageModal('${esc(selected.id)}', '${esc(selected.name)}', '${esc(selected.quotaRemainingPct)}', '${esc(selected.quotaUnit)}', '${esc(selected.costTier)}')">Exact %</button>
+          </div>
+
           <div class="inspector-tasks">
             ${myTasks.length ? myTasks.map((t) => {
               const target = getMostAvailableAgent(selected.id, t.complexity);
@@ -2227,7 +2427,7 @@
                 <div class="ledger-row">
                   <div class="row-top">
                     <span class="row-title">${esc(t.title)}</span>
-                    <span class="row-status st-${esc(t.status)}">${esc(DIFFICULTY_LABELS[t.complexity] || 'Normal')}</span>
+                    <span class="row-status st-${esc(t.status)}">${esc(getDifficultyLabel(t.complexity, freeLocal))}</span>
                   </div>
                   ${t.description ? `<p class="row-body">${esc(t.description)}</p>` : ''}
                   <div class="row-meta">
@@ -2259,7 +2459,8 @@
         `;
       } else {
         tasksEl.innerHTML = tasks.map((t) => {
-          const isFreeOwner = t.assignedAgentId && agents.find((a) => a.id === t.assignedAgentId)?.costTier === 'free';
+          const ownerObj = t.assignedAgentId ? agents.find((a) => a.id === t.assignedAgentId) : null;
+          const isFreeOwner = Boolean(ownerObj && (ownerObj.costTier === 'free' || ownerObj.quotaUnit === 'unlimited'));
           const bestOther = getMostAvailableAgent(t.assignedAgentId, t.complexity);
           return `
             <article class="ledger-row">
@@ -2271,11 +2472,11 @@
               ${t.dependsOn?.length && t.status === 'waiting' ? `<div class="owner-bar">Waiting until <strong>${esc(t.dependsOn.map(resolveDepTitle).join(', '))}</strong> is approved, then it will assign itself automatically.</div>` : ''}
               ${t.assignedAgentId ? `
                 <div class="owner-bar ${isFreeOwner ? 'free-route' : ''}">
-                  Assigned to <strong>${esc(t.assignedAgentName)}</strong>${isFreeOwner ? ' · Free local laptop (saves paid usage)' : ''}
+                  Assigned to <strong>${esc(t.assignedAgentName)}</strong>${isFreeOwner ? ' · Free local AI (saves paid usage)' : ''}
                 </div>
               ` : ''}
               <div class="row-meta">
-                <span>${esc(DIFFICULTY_LABELS[t.complexity] || 'Normal')}</span>
+                <span>${esc(getDifficultyLabel(t.complexity, freeLocal))}</span>
                 <span class="inline-actions">
                   ${t.status !== 'done' && bestOther && t.status !== 'waiting' ? `<button type="button" class="btn-link" onclick="moveTaskToAgent('${esc(t.id)}', '${esc(bestOther.id)}', '${esc(bestOther.name)}')">${t.assignedAgentId ? 'Move to' : 'Give to'} ${esc(bestOther.name)}</button>` : ''}
                   ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>` : `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Re-open</button>`}
@@ -2286,7 +2487,7 @@
         }).join('');
       }
 
-      // Simple Second-Look Section
+      // Finished work ready for a second look
       const reviewItems = (board.workItems || []).filter((w) => w.status !== 'approved' && w.status !== 'completed');
       const revSection = document.getElementById('simpleReviewSection');
       const revList = document.getElementById('simpleReviewsList');
@@ -2329,7 +2530,6 @@
         .join('');
       wsSelect.value = board.workspaces.includes(prev) ? prev : 'all';
 
-      // Work items + Git diffs + rubrics + Export review.md
       const workItems = (board.workItems || []).filter((w) =>
         matchesQuery(q, w.id, w.title, w.summary, w.agentName, w.gitBranch, (w.files || []).join(' '))
       );
@@ -2365,9 +2565,8 @@
               </div>
             </article>
           `).join('')
-        : '<div class="empty-state"><p>No handoffs match your filter.</p></div>';
+        : '<div class="empty-state"><p>No finished work matches your filter.</p></div>';
 
-      // Technical agent controls (including Hit 429 & Check back in)
       const techAgents = (board.agents || []).filter((a) => {
         if (hideOffline && a.status === 'offline') return false;
         return matchesQuery(q, a.id, a.name, a.provider, a.role, (a.capabilities || []).join(' '));
@@ -2375,15 +2574,14 @@
       document.getElementById('techAgentsList').innerHTML = techAgents.length
         ? techAgents.map((a) => {
             const isDown = a.status === 'offline' || a.status === 'blocked';
-            const usageTxt = a.quotaUnit === 'unlimited' ? 'Unlimited (free)' : `${a.quotaRemainingPct ?? 'n/a'}% (${a.costTier} tier)`;
             return `
               <article class="ledger-row">
                 <div class="row-top">
                   <span class="row-title">${esc(a.name)} <span class="mono" style="font-weight:400; color:var(--ink-muted);">(${esc(a.id)})</span></span>
-                  <span class="row-status">${esc(usageTxt)}</span>
+                  <span class="row-status">${esc(getUsageLabel(a))}</span>
                 </div>
                 <div class="row-meta">
-                  <span>Role: ${esc(a.role)} · Skills: ${esc((a.capabilities || []).join(', ') || 'general')}</span>
+                  <span>Role: ${esc(a.role)} · Tier: ${esc(a.costTier)}</span>
                   <span class="inline-actions">
                     ${isDown ? `<button type="button" class="btn-link accent" onclick="restoreAgent('${esc(a.id)}')">Check back in</button>` : ''}
                     ${!isDown && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" onclick="triggerRateLimit('${esc(a.id)}')">Simulate 429</button>` : ''}
@@ -2395,7 +2593,6 @@
           }).join('')
         : '<div class="empty-state"><p>No agents match your filter.</p></div>';
 
-      // Scope locks
       const claims = (board.claims || []).filter((c) => matchesQuery(q, c.scope, c.agentId, c.agentName, c.reason));
       document.getElementById('claimsCount').textContent = `${claims.length} active`;
       document.getElementById('claimsList').innerHTML = claims.length
@@ -2412,9 +2609,8 @@
               </div>
             </article>
           `).join('')
-        : '<div class="empty-state"><p>No active file scope locks.</p></div>';
+        : '<div class="empty-state"><p>No files currently locked.</p></div>';
 
-      // Inbox
       const messages = (board.messages || []).filter((m) => matchesQuery(q, m.subject, m.body, m.fromAgentName, m.toTarget));
       document.getElementById('messagesCount').textContent = `${messages.length} note${messages.length === 1 ? '' : 's'}`;
       document.getElementById('messagesList').innerHTML = messages.length
@@ -2436,7 +2632,6 @@
           }).join('')
         : '<div class="empty-state"><p>No agent inbox notes.</p></div>';
 
-      // Activity log
       const activity = (board.activity || []).filter((ev) => matchesQuery(q, ev.eventType, ev.summary, ev.agentId));
       document.getElementById('activityCount').textContent = `Latest ${activity.length}`;
       document.getElementById('activityList').innerHTML = activity.length
@@ -2490,11 +2685,6 @@
       if (latestBoard) renderTechnicalView(latestBoard);
     });
 
-    document.getElementById('hideDoneToggle').addEventListener('change', (e) => {
-      hideDone = e.target.checked;
-      if (latestBoard) renderTechnicalView(latestBoard);
-    });
-
     function clearSearch() {
       searchQuery = '';
       document.getElementById('searchInput').value = '';
@@ -2520,7 +2710,7 @@
           const picked = dist.assigned?.[dist.assigned.length - 1];
           e.target.reset();
           await closeTopLayerDialog(document.getElementById('taskDialog'));
-          showToast(picked ? `Task assigned to ${picked.agent.name}.` : 'Task added to your queue.');
+          showToast(picked ? `Task assigned to ${picked.agent.name}.` : 'Task added.');
         } else {
           e.target.reset();
           await closeTopLayerDialog(document.getElementById('taskDialog'));
@@ -2538,7 +2728,7 @@
       if (!res.assignedCount) {
         showToast('All ready tasks are already assigned.');
       } else {
-        showToast(`Assigned ${res.assignedCount} task${res.assignedCount === 1 ? '' : 's'} (simple tasks routed to free Qwen first).`);
+        showToast(`Assigned ${res.assignedCount} task${res.assignedCount === 1 ? '' : 's'} by leftover usage.`);
       }
     }
 
@@ -2547,7 +2737,7 @@
       if (currentWorkspace !== 'all') payload.workspace = currentWorkspace;
       const res = await apiFetch('/api/tasks/rebalance', { method: 'POST', body: JSON.stringify(payload) });
       if (!res.requeuedCount) {
-        showToast('No running tasks to offload.');
+        showToast('No running tasks to move.');
       } else {
         showToast(`Moved ${res.assignedCount} task${res.assignedCount === 1 ? '' : 's'} to your most available AI.`);
       }
@@ -2584,11 +2774,13 @@
       const fd = new FormData(e.target);
       const payload = Object.fromEntries(fd.entries());
       payload.agentId = payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'assistant';
-      if (payload.costTier === 'free') {
+      const level = payload.usageLevel || 'plenty';
+      delete payload.usageLevel;
+      if (level === 'free' || payload.costTier === 'free') {
         payload.quotaUnit = 'unlimited';
-        delete payload.quotaRemainingPct;
+        payload.costTier = 'free';
       } else {
-        payload.quotaRemainingPct = Number(payload.quotaRemainingPct || 100);
+        payload.quotaRemainingPct = level === 'plenty' ? 85 : level === 'some' ? 45 : 10;
       }
       const errEl = document.getElementById('checkinError');
       try {
@@ -2617,7 +2809,7 @@
           body: JSON.stringify(payload),
         });
         await closeTopLayerDialog(document.getElementById('usageDialog'));
-        showToast(res.agent.quotaUnit === 'unlimited' ? `${res.agent.name} set to Free · Unlimited.` : `Saved ${res.agent.quotaRemainingPct}% left for ${res.agent.name}.`);
+        showToast(`${res.agent.name} updated to ${getUsageLabel(res.agent)}.`);
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -2632,7 +2824,7 @@
       try {
         const res = await apiFetch('/api/watchers/probe-local', { method: 'POST', body: JSON.stringify(payload) });
         await closeTopLayerDialog(document.getElementById('probeDialog'));
-        showToast(res.online ? `Connected! Qwen laptop is online (${res.models.length} model${res.models.length === 1 ? '' : 's'} ready).` : `Couldn't reach laptop right now (${res.error}).`);
+        showToast(res.online ? `Connected! Local AI is online (${res.models.length} model${res.models.length === 1 ? '' : 's'} ready).` : `Couldn't reach local server (${res.error}).`);
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -2667,7 +2859,7 @@
         await apiFetch('/api/claims', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
         e.target.reset();
         await closeTopLayerDialog(document.getElementById('claimDialog'));
-        showToast('File scope locked.');
+        showToast('File marked in use.');
       } catch (err) {
         errEl.textContent = err.message;
         errEl.style.display = 'block';
@@ -2712,7 +2904,7 @@
         body: JSON.stringify({ retryAfterSeconds: 3600, reason: 'Usage limit reached', autoRebalance: true }),
       });
       const moved = res.rebalance?.assignedCount || 0;
-      showToast(moved ? `${res.agent.name} hit its limit; moved ${moved} task(s) automatically.` : `${res.agent.name} marked at 0% left.`);
+      showToast(moved ? `${res.agent.name} hit its limit; moved ${moved} task(s) automatically.` : `${res.agent.name} marked almost out.`);
     }
 
     async function restoreAgent(agentId) {
@@ -2727,7 +2919,7 @@
         currentTask: 'Ready for tasks',
       };
       if (existing && existing.quotaUnit !== 'unlimited' && (existing.quotaRemainingPct === 0 || existing.quotaRemainingPct == null)) {
-        payload.quotaRemainingPct = 100;
+        payload.quotaRemainingPct = 85;
       }
       await apiFetch('/api/agents/checkin', { method: 'POST', body: JSON.stringify(payload) });
       showToast(`${payload.name} is back online.`);
@@ -2743,17 +2935,16 @@
 
     async function releaseClaim(claimId) {
       await apiFetch(`/api/claims/${encodeURIComponent(claimId)}`, { method: 'DELETE' });
-      showToast('File lock released.');
+      showToast('File freed.');
     }
 
     async function loadDemo() {
       await apiFetch('/api/demo', { method: 'POST' });
-      showToast('Sample fleet loaded.');
+      showToast('Sample workspace loaded.');
     }
 
     initDialogs();
-    loadConnectMeta();
-    connectStream();
+    bootstrapApp();
   </script>
 </body>
 </html>

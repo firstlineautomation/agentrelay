@@ -10,7 +10,10 @@ import { startServer } from '../src/server.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 function parseArgs(argv) {
-  const [command = 'help', ...rest] = argv;
+  const first = argv[0];
+  const hasExplicitCommand = first && !first.startsWith('-');
+  const command = hasExplicitCommand ? first : 'serve';
+  const rest = hasExplicitCommand ? argv.slice(1) : argv;
   const flags = {};
   const positional = [];
 
@@ -30,6 +33,8 @@ function parseArgs(argv) {
           flags[key] = true;
         }
       }
+    } else if (token === '-h') {
+      flags.h = true;
     } else {
       positional.push(token);
     }
@@ -49,7 +54,7 @@ function printHelp() {
   console.log(`AgentRelay — Multi-agent check-in, scope locks, handoffs & peer review
 
 Usage:
-  agentrelay serve [--port 4310] [--host 127.0.0.1] [--db <path>] [--demo]
+  agentrelay [serve] [--port 4310] [--host 127.0.0.1] [--password <secret>] [--db <path>] [--demo]
   agentrelay mcp [--db <path>]
   agentrelay init [--dir .] [--workspace <name>] [--targets all|agents,gemini,claude,cursor]
   agentrelay hook <install|uninstall|check> [--dir .] [--workspace <name>] [--agent <id>] [--force]
@@ -133,7 +138,7 @@ function printBoardText(board) {
 
 async function main() {
   const { command, flags, positional } = parseArgs(process.argv.slice(2));
-  if (command === 'help' || command === '--help' || command === '-h') {
+  if (command === 'help' || flags.help || flags.h) {
     printHelp();
     return;
   }
@@ -167,8 +172,18 @@ async function main() {
     }
     const port = flags.port !== undefined ? Number(flags.port) : DEFAULT_PORT;
     const host = typeof flags.host === 'string' ? flags.host : DEFAULT_HOST;
-    const srv = await startServer({ hub, host, port });
+    const password = typeof flags.password === 'string' ? flags.password : process.env.AGENTRELAY_PASSWORD || '';
+    const isLocalHost = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+
+    if (!isLocalHost && !password) {
+      console.error(
+        `Warning: Binding to "${host}" exposes AgentRelay beyond localhost without a password. Set --password <secret> or AGENTRELAY_PASSWORD before hosting on a network.`
+      );
+    }
+
+    const srv = await startServer({ hub, host, port, password });
     console.log(`AgentRelay dashboard & REST API listening at ${srv.url}`);
+    console.log(`Auth: ${password ? 'password enabled' : 'localhost only (no password)'}`);
     console.log(`SQLite database: ${hub.dbPath}`);
     console.log('Press Ctrl+C to stop.');
     const shutdown = async () => {

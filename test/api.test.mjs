@@ -163,3 +163,73 @@ test('REST API and Web Dashboard end-to-end flow', async () => {
     hub.close();
   }
 });
+
+test('REST API optional password protection (cookie + bearer auth)', async () => {
+  const hub = createHub({ dbPath: ':memory:' });
+  const srv = await startServer({ hub, host: '127.0.0.1', port: 0, password: 'relay-secret-password' });
+
+  try {
+    // Health endpoint stays public and advertises authRequired
+    const healthBefore = await fetch(`${srv.url}/api/health`);
+    assert.equal(healthBefore.status, 200);
+    const healthJson = await healthBefore.json();
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.authRequired, true);
+    assert.equal(healthJson.authenticated, false);
+
+    // Unauthenticated API requests are rejected with 401
+    const unauthBoard = await fetch(`${srv.url}/api/board`);
+    assert.equal(unauthBoard.status, 401);
+
+    // Bearer header works for CLI/scripts
+    const bearerBoard = await fetch(`${srv.url}/api/board`, {
+      headers: { Authorization: 'Bearer relay-secret-password' },
+    });
+    assert.equal(bearerBoard.status, 200);
+
+    // Wrong password rejected
+    const badLogin = await fetch(`${srv.url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong-password' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    // Correct password sets HttpOnly session cookie
+    const goodLogin = await fetch(`${srv.url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'relay-secret-password' }),
+    });
+    assert.equal(goodLogin.status, 200);
+    const setCookie = goodLogin.headers.get('set-cookie') || '';
+    assert.match(setCookie, /agentrelay_session=/);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    const cookieHeader = setCookie.split(';')[0];
+
+    // Cookie unlocks /api/board and marks /api/health authenticated
+    const authedBoard = await fetch(`${srv.url}/api/board`, {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(authedBoard.status, 200);
+
+    const healthAfter = await fetch(`${srv.url}/api/health`, {
+      headers: { Cookie: cookieHeader },
+    });
+    const healthAfterJson = await healthAfter.json();
+    assert.equal(healthAfterJson.authenticated, true);
+
+    // Logout clears session cookie
+    const logoutRes = await fetch(`${srv.url}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(logoutRes.status, 200);
+    const clearCookie = logoutRes.headers.get('set-cookie') || '';
+    assert.match(clearCookie, /Max-Age=0/i);
+  } finally {
+    await srv.close();
+    hub.close();
+  }
+});

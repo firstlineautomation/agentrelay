@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -9,6 +10,27 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
 const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'agentrelay.mjs');
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+const SESSION_COOKIE_NAME = 'agentrelay_session';
+
+function safeEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader) return out;
+  for (const part of String(cookieHeader).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
 
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
@@ -56,9 +78,33 @@ function classifyErrorStatus(err) {
   return 400;
 }
 
-export async function startServer({ hub, host = DEFAULT_HOST, port = DEFAULT_PORT } = {}) {
+export async function startServer({
+  hub,
+  host = DEFAULT_HOST,
+  port = DEFAULT_PORT,
+  password = process.env.AGENTRELAY_PASSWORD || '',
+} = {}) {
   const sseClients = new Set();
   let lastBroadcastVersion = hub.getStateVersion();
+  const authPassword = typeof password === 'string' && password.length > 0 ? password : '';
+  const sessionSecret = crypto.randomBytes(32);
+  const expectedToken = authPassword
+    ? crypto.createHmac('sha256', sessionSecret).update(authPassword).digest('hex')
+    : '';
+
+  function isAuthorized(req) {
+    if (!authPassword) return true;
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      const candidate = authHeader.slice(7).trim();
+      if (safeEqual(candidate, authPassword)) return true;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[SESSION_COOKIE_NAME] && safeEqual(cookies[SESSION_COOKIE_NAME], expectedToken)) {
+      return true;
+    }
+    return false;
+  }
 
   function broadcastBoard() {
     lastBroadcastVersion = hub.getStateVersion();
@@ -100,15 +146,52 @@ export async function startServer({ hub, host = DEFAULT_HOST, port = DEFAULT_POR
         return;
       }
 
-      // Health check
+      // Health check (always public; indicates whether auth is enabled)
       if (method === 'GET' && pathname === '/api/health') {
         sendJson(res, 200, {
           ok: true,
           service: 'agentrelay',
           dbPath: hub.dbPath,
           cliPath: CLI_PATH,
+          authRequired: Boolean(authPassword),
+          authenticated: isAuthorized(req),
           version: hub.getStateVersion(),
         });
+        return;
+      }
+
+      // Optional password login/logout when AGENTRELAY_PASSWORD / --password is set
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        if (!authPassword) {
+          sendJson(res, 200, { ok: true, authRequired: false });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!safeEqual(body.password || '', authPassword)) {
+          sendJson(res, 401, { error: 'Incorrect password' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Set-Cookie': `${SESSION_COOKIE_NAME}=${encodeURIComponent(expectedToken)}; HttpOnly; SameSite=Strict; Path=/`,
+        });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Set-Cookie': `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
+        });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+
+      // Protect all remaining /api/* endpoints when a password is configured
+      if (pathname.startsWith('/api/') && !isAuthorized(req)) {
+        sendJson(res, 401, { error: 'Authentication required', authRequired: true });
         return;
       }
 

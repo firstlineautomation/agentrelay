@@ -10,6 +10,13 @@
   "bin": {
     "agentrelay": "./bin/agentrelay.mjs"
   },
+  "files": [
+    "bin/",
+    "src/",
+    "DESIGN.md",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "start": "node bin/agentrelay.mjs serve",
     "mcp": "node bin/agentrelay.mjs mcp",

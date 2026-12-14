@@ -1888,6 +1888,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     db.prepare('DELETE FROM work_items WHERE workspace = ?').run(ws);
     db.prepare('DELETE FROM claims WHERE workspace = ?').run(ws);
     db.prepare('DELETE FROM messages WHERE workspace = ?').run(ws);
+    db.prepare('DELETE FROM activity_log WHERE workspace = ?').run(ws);
+    db.prepare('DELETE FROM agents WHERE workspace = ?').run(ws);
 
     const resetSoon = nowIso(now() + 2 * 60 * 60 * 1000);
     const resetTomorrow = nowIso(now() + 18 * 60 * 60 * 1000);
@@ -1939,8 +1941,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       capabilities: ['reviewer', 'backend', 'security', 'tests'],
     });
     checkIn({
-      agentId: 'qwen-local',
-      name: 'Qwen Laptop (Free)',
+      agentId: 'local-ai',
+      name: 'Local AI (LM Studio)',
       provider: 'lm-studio',
       role: 'general',
       status: 'active',
@@ -2058,7 +2060,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     });
     createTask({
       title: 'Add rate limiter and reuse detection tests',
-      description: 'Automatically unlocks and routes by quota as soon as the JWT refresh handoff is approved in peer review.',
+      description: 'Automatically unlocks and assigns as soon as the JWT refresh work is approved in review.',
       requiredRole: 'reviewer',
       requiredCapabilities: ['tests', 'security'],
       scopes: ['test/auth-security.test.ts'],
