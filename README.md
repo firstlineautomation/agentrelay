@@ -53,6 +53,10 @@ node bin/agentrelay.mjs shortcut
 
 ---
 
+### At-a-glance screen
+
+Open `http://127.0.0.1:4310/simple` for a plain-language view: one line that says whether anything needs you, each AI helper's leftover usage, and a short to-do list where you can add tasks and hand them out. The full dashboard is one click away.
+
 ## Security & Hosting Beyond Your Computer
 
 By default, AgentRelay listens strictly on `127.0.0.1` (your own computer only). Local filesystem helpers (**1-click Auto-Connect** and **Desktop shortcut**) are additionally locked to localhost requests only.
