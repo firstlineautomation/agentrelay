@@ -3,8 +3,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  autoConnectTool,
+  buildLauncherScript,
+  inspectAutoConnectTargets,
+  saveDesktopLauncher,
+} from './autoconnect.mjs';
 import { DEFAULT_HOST, DEFAULT_PORT } from './config.mjs';
-import { probeLocalProvider } from './watchers.mjs';
+import { probeLocalProvider, scanLocalProviders } from './watchers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
@@ -91,6 +97,11 @@ export async function startServer({
   const expectedToken = authPassword
     ? crypto.createHmac('sha256', sessionSecret).update(authPassword).digest('hex')
     : '';
+
+  function isLocalRequest(req) {
+    const addr = String(req.socket?.remoteAddress || '');
+    return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  }
 
   function isAuthorized(req) {
     if (!authPassword) return true;
@@ -280,6 +291,82 @@ export async function startServer({
         return;
       }
 
+      // Auto-scan common local AI ports (LM Studio 1234/1235, Ollama 11434, + optional custom URLs)
+      if (method === 'POST' && pathname === '/api/watchers/scan-local') {
+        const body = await readJsonBody(req);
+        const result = await scanLocalProviders({
+          hub,
+          workspace: body.workspace || undefined,
+          customUrls: Array.isArray(body.customUrls) ? body.customUrls : body.customUrl ? [body.customUrl] : [],
+          timeoutMs: body.timeoutMs,
+        });
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Inspect locally installed AI apps for 1-click auto-connect
+      if (method === 'GET' && pathname === '/api/setup/targets') {
+        sendJson(res, 200, {
+          localOnly: true,
+          canAutoConnect: isLocalRequest(req),
+          targets: inspectAutoConnectTargets(),
+        });
+        return;
+      }
+
+      // 1-click safe auto-connect (localhost only; backs up existing config before writing)
+      if (method === 'POST' && pathname === '/api/setup/connect') {
+        if (!isLocalRequest(req)) {
+          sendJson(res, 403, { error: 'Auto-connect is restricted to localhost requests for safety.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = autoConnectTool({ toolId: body.toolId, cliPath: CLI_PATH });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Download double-click OS launcher (.bat / .command / .sh)
+      if (method === 'GET' && pathname === '/api/setup/launcher') {
+        const currentAddr = server.address();
+        const boundPort = typeof currentAddr === 'object' && currentAddr ? currentAddr.port : port;
+        const script = buildLauncherScript({ cliPath: CLI_PATH, port: boundPort });
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${script.filename}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(script.content);
+        return;
+      }
+
+      // Save double-click launcher straight to user's Desktop (localhost only)
+      if (method === 'POST' && pathname === '/api/setup/shortcut') {
+        if (!isLocalRequest(req)) {
+          sendJson(res, 403, { error: 'Desktop shortcut creation is restricted to localhost requests.' });
+          return;
+        }
+        const currentAddr = server.address();
+        const boundPort = typeof currentAddr === 'object' && currentAddr ? currentAddr.port : port;
+        const result = saveDesktopLauncher({ cliPath: CLI_PATH, port: boundPort });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Export plain-English daily summary report (.md)
+      if (method === 'GET' && pathname === '/api/summary.md') {
+        const workspace = url.searchParams.get('workspace') || undefined;
+        const report = hub.exportDailySummary({ workspace });
+        res.writeHead(200, {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${report.filename}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(report.markdown);
+        return;
+      }
+
       // List workflow tasks
       if (method === 'GET' && pathname === '/api/tasks') {
         const workspace = url.searchParams.get('workspace') || undefined;
@@ -311,6 +398,17 @@ export async function startServer({
       if (method === 'POST' && pathname === '/api/tasks/rebalance') {
         const body = await readJsonBody(req);
         const result = hub.rebalanceTasks(body);
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Complete a task with pasted AI result (works with web ChatGPT/Claude/Gemini)
+      const taskCompleteMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/complete$/);
+      if (method === 'POST' && taskCompleteMatch) {
+        const body = await readJsonBody(req);
+        const taskId = decodeURIComponent(taskCompleteMatch[1]);
+        const result = hub.completeTaskWithResult({ ...body, taskId });
         broadcastBoard();
         sendJson(res, 200, result);
         return;
@@ -424,9 +522,19 @@ export async function startServer({
         return;
       }
 
-      // Seed demo scenario
+      // Seed demo scenario (supports ?preset=everyday or ?preset=coding)
       if (method === 'POST' && pathname === '/api/demo') {
-        const board = hub.seedDemo();
+        const body = await readJsonBody(req);
+        const preset = url.searchParams.get('preset') || body.preset || 'coding';
+        const board = hub.seedDemo({ preset });
+        broadcastBoard();
+        sendJson(res, 200, { ok: true, preset, board });
+        return;
+      }
+
+      // Clear demo workspaces without touching user workspaces
+      if (method === 'POST' && pathname === '/api/demo/clear') {
+        const board = hub.clearDemo();
         broadcastBoard();
         sendJson(res, 200, { ok: true, board });
         return;

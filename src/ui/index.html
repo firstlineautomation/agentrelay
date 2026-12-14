@@ -775,6 +775,103 @@
 
     .snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 
+    .banner-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+    }
+
+    /* Retail / Everyday polish bars */
+    .demo-strip {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ink-secondary);
+      padding: 0.5625rem 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+    }
+
+    .savings-strip {
+      background: var(--green-soft);
+      border: 1px solid rgba(21, 128, 61, 0.22);
+      border-left: 3px solid var(--green);
+      padding: 0.5625rem 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      font-size: var(--text-sm);
+      color: var(--ink);
+    }
+
+    .savings-strip strong { color: var(--green); }
+
+    .template-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+    }
+
+    .template-btn {
+      background: var(--surface-subtle);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.3125rem 0.625rem;
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .template-btn:hover { background: var(--surface-tint); border-color: var(--ink); }
+    .template-btn[aria-pressed="true"] { background: var(--ink); color: #ffffff; border-color: var(--ink); }
+
+    .reassign-select {
+      background: var(--surface-subtle);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.25rem 0.45rem;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      max-width: 190px;
+      cursor: pointer;
+    }
+
+    .connect-status {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--green);
+    }
+
+    .web-ai-callout {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.625rem 0.75rem;
+      font-size: var(--text-sm);
+      color: var(--ink-secondary);
+      line-height: 1.5;
+    }
+
+    .scan-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.625rem 0.75rem;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+
     /* Accessible Manual Popover Toast */
     .toast-popover {
       position: fixed;
@@ -849,7 +946,7 @@
     .field label { font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
     .field input, .field select, .field textarea { background: var(--surface); color: var(--ink); border: 1px solid var(--border-strong); border-radius: 6px; padding: 0.5rem 0.625rem; font-size: var(--text-body); }
     .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
-    .modal-foot { padding: 0.875rem 1.25rem; border-top: 1px solid var(--border); background: var(--surface-subtle); display: flex; justify-content: flex-end; gap: 0.625rem; }
+    .modal-foot { padding: 0.875rem 1.25rem; border-top: 1px solid var(--border); background: var(--surface-subtle); display: flex; justify-content: flex-end; align-items: center; gap: 0.625rem; flex-wrap: wrap; }
 
     .error-banner { background: var(--red-soft); border-left: 3px solid var(--red); color: var(--red); padding: 0.625rem 0.75rem; font-size: var(--text-sm); font-weight: 500; display: none; }
     .adv-fold { border-top: 1px solid var(--border); padding-top: 0.625rem; }
@@ -865,7 +962,8 @@
       .assistant-bay { border-right: 0; }
       .difficulty-grid, .preset-grid, .field-row { grid-template-columns: 1fr; }
       .activity-row { grid-template-columns: 1fr; gap: 0.25rem; }
-      .desk-footer .btn-link { white-space: normal; text-align: left; }
+      .desk-footer .inline-actions { min-width: 0; max-width: 100%; }
+      .desk-footer .btn-link { white-space: normal; text-align: left; max-width: 100%; }
       .toast-popover { inset: auto 0.75rem 0.75rem 0.75rem; max-width: none; }
     }
 
@@ -933,9 +1031,24 @@
         <div class="summary-line tabular" id="simpleSummary">Loading your assistants...</div>
       </section>
 
-      <section id="simpleAttention" class="attention-strip hidden" aria-live="polite">
-        <ul id="simpleAttentionList" class="attention-items"></ul>
-      </section>
+      <div class="banner-stack" id="simpleBannerStack">
+        <section id="demoBanner" class="demo-strip hidden" aria-live="polite">
+          <span id="demoBannerText">Viewing sample team so you can explore right away.</span>
+          <span class="inline-actions">
+            <button type="button" class="btn-link" id="demoSwitchBtn" onclick="switchDemoPreset()">Switch to everyday sample</button>
+            <button type="button" class="btn-link accent" onclick="clearDemoData()">Start fresh (clear sample)</button>
+          </span>
+        </section>
+
+        <section id="savingsBanner" class="savings-strip hidden" aria-live="polite">
+          <span id="savingsBannerText"></span>
+          <a href="/api/summary.md" class="btn-link" download>Download daily summary</a>
+        </section>
+
+        <section id="simpleAttention" class="attention-strip hidden" aria-live="polite">
+          <ul id="simpleAttentionList" class="attention-items"></ul>
+        </section>
+      </div>
 
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
@@ -1070,9 +1183,14 @@
     </main>
 
     <footer class="desk-footer">
-      <span>
-        AgentRelay ·
-        <button type="button" class="btn-link" id="footerModeToggle" onclick="toggleAppMode()">Open Technical details (files in use, Git diffs, setup snippets)</button>
+      <span class="inline-actions">
+        <span>AgentRelay</span>
+        <span>·</span>
+        <button type="button" class="btn-link" id="footerModeToggle" title="Git diffs, file locks, agent inbox & setup snippets" onclick="toggleAppMode()">Open Technical details</button>
+        <span>·</span>
+        <a href="/api/summary.md" class="btn-link" download>Daily summary</a>
+        <span>·</span>
+        <a href="/api/setup/launcher" class="btn-link" download>Desktop launcher</a>
       </span>
       <span class="inline-actions">
         <button type="button" id="logoutBtn" class="btn-link hidden" onclick="logoutAuth()">Lock board</button>
@@ -1101,24 +1219,27 @@
       <button type="button" class="btn-link" onclick="closeModal('setupDialog')">Close</button>
     </div>
     <div class="modal-body" id="setupStep1">
-      <p class="row-body">Select the AI assistants you use so AgentRelay can add them to your board and generate each tool's 1-click setup snippet.</p>
+      <p class="row-body">Pick every AI you use (desktop apps, local models, or normal browser tabs like ChatGPT.com, Claude.ai, and Gemini). Next, you can connect apps in 1 click or use them right away in your browser.</p>
       <div class="wizard-grid" id="setupPickerGrid"></div>
     </div>
     <div class="modal-body hidden" id="setupStep2">
-      <p class="row-body">Your AIs are on the board. Copy the setup snippet below into each tool you want connected automatically:</p>
+      <p class="row-body">Your AIs are ready on the board. Connect any desktop app with 1 click (your existing config is backed up first), scan for a free local AI, or use web AIs immediately with <strong>Copy instructions for AI</strong>.</p>
       <div id="setupSnippetsList" style="display:flex; flex-direction:column; gap:0.75rem;"></div>
     </div>
     <div class="modal-foot" id="setupFoot1">
-      <button type="button" class="btn-link" onclick="closeModal('setupDialog'); loadDemo();">Try sample data instead</button>
-      <button type="button" class="btn-primary" onclick="applySetupWizard()">Add selected AIs &amp; get snippets</button>
+      <button type="button" class="btn-link" onclick="closeModal('setupDialog'); loadDemo('everyday');">Try everyday sample</button>
+      <button type="button" class="btn-link" onclick="closeModal('setupDialog'); loadDemo('coding');">Try coding sample</button>
+      <button type="button" class="btn-primary" onclick="applySetupWizard()">Next: Connect your AIs</button>
     </div>
     <div class="modal-foot hidden" id="setupFoot2">
+      <button type="button" class="btn-link" onclick="saveDesktopShortcut()">Save Desktop shortcut</button>
+      <a href="/api/setup/launcher" class="btn-link" download>Download launcher</a>
       <button type="button" class="btn-subtle" onclick="showSetupStep(1)">Back</button>
       <button type="button" class="btn-primary" onclick="closeModal('setupDialog')">Done</button>
     </div>
   </dialog>
 
-  <!-- Simple Add Task Dialog -->
+  <!-- Simple Add Task Dialog (with 1-click Everyday Templates) -->
   <dialog id="taskDialog" closedby="any" aria-labelledby="taskHeading">
     <form onsubmit="submitTask(event)">
       <div class="modal-head">
@@ -1128,8 +1249,12 @@
       <div class="modal-body">
         <div class="error-banner" id="taskError"></div>
         <div class="field">
+          <label>Quick start (optional)</label>
+          <div class="template-chips" id="taskTemplateChips"></div>
+        </div>
+        <div class="field">
           <label for="tk-title">What needs to be done?</label>
-          <input id="tk-title" name="title" required autofocus placeholder="e.g. Summarize meeting notes or build settings page" />
+          <input id="tk-title" name="title" required autofocus placeholder="e.g. Summarize meeting notes, draft an email, or fix a bug" />
         </div>
         <div class="field">
           <label for="tk-desc">Details (optional)</label>
@@ -1194,6 +1319,33 @@
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('taskDialog')">Cancel</button>
         <button type="submit" class="btn-primary">Add task</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Finish Task & Paste Web AI Result Dialog -->
+  <dialog id="finishTaskDialog" closedby="any" aria-labelledby="finishTaskHeading">
+    <form onsubmit="submitFinishTask(event)">
+      <div class="modal-head">
+        <h1 id="finishTaskHeading">Finish task &amp; save result</h1>
+        <button type="button" class="btn-link" onclick="closeModal('finishTaskDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="finishTaskError"></div>
+        <input type="hidden" name="taskId" id="ft-taskId" />
+        <p class="row-body" id="finishTaskInfo"></p>
+        <div class="field">
+          <label for="ft-summary">Paste the AI's summary or result (optional)</label>
+          <textarea id="ft-summary" name="resultSummary" rows="4" autofocus placeholder="Paste the answer or key takeaways from ChatGPT, Claude, Gemini, or your local AI..."></textarea>
+        </div>
+        <label class="toggle-label">
+          <input type="checkbox" id="ft-review" name="submitForReview" checked />
+          Ask another AI to double-check this result
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('finishTaskDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Mark task done</button>
       </div>
     </form>
   </dialog>
@@ -1282,9 +1434,10 @@
           <div class="field">
             <label for="ci-cost">Plan type</label>
             <select id="ci-cost" name="costTier">
-              <option value="free">Free / local</option>
-              <option value="medium" selected>Standard subscription</option>
-              <option value="high">Flagship / limited subscription</option>
+              <option value="free">Free local AI (unlimited)</option>
+              <option value="low">Free / basic web plan</option>
+              <option value="medium" selected>Plus / Pro plan</option>
+              <option value="high">Max / Team plan</option>
             </select>
           </div>
         </div>
@@ -1310,7 +1463,11 @@
       </div>
       <div class="modal-body">
         <div class="error-banner" id="probeError"></div>
-        <p class="row-body">Connect a local model server (LM Studio or Ollama on this computer or your local network) so simple tasks run for free.</p>
+        <p class="row-body">Connect LM Studio or Ollama on this computer (or your home network) so simple tasks run for free.</p>
+        <div class="scan-row">
+          <span class="row-body" id="probeScanStatus">Not sure of the address? Scan common ports automatically.</span>
+          <button type="button" class="btn-subtle" onclick="runLocalScan('probeScanStatus')">Scan this computer</button>
+        </div>
         <div class="field-row">
           <div class="field">
             <label for="pr-provider">Local app</label>
@@ -1568,37 +1725,42 @@
       {
         id: 'claude-code',
         agentId: 'claude-code',
-        name: 'Claude Code',
+        autoConnectId: 'claude-code',
+        name: 'Claude (Code or Web)',
         provider: 'claude-code',
         role: 'backend',
         costTier: 'high',
         quotaRemainingPct: 85,
-        desc: 'Deep coding, architecture, and complex edits',
-        configPath: '~/.claude.json (or .mcp.json)',
+        desc: 'Deep writing, analysis, architecture, and complex work',
+        configPath: '~/.claude.json',
+        webNote: 'Using Claude.ai in your browser? No setup needed: click "Copy instructions for AI" on any task.',
         snippet: (cli) => JSON.stringify({ mcpServers: { agentrelay: { command: 'node', args: [cli, 'mcp'] } } }, null, 2),
       },
       {
         id: 'cursor',
         agentId: 'cursor',
+        autoConnectId: 'cursor',
         name: 'Cursor',
         provider: 'cursor',
         role: 'frontend',
         costTier: 'medium',
         quotaRemainingPct: 85,
-        desc: 'Editor-integrated coding and UI iterations',
-        configPath: '.cursor/mcp.json',
+        desc: 'Editor-integrated coding, UI, and project edits',
+        configPath: '~/.cursor/mcp.json',
         snippet: (cli) => JSON.stringify({ mcpServers: { agentrelay: { command: 'node', args: [cli, 'mcp'] } } }, null, 2),
       },
       {
         id: 'antigravity',
         agentId: 'antigravity',
+        autoConnectId: 'antigravity',
         name: 'Antigravity / Gemini',
         provider: 'antigravity',
         role: 'reviewer',
         costTier: 'medium',
         quotaRemainingPct: 85,
-        desc: 'Planning, verification, and cross-checking work',
+        desc: 'Planning, research, verification, and double-checking work',
         configPath: '~/.gemini/config/mcp_config.json',
+        webNote: 'Using Gemini in your browser? No setup needed: click "Copy instructions for AI" on any task.',
         snippet: (cli) => JSON.stringify({ mcpServers: { agentrelay: { command: 'node', args: [cli, 'mcp'] } } }, null, 2),
       },
       {
@@ -1609,23 +1771,93 @@
         role: 'general',
         costTier: 'medium',
         quotaRemainingPct: 85,
-        desc: 'General coding, tests, and refactors',
-        configPath: '~/.codex/config.toml',
+        desc: 'Everyday writing, brainstorming, research, and coding',
+        configPath: 'Works in ChatGPT.com (or ~/.codex/config.toml)',
+        webOnlyDefault: true,
+        webNote: 'Works right now with zero setup: click "Copy instructions for AI" on any task and paste into ChatGPT.com.',
         snippet: (cli) => `[mcp_servers.agentrelay]\ncommand = "node"\nargs = [${JSON.stringify(cli)}, "mcp"]`,
       },
       {
         id: 'local-ai',
         agentId: 'local-ai',
+        isLocalAi: true,
         name: 'Local AI (LM Studio / Ollama)',
         provider: 'lm-studio',
-        role: 'general',
+        role: 'docs',
         costTier: 'free',
         quotaUnit: 'unlimited',
-        desc: 'Free local model — takes all simple tasks first',
-        configPath: 'Connect via local address (or CLI watcher)',
+        desc: 'Free local AI on your computer: takes all simple tasks first',
+        configPath: 'Auto-detected on local ports (1234, 1235, 11434)',
         snippet: (cli) => `node ${JSON.stringify(cli)} probe-local --url http://127.0.0.1:1234 --agent local-ai --watch 30`,
       },
     ];
+
+    const TASK_TEMPLATES = [
+      {
+        id: 'summarize',
+        label: 'Summarize a doc',
+        title: 'Summarize notes or document into key takeaways',
+        description: 'Pull out the main points, decisions, and action items in a short bulleted list.',
+        complexity: 'light',
+      },
+      {
+        id: 'draft',
+        label: 'Draft email / post',
+        title: 'Draft a clear, friendly message or post',
+        description: 'Keep the tone natural, concise, and easy to scan.',
+        complexity: 'light',
+      },
+      {
+        id: 'research',
+        label: 'Research a topic',
+        title: 'Compare options and summarize pros and cons',
+        description: 'Give a straightforward comparison table and a clear recommendation.',
+        complexity: 'medium',
+      },
+      {
+        id: 'organize',
+        label: 'Organize notes',
+        title: 'Clean up rough notes into a tidy checklist',
+        description: 'Group related points and remove duplicates.',
+        complexity: 'light',
+      },
+      {
+        id: 'review',
+        label: 'Double-check work',
+        title: 'Proofread and check for gaps or mistakes',
+        description: 'Flag anything unclear, missing, or inconsistent before I share it.',
+        complexity: 'medium',
+      },
+      {
+        id: 'code',
+        label: 'Write or fix code',
+        title: 'Build or fix a feature with tests',
+        description: 'Implement the change cleanly and verify edge cases.',
+        complexity: 'heavy',
+      },
+    ];
+
+    function renderTaskTemplates() {
+      const wrap = document.getElementById('taskTemplateChips');
+      if (!wrap) return;
+      wrap.innerHTML = TASK_TEMPLATES.map(
+        (tpl) => `<button type="button" class="template-btn" data-tpl="${esc(tpl.id)}" aria-pressed="false" onclick="applyTaskTemplate('${esc(tpl.id)}')">${esc(tpl.label)}</button>`
+      ).join('');
+    }
+
+    function applyTaskTemplate(tplId) {
+      const tpl = TASK_TEMPLATES.find((t) => t.id === tplId);
+      if (!tpl) return;
+      document.getElementById('tk-title').value = tpl.title;
+      document.getElementById('tk-desc').value = tpl.description;
+      const radio = document.querySelector(`#taskDialog input[name="complexity"][value="${tpl.complexity}"]`);
+      if (radio) radio.checked = true;
+      document.querySelectorAll('#taskTemplateChips .template-btn').forEach((b) => {
+        b.setAttribute('aria-pressed', b.dataset.tpl === tplId ? 'true' : 'false');
+      });
+      document.getElementById('tk-title').focus();
+      document.getElementById('tk-title').select();
+    }
 
     function providerSvg(provider) {
       const p = String(provider || '').toLowerCase();
@@ -1712,6 +1944,30 @@
       return `${Math.round(diffSec / 360) / 10}h`;
     }
 
+    function formatResetClock(iso) {
+      if (!iso) return '';
+      const ms = Date.parse(iso);
+      if (Number.isNaN(ms)) return '';
+      const diffMs = ms - Date.now();
+      if (diffMs <= 0) return 'Reset ready';
+      try {
+        const dt = new Date(ms);
+        const nowDt = new Date();
+        const timeStr = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(dt);
+        const sameDay = dt.toDateString() === nowDt.toDateString();
+        return sameDay ? `Resets ${timeStr}` : `Tmrw ${timeStr}`;
+      } catch {
+        return `Resets in ${timeUntil(iso)}`;
+      }
+    }
+
+    function getFriendlyPlanLabel(agent) {
+      if (agent.quotaUnit === 'unlimited' || agent.costTier === 'free') return 'Free local AI';
+      if (agent.costTier === 'high') return 'Max / Team plan';
+      if (agent.costTier === 'low') return 'Free / Basic plan';
+      return 'Plus / Pro plan';
+    }
+
     function getUsageBucket(agent) {
       if (agent.quotaUnit === 'unlimited' || agent.costTier === 'free') return 'free';
       if (agent.quotaRemainingPct == null) return 'unknown';
@@ -1752,7 +2008,7 @@
       });
       document.getElementById('footerModeToggle').textContent =
         mode === 'simple'
-          ? 'Open Technical details (files in use, Git diffs, setup snippets)'
+          ? 'Open Technical details'
           : 'Back to Simple home';
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
@@ -1939,10 +2195,11 @@
       document.getElementById('setupFoot1').classList.toggle('hidden', step !== 1);
       document.getElementById('setupStep2').classList.toggle('hidden', step !== 2);
       document.getElementById('setupFoot2').classList.toggle('hidden', step !== 2);
-      document.getElementById('setupHeading').textContent = step === 1 ? 'Pick the AIs you use' : 'Copy your setup snippets';
+      document.getElementById('setupHeading').textContent = step === 1 ? 'Pick the AIs you use' : 'Connect your AIs';
     }
 
     function openSetupWizard() {
+      try { sessionStorage.setItem('agentrelay_welcomed', '1'); } catch {}
       renderSetupPicker();
       showSetupStep(1);
       openModal('setupDialog');
@@ -1976,8 +2233,79 @@
         });
       }
 
+      let targetMap = {};
+      let canAutoConnect = false;
+      try {
+        const tData = await apiFetch('/api/setup/targets');
+        canAutoConnect = Boolean(tData.canAutoConnect);
+        for (const t of tData.targets || []) targetMap[t.id] = t;
+      } catch {
+        // fallback to manual copy snippets if unavailable
+      }
+
       document.getElementById('setupSnippetsList').innerHTML = chosen.map((item, idx) => {
         const preId = `wizSnippet-${idx}`;
+        const tInfo = item.autoConnectId ? targetMap[item.autoConnectId] : null;
+
+        if (item.isLocalAi) {
+          return `
+            <div class="setup-snippet-card">
+              <div class="snippet-head">
+                <div class="agent-identity">
+                  <div class="provider-icon">${providerSvg(item.provider)}</div>
+                  <div>
+                    <div class="agent-name">${esc(item.name)}</div>
+                    <div class="agent-sub" id="wizScanStatus">Checks LM Studio (1234/1235) and Ollama (11434) automatically</div>
+                  </div>
+                </div>
+                <button type="button" class="btn-primary" onclick="runLocalScan('wizScanStatus')">Scan this computer</button>
+              </div>
+              <details class="adv-fold">
+                <summary>Or connect a different address / copy CLI command</summary>
+                <div class="adv-fold-body">
+                  <div class="inline-actions">
+                    <button type="button" class="btn-subtle" onclick="closeModal('setupDialog'); openModal('probeDialog');">Enter custom local URL</button>
+                    <button type="button" class="btn-link accent" onclick="copySnippet('${preId}', this)">Copy CLI command</button>
+                  </div>
+                  <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+                </div>
+              </details>
+            </div>
+          `;
+        }
+
+        if (item.webOnlyDefault) {
+          return `
+            <div class="setup-snippet-card">
+              <div class="snippet-head">
+                <div class="agent-identity">
+                  <div class="provider-icon">${providerSvg(item.provider)}</div>
+                  <div>
+                    <div class="agent-name">${esc(item.name)}</div>
+                    <div class="agent-sub">Ready to use in your browser now</div>
+                  </div>
+                </div>
+                <span class="connect-status">Zero setup needed</span>
+              </div>
+              <div class="web-ai-callout">${esc(item.webNote)}</div>
+              <details class="adv-fold">
+                <summary>Optional: Codex CLI config snippet</summary>
+                <div class="adv-fold-body">
+                  <button type="button" class="btn-link accent" style="align-self:flex-start;" onclick="copySnippet('${preId}', this)">Copy snippet</button>
+                  <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+                </div>
+              </details>
+            </div>
+          `;
+        }
+
+        const isConnected = Boolean(tInfo?.alreadyConnected);
+        const actionBtn = canAutoConnect && item.autoConnectId
+          ? isConnected
+            ? '<span class="connect-status">Connected automatically</span>'
+            : `<button type="button" class="btn-primary" onclick="autoConnectSingle('${esc(item.autoConnectId)}', this)">Connect automatically</button>`
+          : `<button type="button" class="btn-link accent" onclick="copySnippet('${preId}', this)">Copy snippet</button>`;
+
         return `
           <div class="setup-snippet-card">
             <div class="snippet-head">
@@ -1985,17 +2313,73 @@
                 <div class="provider-icon">${providerSvg(item.provider)}</div>
                 <div>
                   <div class="agent-name">${esc(item.name)}</div>
-                  <div class="agent-sub mono">${esc(item.configPath)}</div>
+                  <div class="agent-sub mono">${esc(tInfo?.hint || item.configPath)}</div>
                 </div>
               </div>
-              <button type="button" class="btn-link accent" onclick="copySnippet('${preId}', this)">Copy snippet</button>
+              ${actionBtn}
             </div>
-            <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+            ${item.webNote ? `<div class="web-ai-callout">${esc(item.webNote)}</div>` : ''}
+            <details class="adv-fold">
+              <summary>Or copy manual setup snippet</summary>
+              <div class="adv-fold-body">
+                <button type="button" class="btn-link accent" style="align-self:flex-start;" onclick="copySnippet('${preId}', this)">Copy snippet</button>
+                <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+              </div>
+            </details>
           </div>
         `;
       }).join('');
 
       showSetupStep(2);
+    }
+
+    async function autoConnectSingle(toolId, btnEl) {
+      const orig = btnEl.textContent;
+      btnEl.disabled = true;
+      btnEl.textContent = 'Connecting...';
+      try {
+        const res = await apiFetch('/api/setup/connect', {
+          method: 'POST',
+          body: JSON.stringify({ toolId }),
+        });
+        btnEl.outerHTML = '<span class="connect-status">Connected automatically</span>';
+        showToast(`${res.name} connected!${res.backupPath ? ' Previous config backed up safely.' : ''}`);
+      } catch (err) {
+        btnEl.disabled = false;
+        btnEl.textContent = orig;
+        showToast(err.message);
+      }
+    }
+
+    async function runLocalScan(statusElId) {
+      const statusEl = document.getElementById(statusElId);
+      if (statusEl) statusEl.textContent = 'Scanning LM Studio and Ollama ports...';
+      try {
+        const res = await apiFetch('/api/watchers/scan-local', {
+          method: 'POST',
+          body: JSON.stringify({ workspace: defaultWorkspace() }),
+        });
+        if (res.foundCount > 0) {
+          const names = res.found.map((f) => f.agent?.name || f.name).join(', ');
+          if (statusEl) statusEl.textContent = `Found and connected: ${names}`;
+          showToast(`Found ${res.foundCount} local AI server${res.foundCount === 1 ? '' : 's'}! Ready for free simple tasks.`);
+        } else {
+          if (statusEl) statusEl.textContent = 'No local AI found on default ports. Start LM Studio or Ollama, or enter a custom address.';
+          showToast('No local AI detected on ports 1234, 1235, or 11434.');
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = err.message;
+        showToast(err.message);
+      }
+    }
+
+    async function saveDesktopShortcut() {
+      try {
+        const res = await apiFetch('/api/setup/shortcut', { method: 'POST', body: JSON.stringify({}) });
+        showToast(`Saved ${res.filename} to your Desktop! Double-click it anytime to launch AgentRelay.`);
+      } catch (err) {
+        showToast(err.message);
+      }
     }
 
     function updateLocalUrlPlaceholder(provider) {
@@ -2223,8 +2607,7 @@
       let rightNote = '';
       if (isUnlimited) rightNote = 'Simple tasks go here';
       else if (agent.quotaResetsAt) {
-        const until = timeUntil(agent.quotaResetsAt);
-        rightNote = until === 'now' ? 'Reset ready' : `Resets in ${until}`;
+        rightNote = formatResetClock(agent.quotaResetsAt);
       }
 
       return `
@@ -2291,6 +2674,32 @@
       const queuedCount = tasks.filter((t) => t.status === 'queued').length;
       const lowAgents = agents.filter((a) => a.status !== 'offline' && (a.quotaHealth === 'low' || a.quotaHealth === 'critical'));
 
+      // Sample team banner (with 1-click switch & Start Fresh)
+      const demoBanner = document.getElementById('demoBanner');
+      if (board.isDemoActive) {
+        demoBanner.classList.remove('hidden');
+        const isEveryday = board.demoPreset === 'everyday';
+        document.getElementById('demoBannerText').textContent = isEveryday
+          ? 'Viewing everyday sample team (writing, summaries & research).'
+          : 'Viewing sample team so you can explore right away.';
+        document.getElementById('demoSwitchBtn').textContent = isEveryday
+          ? 'Switch to coding sample'
+          : 'Switch to everyday sample';
+      } else {
+        demoBanner.classList.add('hidden');
+      }
+
+      // Paid limits saved summary strip
+      const savingsBanner = document.getElementById('savingsBanner');
+      const freeHandled = board.savings?.freeLocalTasksHandled || 0;
+      if (freeHandled > 0 && freeLocal) {
+        savingsBanner.classList.remove('hidden');
+        document.getElementById('savingsBannerText').innerHTML =
+          `<strong>${freeHandled} simple task${freeHandled === 1 ? '' : 's'}</strong> handled by ${esc(freeLocal.name)} · paid limits saved.`;
+      } else {
+        savingsBanner.classList.add('hidden');
+      }
+
       // Dynamic generic routing helper text (only mentions free local AI if one is connected)
       document.getElementById('simpleRoutingHelper').textContent = freeLocal
         ? `Simple tasks go to ${freeLocal.name} first so your paid plans last longer. Normal and complex tasks go to whichever AI has the most room.`
@@ -2324,6 +2733,11 @@
       } else {
         attnEl.classList.add('hidden');
       }
+      const anyBanner =
+        !demoBanner.classList.contains('hidden') ||
+        !savingsBanner.classList.contains('hidden') ||
+        !attnEl.classList.contains('hidden');
+      document.getElementById('simpleBannerStack').classList.toggle('hidden', !anyBanner);
 
       // Sort assistants: connected free local AI first (only if present), then highest leftover usage
       const sortedAgents = [...agents].sort((a, b) => {
@@ -2340,10 +2754,11 @@
       if (!sortedAgents.length) {
         grid.innerHTML = `
           <div class="empty-state">
-            <p><strong>Welcome to AgentRelay.</strong> Pick the AI assistants you use (Claude Code, Cursor, Antigravity, Codex, or a free local AI) and we'll give you a 1-click setup snippet for each one.</p>
+            <p><strong>Welcome to AgentRelay.</strong> Pick the AIs you use (ChatGPT, Claude, Gemini, Cursor, or a free local AI). Works in 1 click with desktop apps or right away with normal browser tabs.</p>
             <div class="inline-actions">
               <button type="button" class="btn-primary" onclick="openSetupWizard()">Pick your AIs</button>
-              <button type="button" class="btn-subtle" onclick="loadDemo()">Try sample workspace</button>
+              <button type="button" class="btn-subtle" onclick="loadDemo('everyday')">Try everyday sample</button>
+              <button type="button" class="btn-link" onclick="loadDemo('coding')">Try coding sample</button>
             </div>
           </div>
         `;
@@ -2354,7 +2769,7 @@
           const isLow = a.quotaHealth === 'low' || a.quotaHealth === 'critical';
           const isSelected = selectedAgentId === a.id;
           const statusWord = a.status === 'offline' || a.status === 'blocked' ? 'Paused' : 'Online';
-          const subLabel = a.quotaUnit === 'unlimited' || a.costTier === 'free' ? 'Free local AI' : a.provider;
+          const subLabel = getFriendlyPlanLabel(a);
           return `
             <button type="button" class="assistant-bay ${isLow ? 'low-quota' : ''} ${isSelected ? 'selected' : ''}" aria-pressed="${isSelected}" onclick="selectAgent('${esc(a.id)}')">
               <div class="agent-head">
@@ -2403,7 +2818,7 @@
               </div>
             </div>
             <div class="inline-actions">
-              ${myTasks.length && bestTarget ? `<button type="button" class="btn-primary" onclick="offloadAgent('${esc(selected.id)}')">Move ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
+              ${myTasks.length && bestTarget ? `<button type="button" class="${bucket === 'low' || isPaused ? 'btn-primary' : 'btn-subtle'}" onclick="offloadAgent('${esc(selected.id)}')">Move ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
               ${isPaused ? `<button type="button" class="btn-subtle" onclick="restoreAgent('${esc(selected.id)}')">Bring back online</button>` : `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(selected.id)}')">Pause</button>`}
               <button type="button" class="btn-link" onclick="selectAgent('${esc(selected.id)}')">Close</button>
             </div>
@@ -2433,8 +2848,9 @@
                   <div class="row-meta">
                     <span>${esc(SIMPLE_STATUS[t.status] || t.status)}</span>
                     <span class="inline-actions">
+                      <button type="button" class="btn-link" onclick="copyTaskPrompt('${esc(t.id)}')">Copy instructions for AI</button>
                       ${target ? `<button type="button" class="btn-link" onclick="moveTaskToAgent('${esc(t.id)}', '${esc(target.id)}', '${esc(target.name)}')">Move to ${esc(target.name)}</button>` : ''}
-                      <button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>
+                      <button type="button" class="btn-link accent" onclick="openFinishTaskModal('${esc(t.id)}')">Finish &amp; paste result</button>
                     </span>
                   </div>
                 </div>
@@ -2478,8 +2894,14 @@
               <div class="row-meta">
                 <span>${esc(getDifficultyLabel(t.complexity, freeLocal))}</span>
                 <span class="inline-actions">
-                  ${t.status !== 'done' && bestOther && t.status !== 'waiting' ? `<button type="button" class="btn-link" onclick="moveTaskToAgent('${esc(t.id)}', '${esc(bestOther.id)}', '${esc(bestOther.name)}')">${t.assignedAgentId ? 'Move to' : 'Give to'} ${esc(bestOther.name)}</button>` : ''}
-                  ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="setTaskStatus('${esc(t.id)}', 'done')">Mark done</button>` : `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Re-open</button>`}
+                  ${t.status !== 'done' ? `<button type="button" class="btn-link" onclick="copyTaskPrompt('${esc(t.id)}')">Copy instructions for AI</button>` : ''}
+                  ${t.status !== 'done' && t.status !== 'waiting' && sortedAgents.length > 0 ? `
+                    <select class="reassign-select" aria-label="Choose AI for ${esc(t.title)}" onchange="reassignTask('${esc(t.id)}', this.value)">
+                      <option value="">${t.assignedAgentId ? 'Switch AI...' : 'Assign to AI...'}</option>
+                      ${sortedAgents.map((a) => `<option value="${esc(a.id)}" ${t.assignedAgentId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+                    </select>
+                  ` : ''}
+                  ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="openFinishTaskModal('${esc(t.id)}')">Finish &amp; paste result</button>` : `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Re-open</button>`}
                 </span>
               </div>
             </article>
@@ -2654,6 +3076,14 @@
       renderConnectSnippets();
       renderSimpleView(board);
       renderTechnicalView(board);
+      if ((board.agents || []).length === 0) {
+        try {
+          if (!sessionStorage.getItem('agentrelay_welcomed') && !document.getElementById('setupDialog').open) {
+            sessionStorage.setItem('agentrelay_welcomed', '1');
+            openSetupWizard();
+          }
+        } catch {}
+      }
     }
 
     function connectStream() {
@@ -2938,11 +3368,99 @@
       showToast('File freed.');
     }
 
-    async function loadDemo() {
-      await apiFetch('/api/demo', { method: 'POST' });
-      showToast('Sample workspace loaded.');
+    async function copyTaskPrompt(taskId) {
+      const task = (latestBoard?.tasks || []).find((t) => t.id === taskId);
+      if (!task) return;
+      const lines = [
+        `Task: ${task.title}`,
+      ];
+      if (task.description) lines.push(`Details: ${task.description}`);
+      if (task.scopes?.length) lines.push(`Files / items to focus on: ${task.scopes.join(', ')}`);
+      lines.push('');
+      lines.push('When you finish, please give me a clear 3-5 bullet summary of what you completed so I can save it to my team board.');
+      const text = lines.join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Instructions copied! Paste straight into ChatGPT, Claude, Gemini, or any AI.');
+      } catch {
+        showToast('Copy failed; check browser clipboard permissions.');
+      }
     }
 
+    function openFinishTaskModal(taskId) {
+      const task = (latestBoard?.tasks || []).find((t) => t.id === taskId);
+      if (!task) return;
+      document.getElementById('ft-taskId').value = task.id;
+      document.getElementById('ft-summary').value = '';
+      document.getElementById('ft-review').checked = true;
+      document.getElementById('finishTaskInfo').textContent =
+        `Finishing "${task.title}"${task.assignedAgentName ? ` (${task.assignedAgentName})` : ''}. Paste the result below if you want to save it or have another AI double-check it.`;
+      openModal('finishTaskDialog');
+    }
+
+    async function submitFinishTask(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const taskId = fd.get('taskId');
+      const resultSummary = String(fd.get('resultSummary') || '').trim();
+      const submitForReview = document.getElementById('ft-review').checked;
+      const errEl = document.getElementById('finishTaskError');
+      try {
+        const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/complete`, {
+          method: 'POST',
+          body: JSON.stringify({ resultSummary, submitForReview }),
+        });
+        e.target.reset();
+        await closeTopLayerDialog(document.getElementById('finishTaskDialog'));
+        showToast(
+          res.workItem && submitForReview
+            ? 'Task finished and sent for a second look.'
+            : 'Task marked done.'
+        );
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function reassignTask(taskId, targetAgentId) {
+      if (!targetAgentId) return;
+      const agent = (latestBoard?.agents || []).find((a) => a.id === targetAgentId);
+      await moveTaskToAgent(taskId, targetAgentId, agent?.name || targetAgentId);
+    }
+
+    async function loadDemo(preset = 'coding') {
+      await apiFetch(`/api/demo?preset=${encodeURIComponent(preset)}`, {
+        method: 'POST',
+        body: JSON.stringify({ preset }),
+      });
+      showToast(preset === 'everyday' ? 'Everyday sample team loaded.' : 'Sample team loaded.');
+    }
+
+    async function switchDemoPreset() {
+      const next = latestBoard?.demoPreset === 'everyday' ? 'coding' : 'everyday';
+      await loadDemo(next);
+    }
+
+    async function clearDemoData() {
+      await apiFetch('/api/demo/clear', { method: 'POST', body: JSON.stringify({}) });
+      selectedAgentId = null;
+      showToast('Sample data cleared. Pick your own AIs to get started!');
+      openSetupWizard();
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'n' && e.key !== 'N') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable) return;
+      if (document.querySelector('dialog[open]')) return;
+      if (!document.getElementById('authGate').classList.contains('hidden')) return;
+      e.preventDefault();
+      openModal('taskDialog');
+    });
+
+    renderTaskTemplates();
     initDialogs();
     bootstrapApp();
   </script>

@@ -1834,10 +1834,39 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       }
     }
 
+    const freeAgentIds = new Set(
+      agents
+        .filter((a) => a.quotaUnit === 'unlimited' || a.costTier === 'free')
+        .map((a) => a.id)
+    );
+    const freeLocalTasksHandled = tasks.filter(
+      (t) => t.assignedAgentId && freeAgentIds.has(t.assignedAgentId)
+    ).length;
+    const paidTasksHandled = tasks.filter(
+      (t) => t.assignedAgentId && !freeAgentIds.has(t.assignedAgentId)
+    ).length;
+    const doneTasksCount = tasks.filter((t) => t.status === 'done').length;
+    const demoWorkspaces = new Set(['acme-webapp', 'everyday-demo']);
+    const isDemoActive = agents.some((a) => demoWorkspaces.has(a.workspace));
+    const demoPreset = agents.some((a) => a.workspace === 'everyday-demo')
+      ? 'everyday'
+      : agents.some((a) => a.workspace === 'acme-webapp')
+        ? 'coding'
+        : null;
+
     return {
       workspace: wsFilter || 'all',
       workspaces,
       version: getStateVersion(),
+      isDemoActive,
+      demoPreset,
+      savings: {
+        freeLocalTasksHandled,
+        paidTasksHandled,
+        doneTasksCount,
+        conflictsPrevented: Number(conflictsPreventedRow?.count || 0),
+        approvedWork: workItems.filter((w) => w.status === 'approved').length,
+      },
       stats: {
         activeAgents: agents.filter((a) => a.status !== 'offline').length,
         totalAgents: agents.length,
@@ -1845,6 +1874,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         queuedTasks: queuedTasks.length,
         waitingTasks: waitingTasks.length,
         assignedTasks: tasks.filter((t) => t.status === 'assigned' || t.status === 'in_progress').length,
+        doneTasks: doneTasksCount,
         lowQuotaAgents: lowQuotaAgents.length,
         pendingReviews: pendingReviews.length,
         changesRequested: changesRequested.length,
@@ -1882,7 +1912,233 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     };
   }
 
-  function seedDemo() {
+  function completeTaskWithResult({ taskId, resultSummary = '', submitForReview = true, agentId } = {}) {
+    if (!taskId) throw new Error('taskId is required');
+    const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+    if (!existing) throw new Error(`Task "${taskId}" not found`);
+
+    const resolvedAgentId = agentId || existing.assigned_agent_id || 'web-assistant';
+    if (!db.prepare('SELECT id FROM agents WHERE id = ?').get(resolvedAgentId)) {
+      checkIn({
+        agentId: resolvedAgentId,
+        name: 'Web AI Assistant',
+        provider: 'custom',
+        role: 'general',
+        status: 'active',
+        currentTask: 'Finished task',
+        workspace: existing.workspace,
+      });
+    }
+
+    const updated = updateTask({
+      taskId,
+      status: 'done',
+      assignedAgentId: resolvedAgentId,
+      assignmentReason: resultSummary
+        ? 'Completed with pasted AI result'
+        : existing.assignment_reason || 'Marked done',
+    });
+
+    let workItem = null;
+    const cleanSummary = String(resultSummary || '').trim();
+    if (cleanSummary) {
+      const submitted = submitWork({
+        agentId: resolvedAgentId,
+        title: existing.title,
+        summary: cleanSummary,
+        files: parseJsonArray(existing.scopes_json),
+        taskId,
+        needsReview: Boolean(submitForReview),
+        workspace: existing.workspace,
+        releaseClaims: true,
+      });
+      workItem = submitted.workItem;
+    }
+
+    return {
+      task: updated.task,
+      workItem,
+      unlockedTasks: updated.unlockedTasks || [],
+    };
+  }
+
+  function clearDemo() {
+    const demoWorkspaces = ['acme-webapp', 'everyday-demo'];
+    for (const ws of demoWorkspaces) {
+      db.prepare('DELETE FROM tasks WHERE workspace = ?').run(ws);
+      db.prepare('DELETE FROM work_items WHERE workspace = ?').run(ws);
+      db.prepare('DELETE FROM claims WHERE workspace = ?').run(ws);
+      db.prepare('DELETE FROM messages WHERE workspace = ?').run(ws);
+      db.prepare('DELETE FROM activity_log WHERE workspace = ?').run(ws);
+      db.prepare('DELETE FROM agents WHERE workspace = ?').run(ws);
+    }
+    return getBoard({});
+  }
+
+  function exportDailySummary({ workspace } = {}) {
+    const board = getBoard({ workspace });
+    const lines = [];
+    const today = new Date(now()).toISOString().slice(0, 10);
+    lines.push(`# AgentRelay Daily Summary (${today})`);
+    lines.push('');
+    lines.push(`- **Assistants online**: ${board.stats.activeAgents} of ${board.stats.totalAgents}`);
+    lines.push(`- **Tasks completed**: ${board.stats.doneTasks} (${board.stats.assignedTasks} active, ${board.stats.queuedTasks} waiting)`);
+    if (board.savings.freeLocalTasksHandled > 0) {
+      lines.push(`- **Paid limits saved**: ${board.savings.freeLocalTasksHandled} simple task(s) handled by free local AI`);
+    }
+    if (board.stats.conflictsPrevented > 0) {
+      lines.push(`- **Overlaps prevented**: ${board.stats.conflictsPrevented}`);
+    }
+    lines.push('');
+    lines.push('## AI Assistants & Remaining Usage');
+    if (board.agents.length) {
+      for (const a of board.agents) {
+        const usage =
+          a.quotaUnit === 'unlimited' || a.costTier === 'free'
+            ? 'Free · Unlimited'
+            : a.quotaRemainingPct != null
+              ? `${Math.round(a.quotaRemainingPct)}% left`
+              : 'Usage not set';
+        lines.push(`- **${a.name}** (${a.status}): ${usage}${a.currentTask ? ` — ${a.currentTask}` : ''}`);
+      }
+    } else {
+      lines.push('- No assistants on the board yet.');
+    }
+    lines.push('');
+    lines.push('## Tasks');
+    if (board.tasks.length) {
+      for (const t of board.tasks) {
+        const owner = t.assignedAgentName || 'Unassigned';
+        lines.push(`- [${t.status === 'done' ? 'x' : ' '}] **${t.title}** (${t.status}, ${owner})`);
+        if (t.description) lines.push(`  - ${t.description}`);
+      }
+    } else {
+      lines.push('- No tasks recorded.');
+    }
+    lines.push('');
+    lines.push('## Finished Work');
+    if (board.workItems.length) {
+      for (const w of board.workItems) {
+        lines.push(`- **${w.title}** by ${w.agentName} (${w.status})`);
+        lines.push(`  - ${w.summary}`);
+      }
+    } else {
+      lines.push('- No finished work submitted yet.');
+    }
+    lines.push('');
+    return {
+      filename: `agentrelay-summary-${today}.md`,
+      markdown: lines.join('\n'),
+    };
+  }
+
+  function seedEverydayDemo() {
+    clearDemo();
+    const ws = 'everyday-demo';
+    const resetSoon = nowIso(now() + 2 * 60 * 60 * 1000);
+    const resetTomorrow = nowIso(now() + 18 * 60 * 60 * 1000);
+
+    checkIn({
+      agentId: 'local-ai',
+      name: 'Local AI (Free)',
+      provider: 'lm-studio',
+      role: 'docs',
+      status: 'active',
+      currentTask: 'Ready for summaries, drafts, and simple cleanup (free)',
+      workspace: ws,
+      quotaUnit: 'unlimited',
+      costTier: 'free',
+      capabilities: ['docs', 'summaries', 'boilerplate', 'cleanup'],
+    });
+    checkIn({
+      agentId: 'gemini-web',
+      name: 'Gemini',
+      provider: 'antigravity',
+      role: 'reviewer',
+      status: 'active',
+      currentTask: 'Ready for research and double-checking finished work',
+      workspace: ws,
+      quotaRemainingPct: 88,
+      quotaUnit: 'percent',
+      quotaResetsAt: resetTomorrow,
+      costTier: 'medium',
+      capabilities: ['reviewer', 'docs', 'summaries'],
+    });
+    checkIn({
+      agentId: 'chatgpt-web',
+      name: 'ChatGPT',
+      provider: 'codex',
+      role: 'general',
+      status: 'active',
+      currentTask: 'Writing customer newsletter draft',
+      workspace: ws,
+      quotaRemainingPct: 62,
+      quotaUnit: 'percent',
+      quotaResetsAt: resetTomorrow,
+      costTier: 'medium',
+      capabilities: ['general', 'docs', 'summaries'],
+    });
+    checkIn({
+      agentId: 'claude-web',
+      name: 'Claude',
+      provider: 'claude-code',
+      role: 'backend',
+      status: 'active',
+      currentTask: 'Deep analysis on Q3 vendor pricing spreadsheet',
+      workspace: ws,
+      quotaRemainingPct: 14,
+      quotaUnit: 'percent',
+      quotaResetsAt: resetSoon,
+      costTier: 'high',
+      capabilities: ['backend', 'architecture', 'reviewer'],
+    });
+
+    const t1 = createTask({
+      title: 'Summarize 12 customer interview notes into bullet points',
+      description: 'Pull out the top 5 recurring requests and exact customer quotes.',
+      complexity: 'light',
+      priority: 'normal',
+      workspace: ws,
+    });
+    updateTask({ taskId: t1.task.id, status: 'in_progress', assignedAgentId: 'local-ai', assignmentReason: 'Routed to free local AI to save paid limits' });
+
+    createTask({
+      title: 'Draft a friendly launch email for returning customers',
+      description: 'Keep it under 180 words with a clear call to action.',
+      complexity: 'light',
+      priority: 'normal',
+      workspace: ws,
+    });
+    createTask({
+      title: 'Compare 3 software vendor quotes and flag hidden fees',
+      description: 'Build a simple side-by-side comparison table with total annual cost.',
+      complexity: 'heavy',
+      priority: 'high',
+      workspace: ws,
+    });
+
+    const { workItem: newsletter } = submitWork({
+      agentId: 'chatgpt-web',
+      title: 'Draft customer launch announcement',
+      summary: 'Wrote a 165-word launch announcement highlighting the new 1-click setup and free local mode.',
+      needsReview: true,
+      workspace: ws,
+    });
+    submitReview({
+      workItemId: newsletter.id,
+      reviewerAgentId: 'gemini-web',
+      verdict: 'changes_requested',
+      notes: 'Great tone overall, just tighten the opening sentence and add the signup link.',
+      missingItems: ['Add direct link to the getting-started page in the closing line'],
+    });
+
+    return getBoard({ workspace: ws });
+  }
+
+  function seedDemo({ preset = 'coding' } = {}) {
+    if (preset === 'everyday') {
+      return seedEverydayDemo();
+    }
     const ws = 'acme-webapp';
     db.prepare('DELETE FROM tasks WHERE workspace = ?').run(ws);
     db.prepare('DELETE FROM work_items WHERE workspace = ?').run(ws);
@@ -2103,6 +2359,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     createTask,
     listTasks,
     updateTask,
+    completeTaskWithResult,
     unlockReadyTasks,
     distributeTasks,
     rebalanceTasks,
@@ -2110,11 +2367,13 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     listWork,
     submitReview,
     exportReviewMarkdown,
+    exportDailySummary,
     postMessage,
     listMessages,
     markMessagesRead,
     getBoard,
     getStateVersion,
     seedDemo,
+    clearDemo,
   };
 }

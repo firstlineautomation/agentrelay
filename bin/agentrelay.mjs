@@ -1,6 +1,9 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { saveDesktopLauncher } from '../src/autoconnect.mjs';
 import { DEFAULT_HOST, DEFAULT_PORT } from '../src/config.mjs';
 import { checkStagedConflicts, installPreCommitHook, uninstallPreCommitHook } from '../src/hooks.mjs';
 import { createHub } from '../src/hub.mjs';
@@ -8,6 +11,25 @@ import { initProjectRules } from '../src/init.mjs';
 import { startMcpServer } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
+
+const CLI_FILE_PATH = fileURLToPath(import.meta.url);
+
+function openBrowserUrl(targetUrl) {
+  try {
+    let child;
+    if (process.platform === 'win32') {
+      child = spawn('cmd', ['/c', 'start', '', targetUrl], { detached: true, stdio: 'ignore', windowsHide: true });
+    } else if (process.platform === 'darwin') {
+      child = spawn('open', [targetUrl], { detached: true, stdio: 'ignore' });
+    } else {
+      child = spawn('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' });
+    }
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // Headless environment or missing opener; ignore safely
+  }
+}
 
 function parseArgs(argv) {
   const first = argv[0];
@@ -54,7 +76,8 @@ function printHelp() {
   console.log(`AgentRelay — Multi-agent check-in, scope locks, handoffs & peer review
 
 Usage:
-  agentrelay [serve] [--port 4310] [--host 127.0.0.1] [--password <secret>] [--db <path>] [--demo]
+  agentrelay [serve] [--port 4310] [--host 127.0.0.1] [--password <secret>] [--db <path>] [--demo [everyday|coding]] [--no-open]
+  agentrelay shortcut [--port 4310]
   agentrelay mcp [--db <path>]
   agentrelay init [--dir .] [--workspace <name>] [--targets all|agents,gemini,claude,cursor]
   agentrelay hook <install|uninstall|check> [--dir .] [--workspace <name>] [--agent <id>] [--force]
@@ -143,6 +166,13 @@ async function main() {
     return;
   }
 
+  if (command === 'shortcut') {
+    const port = flags.port !== undefined ? Number(flags.port) : DEFAULT_PORT;
+    const saved = saveDesktopLauncher({ cliPath: CLI_FILE_PATH, port });
+    console.log(`Created double-click launcher: ${saved.path}`);
+    return;
+  }
+
   if (command === 'init') {
     const targets = flags.targets ? splitList(String(flags.targets), ',') : ['all'];
     const result = initProjectRules({
@@ -168,7 +198,8 @@ async function main() {
 
   if (command === 'serve') {
     if (flags.demo) {
-      hub.seedDemo();
+      const preset = typeof flags.demo === 'string' && flags.demo === 'everyday' ? 'everyday' : 'coding';
+      hub.seedDemo({ preset });
     }
     const port = flags.port !== undefined ? Number(flags.port) : DEFAULT_PORT;
     const host = typeof flags.host === 'string' ? flags.host : DEFAULT_HOST;
@@ -186,6 +217,15 @@ async function main() {
     console.log(`Auth: ${password ? 'password enabled' : 'localhost only (no password)'}`);
     console.log(`SQLite database: ${hub.dbPath}`);
     console.log('Press Ctrl+C to stop.');
+    const shouldAutoOpen =
+      isLocalHost &&
+      !flags['no-open'] &&
+      !process.env.AGENTRELAY_NO_OPEN &&
+      !process.env.CI &&
+      process.stdout.isTTY;
+    if (shouldAutoOpen) {
+      openBrowserUrl(srv.url);
+    }
     const shutdown = async () => {
       await srv.close();
       hub.close();
