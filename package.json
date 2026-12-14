@@ -1,7 +1,7 @@
 {
   "name": "agentrelay",
-  "version": "0.2.0",
-  "description": "Single point of contact for AI agents to check in, claim scopes to prevent overlap, hand off work, and peer-review each other.",
+  "version": "0.3.0",
+  "description": "One home base for your AI assistants: track leftover usage, route simple tasks to free local AIs, prevent file overlaps, and peer-review finished work.",
   "type": "module",
   "license": "MIT",
   "engines": {
