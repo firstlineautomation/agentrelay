@@ -14,6 +14,7 @@ import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watc
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
+const GLANCE_PATH = path.join(__dirname, 'ui', 'simple.html');
 const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'agentrelay.mjs');
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 const SESSION_COOKIE_NAME = 'agentrelay_session';
@@ -153,6 +154,14 @@ export async function startServer({
       // Dashboard HTML
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         const html = fs.readFileSync(DASHBOARD_PATH, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(html);
+        return;
+      }
+
+      // At-a-glance screen: plain-language status, helpers' leftover usage, and a to-do list
+      if (method === 'GET' && (pathname === '/simple' || pathname === '/simple.html')) {
+        const html = fs.readFileSync(GLANCE_PATH, 'utf8');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(html);
         return;

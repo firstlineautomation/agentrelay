@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentRelay at a glance</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* Tokens mirror DESIGN.md so the glance screen matches the full dashboard. */
+    :root {
+      --bg: #F4F5F2;
+      --surface: #FFFFFF;
+      --surface-subtle: #F8F9F7;
+      --surface-tint: #EEF0EC;
+      --border: #D9DDE2;
+      --border-strong: #BFC5CD;
+      --ink: #111418;
+      --ink-secondary: #4C5561;
+      --ink-muted: #5D6673;
+      --accent: #D9461F;
+      --accent-hover: #BD3815;
+      --accent-soft: #FDF0EC;
+      --green: #166534;
+      --green-bar: #15803D;
+      --amber: #9A5404;
+      --amber-bar: #D97706;
+      --red: #B91C1C;
+      --red-soft: #FEF2F2;
+      --text-heading: 1.125rem;
+      --text-body: 0.9375rem;
+      --text-sm: 0.8125rem;
+      --font-sans: 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.5;
+    }
+    button, input { font-family: inherit; font-size: var(--text-sm); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .hidden { display: none !important; }
+
+    .masthead { background: var(--surface); border-bottom: 2px solid var(--ink); }
+    .masthead-inner, main { max-width: 960px; margin: 0 auto; padding: 0 20px; }
+    .masthead-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; flex-wrap: wrap; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font-weight: 700; font-size: 1.375rem; }
+    .masthead a.link { color: var(--ink-secondary); font-size: var(--text-sm); }
+
+    main { padding-top: 28px; padding-bottom: 48px; }
+    h1 { font-size: clamp(1.75rem, 2.8vw, 2.375rem); margin: 0 0 6px; line-height: 1.15; }
+    h2 { font-size: var(--text-heading); margin: 0; }
+    .lead { color: var(--ink-secondary); margin: 0 0 24px; }
+
+    .sheet { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 20px; }
+    .sheet-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .row:first-child { border-top: 0; }
+    .row-main { min-width: 0; flex: 1 1 260px; }
+    .row-title { font-weight: 500; }
+    .row-sub { color: var(--ink-muted); font-size: var(--text-sm); }
+    .empty { padding: 18px; color: var(--ink-muted); font-size: var(--text-sm); }
+
+    .needs { background: var(--accent-soft); border-color: #F3C9BB; }
+    .needs .sheet-bar { border-bottom-color: #F3C9BB; }
+    .needs .row { border-top-color: #F3C9BB; }
+
+    .helpers { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+    .helper { padding: 16px 18px; border-top: 1px solid var(--border); border-right: 1px solid var(--border); margin: 0 -1px -1px 0; }
+    .helper-head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ink-muted); }
+    .dot.green { background: var(--green-bar); }
+    .dot.amber { background: var(--amber-bar); }
+    .dot.red { background: var(--red); }
+    .helper-status { color: var(--ink-secondary); font-size: var(--text-sm); margin: 2px 0 10px; min-height: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .left { font-size: 1.5rem; font-weight: 600; line-height: 1.1; }
+    .left.green { color: var(--green); }
+    .left.amber { color: var(--amber); }
+    .left.red { color: var(--red); }
+    .ticks { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; margin: 8px 0 6px; }
+    .tick { height: 8px; border-radius: 1px; background: var(--surface-tint); }
+    .tick.on.green { background: var(--green-bar); }
+    .tick.on.amber { background: var(--amber-bar); }
+    .tick.on.red { background: var(--red); }
+
+    .btn { border-radius: 4px; padding: 8px 14px; cursor: pointer; font-weight: 500; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); transition-property: background-color, border-color, color; transition-duration: 120ms; }
+    .btn:hover { background: var(--surface-subtle); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.6; cursor: default; }
+    a.btn { text-decoration: none; display: inline-block; }
+
+    .add-form { display: flex; gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+    .add-form input[type="text"] { flex: 1 1 260px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 4px; }
+    .add-form label { color: var(--ink-secondary); font-size: var(--text-sm); display: inline-flex; gap: 6px; align-items: center; }
+
+    .status-pill { font-size: var(--text-sm); color: var(--ink-secondary); white-space: nowrap; }
+    .status-pill.done { color: var(--green); }
+    .status-pill.stuck { color: var(--red); }
+
+    .notice { padding: 10px 18px; font-size: var(--text-sm); border-bottom: 1px solid var(--border); background: var(--surface-subtle); }
+    .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 4px; font-size: var(--text-sm); }
+
+    @media (max-width: 720px) {
+      main { padding-top: 20px; }
+      .helper { border-right: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .btn { transition-duration: 0.01ms; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a href="/simple" class="brand" aria-label="AgentRelay at a glance">
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="24" height="24" rx="4" stroke="#111418" stroke-width="2" />
+          <circle cx="8" cy="13" r="2.75" fill="#111418" />
+          <circle cx="18" cy="8" r="2.75" fill="#D9461F" />
+          <circle cx="18" cy="18" r="2.75" fill="#111418" />
+          <path d="M10.5 11.75L15.5 9.25M10.5 14.25L15.5 16.75" stroke="#111418" stroke-width="1.75" stroke-linecap="round" />
+        </svg>
+        <span>AgentRelay</span>
+      </a>
+      <a class="link" id="fullLink" href="/">Open full dashboard</a>
+    </div>
+  </header>
+
+  <main>
+    <h1 id="headline">Checking on your AI helpers...</h1>
+    <p class="lead tabular" id="lead">One moment.</p>
+
+    <section class="sheet hidden" id="signInBox">
+      <div class="empty">This dashboard has a password. <a href="/">Sign in on the full dashboard</a>, then come back here.</div>
+    </section>
+
+    <section class="sheet needs hidden" id="needsBox" aria-live="polite">
+      <div class="sheet-bar"><h2>Needs you</h2></div>
+      <div id="needsList"></div>
+    </section>
+
+    <section class="sheet">
+      <div class="sheet-bar">
+        <h2>Your AI helpers</h2>
+        <span class="row-sub">How much each one has left</span>
+      </div>
+      <div class="helpers" id="helpers"></div>
+    </section>
+
+    <section class="sheet">
+      <div class="sheet-bar">
+        <h2>To do</h2>
+        <button type="button" class="btn" id="shareBtn">Hand out tasks</button>
+      </div>
+      <form class="add-form" id="addForm">
+        <label for="newTask" class="hidden">New task</label>
+        <input type="text" id="newTask" placeholder="What do you need done?" autocomplete="off" required />
+        <label><input type="checkbox" id="bigTask" /> Big job</label>
+        <button type="submit" class="btn primary">Add task</button>
+      </form>
+      <div id="tasks"></div>
+    </section>
+  </main>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const workspace = params.get('workspace') || '';
+    const wsQuery = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+    document.getElementById('fullLink').href = `/${wsQuery}`;
+
+    const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+    let board = null;
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function when(iso) {
+      if (!iso) return '';
+      const diffMin = Math.round((new Date(iso).getTime() - Date.now()) / 60000);
+      if (Math.abs(diffMin) < 60) return rtf.format(diffMin, 'minute');
+      const diffH = Math.round(diffMin / 60);
+      if (Math.abs(diffH) < 48) return rtf.format(diffH, 'hour');
+      return rtf.format(Math.round(diffH / 24), 'day');
+    }
+
+    function plural(n, word) {
+      return `${n} ${word}${n === 1 ? '' : 's'}`;
+    }
+
+    // Plain-language read of one helper's state.
+    function describeHelper(a) {
+      const pct = a.quotaRemainingPct;
+      const unlimited = a.quotaHealth === 'unlimited';
+      let tone = 'green';
+      if (a.status === 'offline') tone = 'gray';
+      else if (a.status === 'blocked' || (!unlimited && pct != null && pct <= 0)) tone = 'red';
+      else if (a.quotaHealth === 'low' || (!unlimited && pct != null && pct <= 25)) tone = 'amber';
+
+      let left;
+      if (unlimited) left = 'Unlimited';
+      else if (pct == null) left = 'Not reported';
+      else left = `${Math.max(0, Math.round(pct))}% left`;
+
+      let doing;
+      if (a.status === 'offline') doing = `Offline${a.lastSeenAt ? `, last seen ${when(a.lastSeenAt)}` : ''}`;
+      else if (a.status === 'blocked' || tone === 'red') doing = a.quotaResetsAt ? `Out of usage, back ${when(a.quotaResetsAt)}` : 'Out of usage';
+      else if (a.currentTask) doing = `Working on: ${a.currentTask}`;
+      else doing = 'Free for a new task';
+
+      const reset = !unlimited && a.quotaResetsAt && a.status !== 'blocked' && tone !== 'red' ? `Refills ${when(a.quotaResetsAt)}` : '';
+      return { tone, left, doing, reset, pct: unlimited ? 100 : (pct ?? 0) };
+    }
+
+    function taskStatus(t) {
+      switch (t.status) {
+        case 'queued': return { text: 'Waiting for a helper', cls: '' };
+        case 'waiting': return { text: 'Waiting on another task', cls: '' };
+        case 'assigned': return { text: `With ${t.assignedAgentName || 'a helper'}`, cls: '' };
+        case 'in_progress': return { text: `${t.assignedAgentName || 'A helper'} is on it`, cls: '' };
+        case 'blocked': return { text: 'Stuck', cls: 'stuck' };
+        case 'done': return { text: 'Done', cls: 'done' };
+        default: return { text: t.status, cls: '' };
+      }
+    }
+
+    function agentName(id) {
+      return board?.agents?.find((a) => a.id === id)?.name || id || 'A helper';
+    }
+
+    function buildNeeds(b) {
+      const att = b.attention || {};
+      const items = [];
+      for (const w of att.pendingReviews || []) {
+        items.push({ title: `Check finished work: ${w.title}`, sub: `From ${agentName(w.agentId)}` });
+      }
+      for (const w of att.changesRequested || []) {
+        items.push({ title: `Fixes asked for: ${w.title}`, sub: `${agentName(w.agentId)} has changes to make` });
+      }
+      for (const n of att.needsHuman || []) {
+        items.push({ title: `Your call needed: ${n.title}`, sub: `${agentName(n.agentId)} and its reviewer could not agree` });
+      }
+      for (const a of att.lowQuotaAgents || []) {
+        items.push({ title: `${a.name} is running low (${Math.round(a.quotaRemainingPct ?? 0)}% left)`, sub: 'Move its tasks to a helper with more room', action: 'rebalance', agentId: a.id });
+      }
+      for (const a of att.blockedAgents || []) {
+        items.push({ title: `${a.name || agentName(a.id)} is out of usage`, sub: 'Its tasks can move to another helper', action: 'rebalance', agentId: a.id });
+      }
+      return items;
+    }
+
+    function render(b) {
+      board = b;
+      const agents = b.agents || [];
+      const online = agents.filter((a) => a.status !== 'offline');
+      const tasks = (b.tasks || []).filter((t) => t.status !== 'done');
+      const doneCount = (b.tasks || []).length - tasks.length;
+      const needs = buildNeeds(b);
+
+      // Headline: one sentence that answers "is everything OK?"
+      const head = document.getElementById('headline');
+      if (!agents.length) head.textContent = 'No AI helpers connected yet';
+      else if (needs.length) head.textContent = needs.length === 1 ? '1 thing needs you' : `${needs.length} things need you`;
+      else head.textContent = 'All good';
+      const bits = [`${plural(online.length, 'helper')} online`, `${plural(tasks.length, 'task')} to do`];
+      if (doneCount) bits.push(`${doneCount} done`);
+      if (b.isDemoActive) bits.push('showing sample data');
+      document.getElementById('lead').textContent = agents.length ? bits.join(', ') + '.' : 'Open the full dashboard and use Setup AIs to connect one.';
+
+      // Needs you
+      const needsBox = document.getElementById('needsBox');
+      needsBox.classList.toggle('hidden', !needs.length);
+      document.getElementById('needsList').innerHTML = needs.map((n) => `
+        <div class="row">
+          <div class="row-main"><div class="row-title">${esc(n.title)}</div><div class="row-sub">${esc(n.sub)}</div></div>
+          ${n.action === 'rebalance'
+            ? `<button type="button" class="btn" data-rebalance="${esc(n.agentId)}">Move its tasks</button>`
+            : `<a class="btn" href="/${wsQuery}">Open</a>`}
+        </div>`).join('');
+
+      // Helpers, busiest problems first
+      const order = { red: 0, amber: 1, green: 2, gray: 3 };
+      const described = agents.map((a) => ({ a, d: describeHelper(a) }))
+        .sort((x, y) => order[x.d.tone] - order[y.d.tone] || x.a.name.localeCompare(y.a.name));
+      document.getElementById('helpers').innerHTML = described.length ? described.map(({ a, d }) => {
+        const on = Math.round(Math.max(0, Math.min(100, d.pct)) / 10);
+        const ticks = Array.from({ length: 10 }, (_, i) => `<span class="tick ${i < on ? 'on ' + d.tone : ''}"></span>`).join('');
+        return `
+        <div class="helper">
+          <div class="helper-head"><span class="dot ${d.tone}" aria-hidden="true"></span>${esc(a.name)}</div>
+          <div class="helper-status" title="${esc(d.doing)}">${esc(d.doing)}</div>
+          <div class="left tabular ${d.tone === 'gray' ? '' : d.tone}">${esc(d.left)}</div>
+          <div class="ticks" aria-hidden="true">${ticks}</div>
+          <div class="row-sub tabular">${esc(d.reset)}</div>
+        </div>`;
+      }).join('') : '<div class="empty">No helpers have checked in yet.</div>';
+
+      // Tasks
+      const rank = { in_progress: 0, assigned: 1, blocked: 2, queued: 3, waiting: 4 };
+      const sorted = [...tasks].sort((x, y) => (rank[x.status] ?? 9) - (rank[y.status] ?? 9));
+      document.getElementById('tasks').innerHTML = sorted.length ? sorted.map((t) => {
+        const s = taskStatus(t);
+        return `
+        <div class="row">
+          <div class="row-main"><div class="row-title">${esc(t.title)}</div>${t.description ? `<div class="row-sub">${esc(t.description)}</div>` : ''}</div>
+          <span class="status-pill ${s.cls}">${esc(s.text)}</span>
+        </div>`;
+      }).join('') : '<div class="empty">Nothing to do right now. Add a task above.</div>';
+      document.getElementById('shareBtn').disabled = !tasks.some((t) => t.status === 'queued');
+    }
+
+    let toastTimer;
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 3500);
+    }
+
+    async function api(url, body) {
+      const res = await fetch(url, {
+        method: body ? 'POST' : 'GET',
+        headers: { 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (res.status === 401) {
+        document.getElementById('signInBox').classList.remove('hidden');
+        document.getElementById('headline').textContent = 'Sign in to see your helpers';
+        document.getElementById('lead').textContent = '';
+        throw new Error('Sign in needed');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || `Something went wrong (${res.status})`);
+      return data;
+    }
+
+    async function refresh() {
+      try { render(await api(`/api/board${wsQuery}`)); } catch (e) { if (e.message !== 'Sign in needed') toast(e.message); }
+    }
+
+    document.getElementById('addForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('newTask');
+      const title = input.value.trim();
+      if (!title) return;
+      const body = { title, complexity: document.getElementById('bigTask').checked ? 'heavy' : 'light' };
+      // With no workspace picked, put the task where the helpers are when there is only one.
+      const target = workspace || (board?.workspaces?.length === 1 ? board.workspaces[0] : '');
+      if (target) body.workspace = target;
+      try {
+        await api('/api/tasks', body);
+        input.value = '';
+        document.getElementById('bigTask').checked = false;
+        toast('Task added. Press "Hand out tasks" to give it to a helper.');
+        refresh();
+      } catch (err) { toast(err.message); }
+    });
+
+    document.getElementById('shareBtn').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/tasks/distribute', workspace ? { workspace } : {});
+        toast(res.assignedCount ? `Handed out ${plural(res.assignedCount, 'task')} to the helpers with the most room.` : 'Every ready task already has a helper.');
+        refresh();
+      } catch (err) { toast(err.message); }
+    });
+
+    document.getElementById('needsList').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-rebalance]');
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        const payload = { fromAgentId: btn.dataset.rebalance };
+        if (workspace) payload.workspace = workspace;
+        const res = await api('/api/tasks/rebalance', payload);
+        const moved = res.requeuedCount ?? res.assignedCount ?? 0;
+        toast(moved ? `Moved ${plural(moved, 'task')} to a helper with more room.` : 'No tasks needed moving.');
+        refresh();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    });
+
+    // Live updates, with a slow poll as a fallback if the stream drops.
+    refresh();
+    if ('EventSource' in window) {
+      const es = new EventSource(`/api/events${wsQuery}`);
+      es.addEventListener('board', (ev) => { try { render(JSON.parse(ev.data)); } catch {} });
+    }
+    setInterval(refresh, 30000);
+    // Keep "refills in 2 hours" style text fresh.
+    setInterval(() => { if (board) render(board); }, 60000);
+  </script>
+</body>
+</html>
