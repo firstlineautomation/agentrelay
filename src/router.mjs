@@ -203,17 +203,22 @@ export function selectAgentForTask({
       }
     } else if (effort === 'medium') {
       if (tier === 'medium' || tier === 'low') {
-        score += 12;
+        score += 18;
         if (roundNumber > 1) reasons.push(`fix round ${roundNumber} step-down to medium effort`);
       } else if (tier === 'high' && roundNumber > 1) {
         score -= 10;
+      } else if (tier === 'free') {
+        score -= 18;
       }
     } else if (effort === 'high') {
       if (tier === 'high') {
-        score += 14;
+        score += 28;
         reasons.push('high-capability tier for heavy round 1 task');
+      } else if (tier === 'medium') {
+        score += 16;
+        reasons.push('paid plan with headroom for complex task');
       } else if (tier === 'free') {
-        score -= 25;
+        score -= 45;
       }
     }
 

@@ -124,6 +124,12 @@ test('all lower-end / simple tasks route to free local Qwen laptop even across m
     for (const item of dist.assigned) {
       assert.equal(item.agent.id, 'qwen-laptop');
     }
+
+    // Complex tasks should still route to healthy paid AI rather than small free local AI
+    hub.createTask({ title: 'Compare 3 vendor quotes and flag hidden fees', complexity: 'heavy', workspace: 'home' });
+    const heavyDist = hub.distributeTasks({ workspace: 'home' });
+    assert.equal(heavyDist.assignedCount, 1);
+    assert.notEqual(heavyDist.assigned[0].agent.id, 'qwen-laptop');
   } finally {
     hub.close();
   }

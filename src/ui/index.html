@@ -1193,6 +1193,7 @@
         <a href="/api/setup/launcher" class="btn-link" download>Desktop launcher</a>
       </span>
       <span class="inline-actions">
+        <button type="button" id="alertsToggleBtn" class="btn-link" onclick="toggleDesktopAlerts()">Alerts: Off</button>
         <button type="button" id="logoutBtn" class="btn-link hidden" onclick="logoutAuth()">Lock board</button>
         <span id="connectionStatus" class="tabular">Connected</span>
       </span>
@@ -1319,6 +1320,61 @@
       <div class="modal-foot">
         <button type="button" class="btn-subtle" onclick="closeModal('taskDialog')">Cancel</button>
         <button type="submit" class="btn-primary">Add task</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit or Remove AI Assistant Dialog -->
+  <dialog id="editAgentDialog" closedby="any" aria-labelledby="editAgentHeading">
+    <form onsubmit="submitEditAgent(event)">
+      <div class="modal-head">
+        <h1 id="editAgentHeading">Edit assistant</h1>
+        <button type="button" class="btn-link" onclick="closeModal('editAgentDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="editAgentError"></div>
+        <input type="hidden" name="agentId" id="ea-id" />
+        <div class="field-row">
+          <div class="field">
+            <label for="ea-name">Name</label>
+            <input id="ea-name" name="name" required autofocus />
+          </div>
+          <div class="field">
+            <label for="ea-cost">Plan type</label>
+            <select id="ea-cost" name="costTier">
+              <option value="free">Free local AI (unlimited)</option>
+              <option value="low">Free / basic web plan</option>
+              <option value="medium">Plus / Pro plan</option>
+              <option value="high">Max / Team plan</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ea-task">Current focus</label>
+          <input id="ea-task" name="currentTask" placeholder="Ready for tasks" />
+        </div>
+        <details class="adv-fold" id="ea-local-fold">
+          <summary>Local AI server connection (optional, enables 1-click "Run now")</summary>
+          <div class="adv-fold-body">
+            <div class="field-row">
+              <div class="field">
+                <label for="ea-url">Local server URL</label>
+                <input id="ea-url" name="endpointUrl" placeholder="http://127.0.0.1:1234" />
+              </div>
+              <div class="field">
+                <label for="ea-model">Model name (optional)</label>
+                <input id="ea-model" name="modelId" placeholder="e.g. qwen3.5-9b" />
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot" style="justify-content: space-between;">
+        <button type="button" class="btn-link accent" onclick="removeCurrentAgent()">Remove from board</button>
+        <span class="inline-actions">
+          <button type="button" class="btn-subtle" onclick="closeModal('editAgentDialog')">Cancel</button>
+          <button type="submit" class="btn-primary">Save changes</button>
+        </span>
       </div>
     </form>
   </dialog>
@@ -1707,6 +1763,8 @@
     let currentWorkspace = 'all';
     let selectedAgentId = null;
     let latestBoard = null;
+    let prevBoardSnapshot = null;
+    let desktopAlertsEnabled = false;
     let searchQuery = '';
     let hideOffline = false;
     let resolvedCliPath = 'bin/agentrelay.mjs';
@@ -2695,7 +2753,7 @@
       if (freeHandled > 0 && freeLocal) {
         savingsBanner.classList.remove('hidden');
         document.getElementById('savingsBannerText').innerHTML =
-          `<strong>${freeHandled} simple task${freeHandled === 1 ? '' : 's'}</strong> handled by ${esc(freeLocal.name)} · paid limits saved.`;
+          `<strong>${freeHandled} task${freeHandled === 1 ? '' : 's'}</strong> handled by ${esc(freeLocal.name)} · paid limits saved.`;
       } else {
         savingsBanner.classList.add('hidden');
       }
@@ -2819,6 +2877,7 @@
             </div>
             <div class="inline-actions">
               ${myTasks.length && bestTarget ? `<button type="button" class="${bucket === 'low' || isPaused ? 'btn-primary' : 'btn-subtle'}" onclick="offloadAgent('${esc(selected.id)}')">Move ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
+              <button type="button" class="btn-link" onclick="openEditAgentModal('${esc(selected.id)}')">Edit</button>
               ${isPaused ? `<button type="button" class="btn-subtle" onclick="restoreAgent('${esc(selected.id)}')">Bring back online</button>` : `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(selected.id)}')">Pause</button>`}
               <button type="button" class="btn-link" onclick="selectAgent('${esc(selected.id)}')">Close</button>
             </div>
@@ -2838,6 +2897,7 @@
           <div class="inspector-tasks">
             ${myTasks.length ? myTasks.map((t) => {
               const target = getMostAvailableAgent(selected.id, t.complexity);
+              const canRunLocal = Boolean(selected.endpointUrl);
               return `
                 <div class="ledger-row">
                   <div class="row-top">
@@ -2848,9 +2908,11 @@
                   <div class="row-meta">
                     <span>${esc(SIMPLE_STATUS[t.status] || t.status)}</span>
                     <span class="inline-actions">
+                      ${canRunLocal ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" onclick="runTaskLocalNow('${esc(t.id)}', '${esc(selected.id)}', this)">Run now (free)</button>` : ''}
                       <button type="button" class="btn-link" onclick="copyTaskPrompt('${esc(t.id)}')">Copy instructions for AI</button>
                       ${target ? `<button type="button" class="btn-link" onclick="moveTaskToAgent('${esc(t.id)}', '${esc(target.id)}', '${esc(target.name)}')">Move to ${esc(target.name)}</button>` : ''}
                       <button type="button" class="btn-link accent" onclick="openFinishTaskModal('${esc(t.id)}')">Finish &amp; paste result</button>
+                      <button type="button" class="btn-link" onclick="deleteTaskItem('${esc(t.id)}')">Delete</button>
                     </span>
                   </div>
                 </div>
@@ -2877,7 +2939,9 @@
         tasksEl.innerHTML = tasks.map((t) => {
           const ownerObj = t.assignedAgentId ? agents.find((a) => a.id === t.assignedAgentId) : null;
           const isFreeOwner = Boolean(ownerObj && (ownerObj.costTier === 'free' || ownerObj.quotaUnit === 'unlimited'));
-          const bestOther = getMostAvailableAgent(t.assignedAgentId, t.complexity);
+          const runnableLocalAgent =
+            (ownerObj && ownerObj.endpointUrl ? ownerObj : null) ||
+            (t.complexity === 'light' ? agents.find((a) => a.status !== 'offline' && a.endpointUrl) : null);
           return `
             <article class="ledger-row">
               <div class="row-top">
@@ -2894,6 +2958,7 @@
               <div class="row-meta">
                 <span>${esc(getDifficultyLabel(t.complexity, freeLocal))}</span>
                 <span class="inline-actions">
+                  ${t.status !== 'done' && t.status !== 'waiting' && runnableLocalAgent ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" onclick="runTaskLocalNow('${esc(t.id)}', '${esc(runnableLocalAgent.id)}', this)">Run now (free)</button>` : ''}
                   ${t.status !== 'done' ? `<button type="button" class="btn-link" onclick="copyTaskPrompt('${esc(t.id)}')">Copy instructions for AI</button>` : ''}
                   ${t.status !== 'done' && t.status !== 'waiting' && sortedAgents.length > 0 ? `
                     <select class="reassign-select" aria-label="Choose AI for ${esc(t.title)}" onchange="reassignTask('${esc(t.id)}', this.value)">
@@ -2902,6 +2967,7 @@
                     </select>
                   ` : ''}
                   ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="openFinishTaskModal('${esc(t.id)}')">Finish &amp; paste result</button>` : `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Re-open</button>`}
+                  <button type="button" class="btn-link" onclick="deleteTaskItem('${esc(t.id)}')">Delete</button>
                 </span>
               </div>
             </article>
@@ -3071,6 +3137,10 @@
     }
 
     function renderBoard(board) {
+      if (prevBoardSnapshot) {
+        maybeSendDesktopAlerts(prevBoardSnapshot, board);
+      }
+      prevBoardSnapshot = board;
       latestBoard = board;
       syncPickers(board);
       renderConnectSnippets();
@@ -3083,6 +3153,75 @@
             openSetupWizard();
           }
         } catch {}
+      }
+    }
+
+    /* Desktop Alerts (Browser Notification API, zero dependencies) */
+    function initDesktopAlerts() {
+      const btn = document.getElementById('alertsToggleBtn');
+      if (!btn) return;
+      if (typeof Notification === 'undefined') {
+        btn.classList.add('hidden');
+        return;
+      }
+      try {
+        desktopAlertsEnabled = localStorage.getItem('agentrelay_alerts') === '1' && Notification.permission === 'granted';
+      } catch {
+        desktopAlertsEnabled = false;
+      }
+      btn.textContent = desktopAlertsEnabled ? 'Alerts: On' : 'Alerts: Off';
+    }
+
+    async function toggleDesktopAlerts() {
+      const btn = document.getElementById('alertsToggleBtn');
+      if (typeof Notification === 'undefined') {
+        showToast('Desktop notifications are not supported in this browser.');
+        return;
+      }
+      if (desktopAlertsEnabled) {
+        desktopAlertsEnabled = false;
+        try { localStorage.setItem('agentrelay_alerts', '0'); } catch {}
+        if (btn) btn.textContent = 'Alerts: Off';
+        showToast('Desktop alerts turned off.');
+        return;
+      }
+      let perm = Notification.permission;
+      if (perm === 'default') {
+        perm = await Notification.requestPermission();
+      }
+      if (perm !== 'granted') {
+        showToast('Please allow notifications in your browser settings to enable alerts.');
+        return;
+      }
+      desktopAlertsEnabled = true;
+      try { localStorage.setItem('agentrelay_alerts', '1'); } catch {}
+      if (btn) btn.textContent = 'Alerts: On';
+      showToast('Desktop alerts enabled. We will ping you if an AI finishes or needs your decision while you are in another tab.');
+    }
+
+    function maybeSendDesktopAlerts(prev, next) {
+      if (!desktopAlertsEnabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+      if (!document.hidden) return;
+      try {
+        const prevWorkIds = new Set((prev.workItems || []).map((w) => w.id));
+        const newWork = (next.workItems || []).find((w) => !prevWorkIds.has(w.id));
+        if (newWork) {
+          new Notification('AgentRelay: Work ready for review', { body: `${newWork.agentName} finished "${newWork.title}".` });
+          return;
+        }
+        const prevHumanIds = new Set((prev.attention?.needsHuman || []).map((h) => h.id));
+        const newHuman = (next.attention?.needsHuman || []).find((h) => !prevHumanIds.has(h.id));
+        if (newHuman) {
+          new Notification('AgentRelay: Needs your decision', { body: `"${newHuman.title}" is waiting for your final call.` });
+          return;
+        }
+        const prevLowIds = new Set((prev.attention?.lowQuotaAgents || []).map((a) => a.id));
+        const newLow = (next.attention?.lowQuotaAgents || []).find((a) => !prevLowIds.has(a.id));
+        if (newLow) {
+          new Notification('AgentRelay: Assistant running low', { body: `${newLow.name} is almost out (${Math.round(newLow.quotaRemainingPct)}%).` });
+        }
+      } catch {
+        // ignore notification errors
       }
     }
 
@@ -3429,6 +3568,91 @@
       await moveTaskToAgent(taskId, targetAgentId, agent?.name || targetAgentId);
     }
 
+    /* Edit & Remove AI Assistant + Delete Task + Run on Local AI */
+    function openEditAgentModal(agentId) {
+      const ag = (latestBoard?.agents || []).find((a) => a.id === agentId);
+      if (!ag) return;
+      document.getElementById('ea-id').value = ag.id;
+      document.getElementById('ea-name').value = ag.name;
+      document.getElementById('ea-cost').value = ag.costTier || 'medium';
+      document.getElementById('ea-task').value = ag.currentTask || '';
+      document.getElementById('ea-url').value = ag.endpointUrl || '';
+      document.getElementById('ea-model').value = ag.modelId || '';
+      document.getElementById('ea-local-fold').open = Boolean(ag.endpointUrl || ag.costTier === 'free');
+      openModal('editAgentDialog');
+    }
+
+    async function submitEditAgent(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = Object.fromEntries(fd.entries());
+      const agentId = payload.agentId;
+      delete payload.agentId;
+      const errEl = document.getElementById('editAgentError');
+      try {
+        const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        await closeTopLayerDialog(document.getElementById('editAgentDialog'));
+        showToast(`Saved changes for ${res.agent.name}.`);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function removeCurrentAgent() {
+      const agentId = document.getElementById('ea-id').value;
+      const name = document.getElementById('ea-name').value || agentId;
+      if (!confirm(`Remove "${name}" from your board? Any open tasks assigned to it will return to the queue safely.`)) return;
+      try {
+        const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
+        if (selectedAgentId === agentId) selectedAgentId = null;
+        await closeTopLayerDialog(document.getElementById('editAgentDialog'));
+        showToast(
+          res.requeuedTasks
+            ? `Removed ${name} (${res.requeuedTasks} task${res.requeuedTasks === 1 ? '' : 's'} returned to queue).`
+            : `Removed ${name} from your board.`
+        );
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function deleteTaskItem(taskId) {
+      const task = (latestBoard?.tasks || []).find((t) => t.id === taskId);
+      if (!confirm(`Delete task "${task?.title || taskId}"?`)) return;
+      try {
+        await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+        showToast('Task deleted.');
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function runTaskLocalNow(taskId, agentId, btnEl) {
+      const orig = btnEl ? btnEl.textContent : 'Run now (free)';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Running...';
+      }
+      showToast('Running task on your free local AI...');
+      try {
+        const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/run-local`, {
+          method: 'POST',
+          body: JSON.stringify({ agentId, submitForReview: true }),
+        });
+        showToast(`Finished on ${res.agent.name}! Result saved to Finished work.`);
+      } catch (err) {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = orig;
+        }
+        showToast(`Local AI run failed: ${err.message}`);
+      }
+    }
+
     async function loadDemo(preset = 'coding') {
       await apiFetch(`/api/demo?preset=${encodeURIComponent(preset)}`, {
         method: 'POST',
@@ -3460,6 +3684,7 @@
       openModal('taskDialog');
     });
 
+    initDesktopAlerts();
     renderTaskTemplates();
     initDialogs();
     bootstrapApp();

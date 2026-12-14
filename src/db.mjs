@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS agents (
   quota_unit TEXT NOT NULL DEFAULT 'percent',
   quota_resets_at TEXT,
   cost_tier TEXT NOT NULL DEFAULT 'medium',
-  capabilities_json TEXT NOT NULL DEFAULT '[]'
+  capabilities_json TEXT NOT NULL DEFAULT '[]',
+  endpoint_url TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS claims (
@@ -145,6 +147,8 @@ const TABLE_MIGRATIONS = {
     ['quota_resets_at', 'TEXT'],
     ['cost_tier', "TEXT NOT NULL DEFAULT 'medium'"],
     ['capabilities_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ['endpoint_url', "TEXT NOT NULL DEFAULT ''"],
+    ['model_id', "TEXT NOT NULL DEFAULT ''"],
   ],
   tasks: [
     ['depends_on_json', "TEXT NOT NULL DEFAULT '[]'"],

@@ -1,6 +1,6 @@
 {
   "name": "agentrelay",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "One home base for your AI assistants: track leftover usage, route simple tasks to free local AIs, prevent file overlaps, and peer-review finished work.",
   "type": "module",
   "license": "MIT",

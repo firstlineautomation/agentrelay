@@ -84,6 +84,8 @@ function formatAgent(row) {
     quotaResetsAt: row.quota_resets_at ?? null,
     costTier: row.cost_tier || 'medium',
     capabilities: parseJsonArray(row.capabilities_json || '[]'),
+    endpointUrl: row.endpoint_url || '',
+    modelId: row.model_id || '',
   };
   agent.quotaHealth = getQuotaHealth(agent);
   return agent;
@@ -252,32 +254,92 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return db.prepare('SELECT * FROM agents WHERE id = ?').get(agentId);
   }
 
+  let isSweeping = false;
+
   function sweepExpired() {
-    const currentMs = now();
-    const ts = nowIso(currentMs);
+    if (isSweeping) return { recoveredAgents: [] };
+    isSweeping = true;
+    const recoveredAgents = [];
+    const workspacesToRedistribute = new Set();
 
-    db.prepare(
-      `UPDATE claims
-       SET status = 'expired', released_at = ?
-       WHERE status = 'active' AND expires_at <= ?`
-    ).run(ts, ts);
+    try {
+      const currentMs = now();
+      const ts = nowIso(currentMs);
 
-    const liveAgents = db
-      .prepare("SELECT id, last_seen_at, ttl_seconds FROM agents WHERE status != 'offline'")
-      .all();
+      db.prepare(
+        `UPDATE claims
+         SET status = 'expired', released_at = ?
+         WHERE status = 'active' AND expires_at <= ?`
+      ).run(ts, ts);
 
-    for (const agent of liveAgents) {
-      const lastSeenMs = Date.parse(agent.last_seen_at);
-      const ttlMs = (agent.ttl_seconds || DEFAULT_AGENT_TTL_SECONDS) * 1000;
-      if (Number.isFinite(lastSeenMs) && currentMs - lastSeenMs >= ttlMs) {
-        db.prepare("UPDATE agents SET status = 'offline' WHERE id = ?").run(agent.id);
+      const liveAgents = db
+        .prepare("SELECT id, last_seen_at, ttl_seconds FROM agents WHERE status != 'offline'")
+        .all();
+
+      for (const agent of liveAgents) {
+        const lastSeenMs = Date.parse(agent.last_seen_at);
+        const ttlMs = (agent.ttl_seconds || DEFAULT_AGENT_TTL_SECONDS) * 1000;
+        if (Number.isFinite(lastSeenMs) && currentMs - lastSeenMs >= ttlMs) {
+          db.prepare("UPDATE agents SET status = 'offline' WHERE id = ?").run(agent.id);
+          db.prepare(
+            `UPDATE claims
+             SET status = 'expired', released_at = ?
+             WHERE agent_id = ? AND status = 'active'`
+          ).run(ts, agent.id);
+        }
+      }
+
+      // Self-healing reset timers: automatically restore agents whose quota_resets_at has passed
+      const resetCandidates = db
+        .prepare(
+          `SELECT id, name, workspace, status, quota_remaining_pct, quota_resets_at
+           FROM agents
+           WHERE quota_resets_at IS NOT NULL
+             AND quota_unit != 'unlimited'
+             AND cost_tier != 'free'
+             AND quota_resets_at <= ?`
+        )
+        .all(ts);
+
+      for (const ag of resetCandidates) {
+        const nextStatus = ag.status === 'blocked' ? 'active' : ag.status;
         db.prepare(
-          `UPDATE claims
-           SET status = 'expired', released_at = ?
-           WHERE agent_id = ? AND status = 'active'`
-        ).run(ts, agent.id);
+          `UPDATE agents
+           SET status = ?,
+               quota_remaining_pct = 100,
+               quota_used = 0,
+               quota_resets_at = NULL,
+               last_seen_at = ?,
+               current_task = CASE WHEN status = 'blocked' THEN 'Usage limit refreshed and ready for tasks' ELSE current_task END
+           WHERE id = ?`
+        ).run(nextStatus, ts, ag.id);
+
+        logEvent(
+          'usage_updated',
+          ag.id,
+          ag.workspace,
+          `${ag.name} usage limit refreshed automatically to 100%`,
+          { quotaRemainingPct: 100, autoRecovered: true }
+        );
+        recoveredAgents.push(ag.id);
+        if (nextStatus !== 'offline') {
+          workspacesToRedistribute.add(ag.workspace);
+        }
+      }
+    } finally {
+      isSweeping = false;
+    }
+
+    for (const ws of workspacesToRedistribute) {
+      const queued = db
+        .prepare("SELECT COUNT(*) AS count FROM tasks WHERE workspace = ? AND status = 'queued'")
+        .get(ws);
+      if (Number(queued?.count || 0) > 0) {
+        distributeTasks({ workspace: ws });
       }
     }
+
+    return { recoveredAgents };
   }
 
   function getActiveClaims(workspace) {
@@ -395,6 +457,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     quotaResetsAt,
     costTier,
     capabilities,
+    endpointUrl,
+    modelId,
   }) {
     sweepExpired();
     const id = normalizeAgentId(agentId);
@@ -422,13 +486,18 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       capabilities !== undefined
         ? JSON.stringify(normalizeStringList(capabilities))
         : existing?.capabilities_json || '[]';
+    const finalEndpointUrl =
+      endpointUrl !== undefined ? String(endpointUrl || '').trim() : existing?.endpoint_url || '';
+    const finalModelId =
+      modelId !== undefined ? String(modelId || '').trim() : existing?.model_id || '';
 
     if (existing) {
       db.prepare(
         `UPDATE agents
          SET name = ?, provider = ?, role = ?, status = ?, current_task = ?, workspace = ?,
              last_seen_at = ?, ttl_seconds = ?, quota_remaining_pct = ?, quota_used = ?,
-             quota_limit = ?, quota_unit = ?, quota_resets_at = ?, cost_tier = ?, capabilities_json = ?
+             quota_limit = ?, quota_unit = ?, quota_resets_at = ?, cost_tier = ?, capabilities_json = ?,
+             endpoint_url = ?, model_id = ?
          WHERE id = ?`
       ).run(
         displayName,
@@ -446,6 +515,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         finalResetsAt,
         finalCostTier,
         finalCapsJson,
+        finalEndpointUrl,
+        finalModelId,
         id
       );
     } else {
@@ -453,8 +524,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         `INSERT INTO agents (
            id, name, provider, role, status, current_task, workspace, checked_in_at, last_seen_at,
            ttl_seconds, quota_remaining_pct, quota_used, quota_limit, quota_unit, quota_resets_at,
-           cost_tier, capabilities_json
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           cost_tier, capabilities_json, endpoint_url, model_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id,
         displayName,
@@ -472,7 +543,9 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         finalUnit,
         finalResetsAt,
         finalCostTier,
-        finalCapsJson
+        finalCapsJson,
+        finalEndpointUrl,
+        finalModelId
       );
     }
 
@@ -1912,6 +1985,75 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     };
   }
 
+  function updateAgent({ agentId, name, costTier, role, currentTask, endpointUrl, modelId } = {}) {
+    const id = normalizeAgentId(agentId);
+    const existing = db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    if (!existing) throw new Error(`Agent "${id}" not found`);
+    if (costTier && !VALID_COST_TIERS.has(costTier)) {
+      throw new Error(`Invalid costTier "${costTier}". Expected one of: ${[...VALID_COST_TIERS].join(', ')}`);
+    }
+    const nextName = typeof name === 'string' && name.trim() ? name.trim() : existing.name;
+    const nextCostTier = costTier || existing.cost_tier || 'medium';
+    const nextUnit = nextCostTier === 'free' ? 'unlimited' : existing.quota_unit === 'unlimited' && costTier && costTier !== 'free' ? 'percent' : existing.quota_unit;
+    const nextPct =
+      nextCostTier === 'free'
+        ? 100
+        : nextUnit === 'percent' && existing.quota_remaining_pct == null
+          ? 85
+          : existing.quota_remaining_pct;
+    const nextRole = typeof role === 'string' && role.trim() ? role.trim() : existing.role;
+    const nextTask = currentTask !== undefined ? String(currentTask || '') : existing.current_task;
+    const nextEndpoint = endpointUrl !== undefined ? String(endpointUrl || '').trim() : existing.endpoint_url || '';
+    const nextModel = modelId !== undefined ? String(modelId || '').trim() : existing.model_id || '';
+    const ts = nowIso(now());
+
+    db.prepare(
+      `UPDATE agents
+       SET name = ?, cost_tier = ?, quota_unit = ?, quota_remaining_pct = ?,
+           role = ?, current_task = ?, endpoint_url = ?, model_id = ?, last_seen_at = ?
+       WHERE id = ?`
+    ).run(nextName, nextCostTier, nextUnit, nextPct, nextRole, nextTask, nextEndpoint, nextModel, ts, id);
+
+    const agent = formatAgent(db.prepare('SELECT * FROM agents WHERE id = ?').get(id));
+    logEvent('check_in', id, agent.workspace, `Updated assistant settings for ${agent.name}`, {
+      name: agent.name,
+      costTier: agent.costTier,
+      endpointUrl: agent.endpointUrl,
+    });
+    return { agent };
+  }
+
+  function deleteAgent({ agentId } = {}) {
+    const id = normalizeAgentId(agentId);
+    const existing = db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    if (!existing) throw new Error(`Agent "${id}" not found`);
+    const ts = nowIso(now());
+
+    // Return any unfinished tasks owned by this assistant back to queued so nothing is lost
+    const requeued = db
+      .prepare(
+        `UPDATE tasks
+         SET status = 'queued', assigned_agent_id = NULL, assignment_reason = 'Re-queued after assistant was removed', updated_at = ?
+         WHERE assigned_agent_id = ? AND status IN ('assigned', 'in_progress')`
+      )
+      .run(ts, id);
+
+    db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    logEvent('check_out', id, existing.workspace, `Removed assistant ${existing.name} from board`, {
+      requeuedTasks: Number(requeued.changes || 0),
+    });
+    return { ok: true, removedId: id, requeuedTasks: Number(requeued.changes || 0) };
+  }
+
+  function deleteTask({ taskId } = {}) {
+    if (!taskId) throw new Error('taskId is required');
+    const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+    if (!existing) throw new Error(`Task "${taskId}" not found`);
+    db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
+    logEvent('task_updated', 'user', existing.workspace, `Removed task "${existing.title}"`, { taskId });
+    return { ok: true, removedId: taskId };
+  }
+
   function completeTaskWithResult({ taskId, resultSummary = '', submitForReview = true, agentId } = {}) {
     if (!taskId) throw new Error('taskId is required');
     const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
@@ -2350,6 +2492,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     close: () => db.close(),
     sweepExpired,
     checkIn,
+    updateAgent,
+    deleteAgent,
     reportUsage,
     reportRateLimit,
     checkOut,
@@ -2359,6 +2503,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     createTask,
     listTasks,
     updateTask,
+    deleteTask,
     completeTaskWithResult,
     unlockReadyTasks,
     distributeTasks,

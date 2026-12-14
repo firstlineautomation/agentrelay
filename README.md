@@ -7,15 +7,16 @@
 
 **A single home base for all of your AI assistants—whether you use ChatGPT, Claude, or Gemini in browser tabs, desktop coding tools like Cursor and Claude Code, or a free local AI via LM Studio or Ollama. Track leftover usage at a glance, route simple tasks to free local AIs to save paid limits, and have one AI double-check another's work so nothing gets missed.**
 
-![AgentRelay Simple Home Dashboard](docs/dashboard.png)
+![AgentRelay Simple Home Walkthrough](docs/walkthrough.gif)
 
 When you bounce between multiple AIs, it's easy to burn through paid limits on simple chores, lose track of what each AI is doing, or miss mistakes between sessions.
 
 **AgentRelay** runs locally with **zero npm dependencies** on Node.js 22.13+ / 24+ (built-in SQLite WAL) and works right out of the box for both everyday users and developers:
 
+- **1-Click "Run now (free)" on Local AI** — Connect LM Studio or Ollama once (or click **Scan this computer**), and any simple task gets a **Run now (free)** button that executes directly on your local model, saves the real result to **Finished work**, and optionally queues it for a paid AI to double-check.
 - **Works with Normal Web AIs (Zero Setup)** — Use ChatGPT.com, Claude.ai, or Gemini in your browser right away. Click **Copy instructions for AI** on any task, paste into your browser tab, then click **Finish & paste result** to save the answer and optionally send it to another AI for a second look.
 - **1-Click Auto-Connect & Local AI Scanner** — In **Setup AIs**, connect desktop tools (Claude Code, Cursor, Antigravity / Gemini, Windsurf) with **1 click** (your existing config is safely backed up first), or click **Scan this computer** to auto-detect LM Studio / Ollama on common ports.
-- **Plain-English Simple Home** — Friendly plan tags, local clock reset times (`Resets at 11:30 PM`), a **paid limits saved** summary strip, 1-click **Plenty / Some / Almost out / Free local** usage buttons, inline AI reassignment, everyday **Quick start** task templates, and 1-click **Daily summary** Markdown export.
+- **Plain-English Simple Home & Self-Healing Timers** — Friendly plan tags, local clock reset times (`Resets 11:30 PM`) that **automatically restore assistants to 100%** and resume queued work when the clock passes, a **paid limits saved** strip, 1-click **Plenty / Some / Almost out / Free local** usage buttons, **Edit / Remove** for AIs and tasks, optional background **Desktop alerts**, everyday **Quick start** templates, and 1-click **Daily summary** export.
 - **No-Terminal Double-Click Launcher** — Auto-opens your browser on launch, plus a 1-click **Save Desktop shortcut** / **Download launcher** (`.bat` on Windows, `.command` on macOS, `.sh` on Linux).
 - **Technical Details Drawer** — Switch to **Technical details** anytime for Git diffs, file scope locks, cross-agent peer-review rubrics, baton-passing dependencies, persistent agent inbox, and MCP/CLI tools.
 
@@ -173,8 +174,8 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `POST /api/setup/shortcut` | Save double-click launcher directly to Desktop (localhost only) |
 | `POST /api/watchers/scan-local` | Auto-scan common LM Studio & Ollama ports (`1234`, `1235`, `11434`) |
 | `POST /api/watchers/probe-local` | Probe a specific local LM Studio / Ollama URL |
-| `POST /api/agents/checkin` / `checkout` / `:id/usage` / `:id/rate-limit` | Agent check-in, usage updates, and instant 429 auto-rebalance |
-| `GET / POST /api/tasks`, `PATCH /api/tasks/:id`, `POST /api/tasks/:id/complete` | Queue, reassign, or complete tasks with pasted web AI results |
+| `POST /api/agents/checkin`, `PATCH / DELETE /api/agents/:id`, `:id/usage`, `:id/rate-limit` | Agent check-in, edit/remove, usage updates, self-healing reset timers, and instant 429 auto-rebalance |
+| `GET / POST /api/tasks`, `PATCH / DELETE /api/tasks/:id`, `POST /api/tasks/:id/complete`, `POST /api/tasks/:id/run-local` | Queue, reassign, delete, complete with pasted web AI results, or run directly on a connected local AI |
 | `POST /api/tasks/distribute` / `rebalance` | Quota-aware task assignment and low-quota offloading |
 | `POST /api/claims` / `check`, `DELETE /api/claims/:id` | File scope locks with `409` overlap detection |
 | `GET / POST /api/work`, `POST /api/work/:id/reviews`, `GET /api/work/:id/review.md` | Finished work, peer reviews, and PR-ready `review.md` export |

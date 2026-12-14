@@ -4,6 +4,26 @@
  * online/offline status + unlimited free quota into AgentRelay.
  */
 
+function normalizeBaseUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  return clean.replace(/\/(v1\/models|api\/tags|v1\/completions|v1\/chat\/completions|api\/generate)$/i, '');
+}
+
+function isAllowedLocalUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const h = parsed.hostname.toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
+    if (h.startsWith('192.168.') || h.startsWith('10.') || h.endsWith('.local')) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function normalizeModelsEndpoint(baseUrl, provider) {
   const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
   if (!clean) throw new Error('url is required to probe a local provider');
@@ -66,6 +86,8 @@ export async function probeLocalProvider({
       quotaUnit: 'unlimited',
       costTier: 'free',
       capabilities,
+      endpointUrl: normalizeBaseUrl(url),
+      modelId: models[0] || '',
     });
 
     return {
@@ -173,6 +195,8 @@ export async function scanLocalProviders({
           quotaUnit: 'unlimited',
           costTier: 'free',
           capabilities: ['docs', 'summaries', 'boilerplate', 'tests', 'cleanup'],
+          endpointUrl: normalizeBaseUrl(c.url),
+          modelId: models[0] || '',
         });
         return {
           ...c,
@@ -194,4 +218,139 @@ export async function scanLocalProviders({
     found,
     results: settled,
   };
+}
+
+/**
+ * Execute a queued/assigned task directly against a connected local AI server
+ * (LM Studio / Ollama OpenAI-compatible endpoint), save the output as Finished Work,
+ * mark the task done, and optionally submit it for another AI to double-check.
+ */
+export async function runTaskOnLocalAi({
+  hub,
+  taskId,
+  agentId,
+  submitForReview = true,
+  timeoutMs = 55000,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (!hub) throw new Error('hub instance is required');
+  if (!taskId) throw new Error('taskId is required');
+
+  const board = hub.getBoard({ includeOffline: true });
+  const task = (board.tasks || []).find((t) => t.id === taskId);
+  if (!task) throw new Error(`Task "${taskId}" not found`);
+
+  const targetAgent =
+    (agentId && (board.agents || []).find((a) => a.id === agentId)) ||
+    (task.assignedAgentId && (board.agents || []).find((a) => a.id === task.assignedAgentId && a.endpointUrl)) ||
+    (board.agents || []).find((a) => a.status !== 'offline' && a.endpointUrl);
+
+  if (!targetAgent) {
+    throw new Error('No connected local AI server with an endpoint URL was found. Scan or connect LM Studio / Ollama first.');
+  }
+  const baseUrl = normalizeBaseUrl(targetAgent.endpointUrl);
+  if (!baseUrl || !isAllowedLocalUrl(baseUrl)) {
+    throw new Error(`Local AI URL "${targetAgent.endpointUrl}" must be a localhost or private LAN address.`);
+  }
+
+  hub.updateTask({
+    taskId,
+    status: 'in_progress',
+    assignedAgentId: targetAgent.id,
+    assignmentReason: `Running directly on ${targetAgent.name}`,
+  });
+
+  const promptLines = [
+    'You are a helpful, concise assistant completing a task from a shared team board.',
+    `Task: ${task.title}`,
+  ];
+  if (task.description) promptLines.push(`Details: ${task.description}`);
+  if (task.scopes?.length) promptLines.push(`Focus items: ${task.scopes.join(', ')}`);
+  promptLines.push('');
+  promptLines.push('Provide a clear, directly usable response with no preamble:');
+  const prompt = promptLines.join('\n');
+
+  const isOllama = String(targetAgent.provider || '').toLowerCase().includes('ollama');
+  const model = targetAgent.modelId || undefined;
+  const signal = AbortSignal.timeout(Math.max(3000, Number(timeoutMs) || 55000));
+
+  let outputText = '';
+  try {
+    if (isOllama) {
+      const res = await fetchImpl(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: model || 'llama3.2', prompt, stream: false }),
+        signal,
+      });
+      if (!res.ok) throw new Error(`Local Ollama returned HTTP ${res.status}`);
+      const data = await res.json();
+      outputText = String(data.response || '').trim();
+    } else {
+      // Prefer /v1/completions (fast on local models without hidden thinking loops), fall back to /v1/chat/completions
+      let res = await fetchImpl(`${baseUrl}/v1/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(model ? { model } : {}),
+          prompt,
+          max_tokens: 800,
+          temperature: 0.3,
+        }),
+        signal,
+      });
+      if (!res.ok) {
+        res = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(model ? { model } : {}),
+            messages: [{ role: 'user', content: prompt }],
+            max_tokens: 800,
+            temperature: 0.3,
+          }),
+          signal,
+        });
+      }
+      if (!res.ok) throw new Error(`Local AI server returned HTTP ${res.status}`);
+      const data = await res.json();
+      const first = data?.choices?.[0];
+      outputText = String(first?.text ?? first?.message?.content ?? '').trim();
+    }
+
+    // Strip any accidental <think>...</think> blocks from reasoning models
+    outputText = outputText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (!outputText) {
+      throw new Error('Local AI returned an empty response.');
+    }
+
+    const completed = hub.completeTaskWithResult({
+      taskId,
+      agentId: targetAgent.id,
+      resultSummary: outputText,
+      submitForReview: Boolean(submitForReview),
+    });
+
+    return {
+      ok: true,
+      agent: targetAgent,
+      output: outputText,
+      task: completed.task,
+      workItem: completed.workItem,
+      unlockedTasks: completed.unlockedTasks,
+    };
+  } catch (err) {
+    // Restore task cleanly to assigned so user can retry or move it
+    try {
+      hub.updateTask({
+        taskId,
+        status: 'assigned',
+        assignedAgentId: targetAgent.id,
+        assignmentReason: `Local run failed: ${err.message || 'error'}`,
+      });
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }

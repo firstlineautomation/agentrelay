@@ -10,7 +10,7 @@ import {
   saveDesktopLauncher,
 } from './autoconnect.mjs';
 import { DEFAULT_HOST, DEFAULT_PORT } from './config.mjs';
-import { probeLocalProvider, scanLocalProviders } from './watchers.mjs';
+import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watchers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
@@ -129,18 +129,19 @@ export async function startServer({
     }
   }
 
-  // Watch for writes coming from separate MCP / CLI processes sharing the SQLite DB
+  // Watch for writes coming from separate MCP / CLI processes AND run self-healing reset timers
   const pollTimer = setInterval(() => {
-    if (sseClients.size === 0) return;
     try {
+      const swept = hub.sweepExpired?.();
+      if (sseClients.size === 0) return;
       const currentVersion = hub.getStateVersion();
-      if (currentVersion !== lastBroadcastVersion) {
+      if (currentVersion !== lastBroadcastVersion || (swept?.recoveredAgents?.length || 0) > 0) {
         broadcastBoard();
       }
     } catch {
       // ignore transient poll error
     }
-  }, 1200);
+  }, 1500);
   pollTimer.unref?.();
 
   const server = http.createServer(async (req, res) => {
@@ -244,6 +245,24 @@ export async function startServer({
       if (method === 'POST' && pathname === '/api/agents/checkin') {
         const body = await readJsonBody(req);
         const result = hub.checkIn(body);
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Update or delete a single agent
+      const agentDirectMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
+      if (method === 'PATCH' && agentDirectMatch) {
+        const body = await readJsonBody(req);
+        const agentId = decodeURIComponent(agentDirectMatch[1]);
+        const result = hub.updateAgent({ ...body, agentId });
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+      if (method === 'DELETE' && agentDirectMatch) {
+        const agentId = decodeURIComponent(agentDirectMatch[1]);
+        const result = hub.deleteAgent({ agentId });
         broadcastBoard();
         sendJson(res, 200, result);
         return;
@@ -403,6 +422,23 @@ export async function startServer({
         return;
       }
 
+      // Run a task directly on a connected local AI (LM Studio / Ollama)
+      const taskRunLocalMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/run-local$/);
+      if (method === 'POST' && taskRunLocalMatch) {
+        const body = await readJsonBody(req);
+        const taskId = decodeURIComponent(taskRunLocalMatch[1]);
+        const result = await runTaskOnLocalAi({
+          hub,
+          taskId,
+          agentId: body.agentId,
+          submitForReview: body.submitForReview !== false,
+          timeoutMs: body.timeoutMs,
+        });
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+
       // Complete a task with pasted AI result (works with web ChatGPT/Claude/Gemini)
       const taskCompleteMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/complete$/);
       if (method === 'POST' && taskCompleteMatch) {
@@ -414,12 +450,19 @@ export async function startServer({
         return;
       }
 
-      // Update a task's status or assignment
+      // Update or delete a task
       const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
       if (method === 'PATCH' && taskMatch) {
         const body = await readJsonBody(req);
         const taskId = decodeURIComponent(taskMatch[1]);
         const result = hub.updateTask({ ...body, taskId });
+        broadcastBoard();
+        sendJson(res, 200, result);
+        return;
+      }
+      if (method === 'DELETE' && taskMatch) {
+        const taskId = decodeURIComponent(taskMatch[1]);
+        const result = hub.deleteTask({ taskId });
         broadcastBoard();
         sendJson(res, 200, result);
         return;

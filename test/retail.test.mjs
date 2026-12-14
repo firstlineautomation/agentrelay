@@ -11,7 +11,7 @@ import {
 } from '../src/autoconnect.mjs';
 import { createHub } from '../src/hub.mjs';
 import { startServer } from '../src/server.mjs';
-import { scanLocalProviders } from '../src/watchers.mjs';
+import { runTaskOnLocalAi, scanLocalProviders } from '../src/watchers.mjs';
 
 test('autoConnectTool safely merges MCP config, creates backup, and refuses corrupt JSON', () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-autoconnect-'));
@@ -179,8 +179,144 @@ test('Retail REST endpoints: everyday demo, complete-with-result, summary.md, la
     assert.equal(clearJson.board.isDemoActive, false);
     assert.equal(clearJson.board.agents.some((a) => a.id === 'my-personal-ai'), true);
     assert.equal(clearJson.board.agents.some((a) => a.workspace === 'everyday-demo'), false);
+
+    // Edit assistant (rename + set local endpoint URL)
+    const editRes = await fetch(`${srv.url}/api/agents/my-personal-ai`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Renamed Local AI',
+        costTier: 'free',
+        endpointUrl: 'http://127.0.0.1:1234',
+        modelId: 'qwen3.5-9b',
+      }),
+    });
+    assert.equal(editRes.status, 200);
+    const editJson = await editRes.json();
+    assert.equal(editJson.agent.name, 'Renamed Local AI');
+    assert.equal(editJson.agent.endpointUrl, 'http://127.0.0.1:1234');
+    assert.equal(editJson.agent.modelId, 'qwen3.5-9b');
+
+    // Assign a task, then remove assistant -> task returns safely to queued, then delete task
+    const createdTask = await fetch(`${srv.url}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Draft thank-you note', workspace: 'personal', complexity: 'light' }),
+    }).then((r) => r.json());
+    await fetch(`${srv.url}/api/tasks/${encodeURIComponent(createdTask.task.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'assigned', assignedAgentId: 'my-personal-ai' }),
+    });
+
+    const delAgentRes = await fetch(`${srv.url}/api/agents/my-personal-ai`, { method: 'DELETE' });
+    assert.equal(delAgentRes.status, 200);
+    const delAgentJson = await delAgentRes.json();
+    assert.equal(delAgentJson.requeuedTasks, 1);
+
+    const tasksAfterDel = await fetch(`${srv.url}/api/tasks?workspace=personal`).then((r) => r.json());
+    assert.equal(tasksAfterDel.tasks[0].status, 'queued');
+
+    const delTaskRes = await fetch(`${srv.url}/api/tasks/${encodeURIComponent(createdTask.task.id)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delTaskRes.status, 200);
+    const tasksEmpty = await fetch(`${srv.url}/api/tasks?workspace=personal`).then((r) => r.json());
+    assert.equal(tasksEmpty.tasks.length, 0);
   } finally {
     await srv.close();
+    hub.close();
+  }
+});
+
+test('runTaskOnLocalAi executes task on local model, strips think tags, saves Finished Work, and blocks non-local URLs', async () => {
+  const hub = createHub({ dbPath: ':memory:' });
+  try {
+    hub.checkIn({
+      agentId: 'local-runner',
+      name: 'Local AI',
+      provider: 'lm-studio',
+      costTier: 'free',
+      quotaUnit: 'unlimited',
+      endpointUrl: 'http://127.0.0.1:1234',
+      modelId: 'qwen3.5-9b',
+      workspace: 'desk',
+    });
+    const { task } = hub.createTask({
+      title: 'Summarize launch checklist',
+      description: 'Return 3 crisp bullet points.',
+      complexity: 'light',
+      workspace: 'desk',
+    });
+
+    const fakeFetch = async (url) => {
+      assert.equal(url, 'http://127.0.0.1:1234/v1/completions');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ text: '<think>planning...</think>- Verify signup\n- Check billing\n- Announce launch' }],
+        }),
+      };
+    };
+
+    const runRes = await runTaskOnLocalAi({
+      hub,
+      taskId: task.id,
+      agentId: 'local-runner',
+      submitForReview: true,
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(runRes.ok, true);
+    assert.equal(runRes.task.status, 'done');
+    assert.equal(runRes.output, '- Verify signup\n- Check billing\n- Announce launch');
+    assert.ok(runRes.workItem);
+    assert.equal(runRes.workItem.status, 'pending_review');
+
+    // SSRF guard rejects non-local public URLs
+    hub.updateAgent({ agentId: 'local-runner', endpointUrl: 'http://169.254.169.254' });
+    const { task: t2 } = hub.createTask({ title: 'Blocked external test', workspace: 'desk' });
+    await assert.rejects(
+      () => runTaskOnLocalAi({ hub, taskId: t2.id, agentId: 'local-runner', fetchImpl: fakeFetch }),
+      /localhost or private LAN/
+    );
+  } finally {
+    hub.close();
+  }
+});
+
+test('Self-healing reset timers automatically restore blocked/low agents to 100% and assign waiting tasks', () => {
+  let fakeNow = Date.parse('2026-12-14T10:00:00.000Z');
+  const hub = createHub({ dbPath: ':memory:', now: () => fakeNow });
+  try {
+    hub.checkIn({
+      agentId: 'claude-pro',
+      name: 'Claude Pro',
+      provider: 'claude-code',
+      status: 'blocked',
+      quotaRemainingPct: 0,
+      quotaResetsAt: new Date(fakeNow + 60 * 1000).toISOString(),
+      workspace: 'desk',
+    });
+    hub.createTask({
+      title: 'Analyze quarterly revenue',
+      complexity: 'heavy',
+      workspace: 'desk',
+    });
+
+    // Advance clock 2 minutes past quotaResetsAt
+    fakeNow += 120 * 1000;
+    const swept = hub.sweepExpired();
+    assert.deepEqual(swept.recoveredAgents, ['claude-pro']);
+
+    const board = hub.getBoard({ workspace: 'desk' });
+    const claude = board.agents.find((a) => a.id === 'claude-pro');
+    assert.equal(claude.status, 'active');
+    assert.equal(claude.quotaRemainingPct, 100);
+    assert.equal(claude.quotaResetsAt, null);
+    assert.equal(board.tasks[0].status, 'assigned');
+    assert.equal(board.tasks[0].assignedAgentId, 'claude-pro');
+  } finally {
     hub.close();
   }
 });
