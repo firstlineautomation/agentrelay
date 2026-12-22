@@ -22,6 +22,25 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v0.5.0
+
+- **3-Tier AI Cost & Quota Router** — Tag any AI as `local` (Tier 1, free LM Studio / Ollama), `overflow` (Tier 2, low-cost pay-per-token API such as OpenRouter qwen / deepseek with your own $/1M input & output rates), or `cloud` (Tier 3, your primary coding agent). Untagged AIs are auto-classified from their cost tier, so existing setups keep working.
+  - Simple / routine / bulk work → **Tier 1** when a healthy local AI is online.
+  - Long documents (> 15,000 chars, configurable) and self-contained deep reviews → **Tier 2**, only while under your daily / monthly spend cap.
+  - Interactive multi-file coding, architecture, and debugging → **Tier 3**.
+  - Cap reached or no overflow provider? You get a plain-English fallback explanation instead of an error.
+- **Savings & Spend Ledger** — A new `savings_ledger` SQLite table (auto-migrated, no changes to existing data) records each routed run's tier, estimated tokens, actual cost, the equivalent primary-cloud cost, and dollars saved.
+- **Config Backup / Restore** — Export AIs, budgets, and routing rules to JSON with **all API keys, tokens, passwords, and URL credentials redacted**, then validate (`--dry-run`) and restore on any machine.
+- **Simple Home card** — A plain-English **Savings & overflow budget** card with a spend meter, **Set budget**, **Export settings**, and **Import settings** (with a preview before anything changes).
+
+| Surface | New in v0.5.0 |
+| --- | --- |
+| REST | `GET/POST /api/ledger`, `GET/POST /api/budget`, `POST /api/route/recommend`, `GET /api/export`, `POST /api/import` (`{ snapshot, dryRun }`) |
+| MCP | `relay_log_savings`, `relay_savings_summary` (pass `recommendFor` to get a Tier 1/2/3 recommendation) |
+| CLI | `agentrelay export [--out file.json]`, `agentrelay import <file.json> [--dry-run]`, `agentrelay savings [--days 30]`, `checkin --tier overflow --input-rate 0.024 --output-rate 0.144` |
+
+---
+
 ## One-Step Quickstart
 
 Requires **Node.js 22.13+ or 24+** (uses built-in `node:sqlite`, `node:http`, and `node:test` — **zero packages to install**).

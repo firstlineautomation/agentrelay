@@ -82,7 +82,7 @@ Usage:
   agentrelay init [--dir .] [--workspace <name>] [--targets all|agents,gemini,claude,cursor]
   agentrelay hook <install|uninstall|check> [--dir .] [--workspace <name>] [--agent <id>] [--force]
   agentrelay status [--workspace <name>] [--json] [--db <path>]
-  agentrelay checkin --agent <id> [--name <n>] [--provider <p>] [--role <r>] [--task <t>] [--remaining <pct>] [--cost <free|low|medium|high>] [--caps a,b] [--workspace <w>]
+  agentrelay checkin --agent <id> [--name <n>] [--provider <p>] [--role <r>] [--task <t>] [--remaining <pct>] [--cost <free|low|medium|high>] [--tier <local|overflow|cloud>] [--input-rate <$/1M>] [--output-rate <$/1M>] [--caps a,b] [--workspace <w>]
   agentrelay usage --agent <id> (--remaining <pct> | --used <n> --limit <n> | --unit unlimited) [--resets <iso>] [--cost <free|low|medium|high>]
   agentrelay rate-limit --agent <id> [--retry-after 3600] [--resets <iso>] [--reason <text>] [--no-rebalance]
   agentrelay probe-local --url <http://...> [--agent <id>] [--provider lm-studio|ollama] [--workspace <w>] [--watch <sec>]
@@ -99,6 +99,9 @@ Usage:
   agentrelay inbox [--agent <id>] [--unread] [--workspace <w>]
   agentrelay ack --agent <id> [--ids msg_1,msg_2] [--workspace <w>]
   agentrelay demo [--db <path>]
+  agentrelay export [--out file.json]                (settings backup; API keys/secrets always redacted)
+  agentrelay import <file.json> [--dry-run] [--json] (validate & restore a settings backup)
+  agentrelay savings [--days 30] [--workspace <w>] [--json]
 `);
 }
 
@@ -265,6 +268,9 @@ async function main() {
           quotaResetsAt: flags.resets,
           costTier: flags.cost,
           capabilities: flags.caps ? splitList(flags.caps, ',') : undefined,
+          tier: typeof flags.tier === 'string' ? flags.tier : undefined,
+          inputCostPerM: flags['input-rate'] !== undefined ? Number(flags['input-rate']) : undefined,
+          outputCostPerM: flags['output-rate'] !== undefined ? Number(flags['output-rate']) : undefined,
         });
         console.log(JSON.stringify(result, null, 2));
         break;
@@ -513,6 +519,82 @@ async function main() {
       case 'demo': {
         const board = hub.seedDemo();
         printBoardText(board);
+        break;
+      }
+
+      case 'export': {
+        const snapshot = hub.exportConfig();
+        const json = `${JSON.stringify(snapshot, null, 2)}\n`;
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, json, { encoding: 'utf8', mode: 0o600 });
+          console.log(
+            `Wrote ${outPath} (${snapshot.agents.length} AI(s), budgets, routing rules; ${snapshot.redactedCount} secret value(s) redacted)`
+          );
+        } else {
+          process.stdout.write(json);
+        }
+        break;
+      }
+
+      case 'import': {
+        // Support both `import file.json --dry-run` and `import --dry-run file.json`
+        const dryFlag = flags['dry-run'];
+        const file = positional[0] || (typeof dryFlag === 'string' ? dryFlag : undefined) || (typeof flags.file === 'string' ? flags.file : undefined);
+        const dryRun = dryFlag !== undefined && dryFlag !== 'false';
+        if (!file) throw new Error('Usage: agentrelay import <file.json> [--dry-run]');
+        const inPath = path.resolve(file);
+        const raw = fs.readFileSync(inPath, 'utf8');
+        const result = hub.importConfig(raw, { dryRun });
+        if (flags.json) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          const mode = result.dryRun ? 'Dry run' : result.applied ? 'Imported' : 'Import failed';
+          console.log(`${mode}: ${inPath}`);
+          if (result.plan) {
+            console.log(`  AIs: ${result.plan.summary.create} new, ${result.plan.summary.update} updated`);
+            for (const a of result.plan.agents) console.log(`    - ${a.action} ${a.id}${a.tier ? ` (tier: ${a.tier})` : ''}`);
+            if (result.plan.budgets) console.log(`  Budget: $${result.plan.budgets.dailyCapUsd}/day, $${result.plan.budgets.monthlyCapUsd}/month`);
+            if (result.plan.routingRules) console.log(`  Long-context threshold: ${result.plan.routingRules.longContextChars} chars`);
+          }
+          for (const w of result.warnings) console.log(`  ! ${w}`);
+          for (const e of result.errors) console.error(`  x ${e}`);
+          if (result.dryRun && result.ok) console.log('No changes written. Re-run without --dry-run to apply.');
+        }
+        if (!result.ok) process.exitCode = 2;
+        break;
+      }
+
+      case 'savings': {
+        const summary = hub.getSavingsSummary({
+          days: flags.days !== undefined ? Number(flags.days) : 30,
+          workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
+          limit: flags.limit !== undefined ? Number(flags.limit) : 10,
+        });
+        if (flags.json) {
+          console.log(JSON.stringify(summary, null, 2));
+          break;
+        }
+        const usd = (n) => `$${Number(n || 0).toFixed(4)}`;
+        console.log(`AgentRelay 3-Tier Savings (last ${summary.days} day(s), workspace: ${summary.workspace})`);
+        console.log(`  Total runs: ${summary.totals.runs} | Spent: ${usd(summary.totals.actualCostUsd)} | Saved vs cloud: ${usd(summary.totals.savedUsd)}`);
+        const labels = { local: 'Tier 1 Free local     ', overflow: 'Tier 2 Low-cost API   ', cloud: 'Tier 3 Primary cloud  ' };
+        for (const tier of ['local', 'overflow', 'cloud']) {
+          const b = summary.byTier[tier];
+          console.log(`  ${labels[tier]} runs ${String(b.runs).padStart(4)} | spent ${usd(b.actualCostUsd)} | saved ${usd(b.savedUsd)}`);
+        }
+        const bs = summary.budget;
+        console.log('');
+        console.log(
+          `Tier 2 budget: ${usd(bs.spentTodayUsd)} today${bs.dailyCapUsd ? ` of $${bs.dailyCapUsd}` : ' (no daily cap)'}, ${usd(bs.spentMonthUsd)} this month${bs.monthlyCapUsd ? ` of $${bs.monthlyCapUsd}` : ' (no monthly cap)'}`
+        );
+        console.log(`  ${bs.message}`);
+        if (summary.recent.length) {
+          console.log('\nRecent runs:');
+          for (const r of summary.recent) {
+            console.log(`  - ${r.createdAt.slice(0, 16).replace('T', ' ')} [${r.tier}] ${r.provider} (${r.taskType}) cost ${usd(r.actualCostUsd)} saved ${usd(r.savedUsd)}`);
+          }
+        }
         break;
       }
 

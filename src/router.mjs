@@ -252,6 +252,268 @@ export function selectAgentForTask({
   };
 }
 
+/* ------------------------------------------------------------------------- */
+/* v0.5.0 — 3-Tier AI Cost & Quota Router                                     */
+/*   Tier 1 'local'    free local model (LM Studio / Ollama)                   */
+/*   Tier 2 'overflow' low-cost pay-per-token API (e.g. OpenRouter qwen/deepseek) */
+/*   Tier 3 'cloud'    primary subscription coding agent quota                 */
+/* ------------------------------------------------------------------------- */
+
+export const VALID_ROUTING_TIERS = new Set(['local', 'overflow', 'cloud']);
+export const VALID_TASK_TYPES = new Set(['routine', 'long_context', 'deep_review', 'interactive_coding']);
+export const TIER_LABELS = {
+  local: 'Tier 1 · Free local',
+  overflow: 'Tier 2 · Low-cost overflow',
+  cloud: 'Tier 3 · Primary cloud',
+};
+
+export const DEFAULT_ROUTING_RULES = Object.freeze({
+  longContextChars: 15000,
+  charsPerToken: 4,
+  defaultOutputTokens: 800,
+});
+
+export const DEFAULT_BUDGET = Object.freeze({
+  dailyCapUsd: 1,
+  monthlyCapUsd: 10,
+  overflowInputPerM: 0.024,
+  overflowOutputPerM: 0.144,
+  cloudInputPerM: 3,
+  cloudOutputPerM: 15,
+});
+
+const DEEP_REVIEW_RE = /\b(review|audit|compliance|second opinion|evaluate|evaluation|trade-?offs?|assess|critique|dfars)/i;
+const INTERACTIVE_CODING_RE =
+  /\b(refactor|multi-file|multi file|architecture|architect|debug|debugging|implement|integrate|migration|migrate|build (a|the) feature|fix (the )?bug|codebase)\b/i;
+
+function round6(n) {
+  return Math.round((Number(n) || 0) * 1e6) / 1e6;
+}
+
+/**
+ * Resolves an agent's routing tier. Explicit `tier` wins; otherwise derive
+ * from cost tier / quota unit so pre-0.5 agents route sensibly with no config.
+ */
+export function resolveAgentTier(agent = {}) {
+  const explicit = String(agent.tier || agent.routingTier || '').trim().toLowerCase();
+  if (VALID_ROUTING_TIERS.has(explicit)) return explicit;
+  if (agent.costTier === 'free' || agent.quotaUnit === 'unlimited') return 'local';
+  if (agent.costTier === 'low') return 'overflow';
+  return 'cloud';
+}
+
+export function estimateTokensFromChars(chars, charsPerToken = DEFAULT_ROUTING_RULES.charsPerToken) {
+  const n = Number(chars);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.ceil(n / Math.max(1, Number(charsPerToken) || 4));
+}
+
+export function estimateCostUsd({ inputTokens = 0, outputTokens = 0, inputPerM = 0, outputPerM = 0 } = {}) {
+  const inTok = Math.max(0, Number(inputTokens) || 0);
+  const outTok = Math.max(0, Number(outputTokens) || 0);
+  return round6((inTok / 1e6) * (Number(inputPerM) || 0) + (outTok / 1e6) * (Number(outputPerM) || 0));
+}
+
+/**
+ * Classify a task into one of the 3-tier task types with a transparent reason.
+ */
+export function classifyTaskForTier(task = {}, rules = DEFAULT_ROUTING_RULES) {
+  const threshold = Number(rules.longContextChars) || DEFAULT_ROUTING_RULES.longContextChars;
+  const explicit = String(task.taskType || '').trim().toLowerCase();
+  const text = `${task.title || ''} ${task.description || ''}`;
+  const inputChars =
+    Number(task.inputChars) > 0
+      ? Number(task.inputChars)
+      : String(task.text || '').length + String(task.description || '').length;
+
+  if (VALID_TASK_TYPES.has(explicit)) {
+    return { taskType: explicit, inputChars, reason: `task type set to "${explicit}"` };
+  }
+  if (task.interactive === true) {
+    return { taskType: 'interactive_coding', inputChars, reason: 'interactive tool-driven work' };
+  }
+  if (DEEP_REVIEW_RE.test(text)) {
+    return { taskType: 'deep_review', inputChars, reason: 'self-contained deep review / second opinion' };
+  }
+  if (inputChars > threshold) {
+    return {
+      taskType: 'long_context',
+      inputChars,
+      reason: `large context (${inputChars.toLocaleString('en-US')} chars > ${threshold.toLocaleString('en-US')})`,
+    };
+  }
+  if (INTERACTIVE_CODING_RE.test(text) || task.complexity === 'heavy') {
+    return { taskType: 'interactive_coding', inputChars, reason: 'complex multi-file coding / architecture / debugging' };
+  }
+  return { taskType: 'routine', inputChars, reason: 'simple routine / bulk task' };
+}
+
+/**
+ * Evaluate whether an estimated overflow spend fits under the daily/monthly caps.
+ * A cap of 0/null/undefined means "no cap".
+ */
+export function checkOverflowBudget({ budget = {}, spentTodayUsd = 0, spentMonthUsd = 0, estimatedCostUsd = 0 } = {}) {
+  const daily = Number(budget.dailyCapUsd) || 0;
+  const monthly = Number(budget.monthlyCapUsd) || 0;
+  const est = Math.max(0, Number(estimatedCostUsd) || 0);
+  const overDaily = daily > 0 && (spentTodayUsd >= daily || spentTodayUsd + est > daily);
+  const overMonthly = monthly > 0 && (spentMonthUsd >= monthly || spentMonthUsd + est > monthly);
+  let reason = '';
+  if (overDaily) reason = `Tier 2 daily cap reached ($${round6(spentTodayUsd).toFixed(4)} of $${daily.toFixed(2)} spent today)`;
+  else if (overMonthly) reason = `Tier 2 monthly cap reached ($${round6(spentMonthUsd).toFixed(4)} of $${monthly.toFixed(2)} spent this month)`;
+  return { withinBudget: !overDaily && !overMonthly, overDaily, overMonthly, reason };
+}
+
+function isAvailableAgent(agent) {
+  if (agent.status !== 'active' && agent.status !== 'idle') return false;
+  return agent.quotaHealth !== 'critical';
+}
+
+function pickBest(agents) {
+  return (
+    [...agents].sort((a, b) => {
+      const ap = a.quotaUnit === 'unlimited' ? 100 : a.quotaRemainingPct ?? 50;
+      const bp = b.quotaUnit === 'unlimited' ? 100 : b.quotaRemainingPct ?? 50;
+      return bp - ap;
+    })[0] || null
+  );
+}
+
+/**
+ * Recommend Tier 1 / 2 / 3 for a task. Never throws for missing tiers:
+ * returns `fallback: true` with a plain-English explanation instead.
+ */
+export function recommendTier({
+  task = {},
+  agents = [],
+  budget = DEFAULT_BUDGET,
+  spentTodayUsd = 0,
+  spentMonthUsd = 0,
+  rules = DEFAULT_ROUTING_RULES,
+} = {}) {
+  const effectiveBudget = { ...DEFAULT_BUDGET, ...(budget || {}) };
+  const effectiveRules = { ...DEFAULT_ROUTING_RULES, ...(rules || {}) };
+  const { taskType, inputChars, reason: classReason } = classifyTaskForTier(task, effectiveRules);
+
+  const byTier = { local: [], overflow: [], cloud: [] };
+  for (const agent of agents) {
+    if (!isAvailableAgent(agent)) continue;
+    byTier[resolveAgentTier(agent)].push(agent);
+  }
+  const best = {
+    local: pickBest(byTier.local),
+    overflow: pickBest(byTier.overflow),
+    cloud: pickBest(byTier.cloud),
+  };
+
+  const inputTokens =
+    Number(task.inputTokensEst) > 0
+      ? Number(task.inputTokensEst)
+      : estimateTokensFromChars(inputChars, effectiveRules.charsPerToken);
+  const outputTokens =
+    Number(task.outputTokensEst) > 0 ? Number(task.outputTokensEst) : Number(effectiveRules.defaultOutputTokens) || 0;
+  const overflowAgent = best.overflow;
+  const overflowCostUsd = estimateCostUsd({
+    inputTokens,
+    outputTokens,
+    inputPerM: overflowAgent?.inputCostPerM ?? effectiveBudget.overflowInputPerM,
+    outputPerM: overflowAgent?.outputCostPerM ?? effectiveBudget.overflowOutputPerM,
+  });
+  const cloudCostUsd = estimateCostUsd({
+    inputTokens,
+    outputTokens,
+    inputPerM: effectiveBudget.cloudInputPerM,
+    outputPerM: effectiveBudget.cloudOutputPerM,
+  });
+  const budgetCheck = checkOverflowBudget({
+    budget: effectiveBudget,
+    spentTodayUsd,
+    spentMonthUsd,
+    estimatedCostUsd: overflowCostUsd,
+  });
+  const overflowUsable = Boolean(overflowAgent) && budgetCheck.withinBudget;
+  const overflowBlockedReason = !overflowAgent
+    ? 'no Tier 2 overflow provider is configured'
+    : !budgetCheck.withinBudget
+      ? budgetCheck.reason
+      : '';
+
+  const result = (tier, agent, reason, fallbackReason = '') => ({
+    tier,
+    tierLabel: TIER_LABELS[tier],
+    agent: agent || null,
+    agentId: agent?.id || null,
+    taskType,
+    reason,
+    fallback: Boolean(fallbackReason),
+    fallbackReason,
+    estimate: {
+      inputChars,
+      inputTokens,
+      outputTokens,
+      overflowCostUsd,
+      cloudCostUsd,
+      estimatedCostUsd: tier === 'overflow' ? overflowCostUsd : tier === 'cloud' ? cloudCostUsd : 0,
+      estimatedSavingsUsd: tier === 'cloud' ? 0 : round6(cloudCostUsd - (tier === 'overflow' ? overflowCostUsd : 0)),
+    },
+    budget: {
+      ...budgetCheck,
+      spentTodayUsd: round6(spentTodayUsd),
+      spentMonthUsd: round6(spentMonthUsd),
+      dailyCapUsd: Number(effectiveBudget.dailyCapUsd) || 0,
+      monthlyCapUsd: Number(effectiveBudget.monthlyCapUsd) || 0,
+    },
+    available: {
+      local: byTier.local.map((a) => a.id),
+      overflow: byTier.overflow.map((a) => a.id),
+      cloud: byTier.cloud.map((a) => a.id),
+    },
+  });
+
+  if (taskType === 'routine') {
+    if (best.local) return result('local', best.local, `${classReason} → free local AI saves paid usage`);
+    if (overflowUsable) {
+      return result('overflow', overflowAgent, `${classReason} → low-cost overflow`, 'no healthy Tier 1 local AI is online');
+    }
+    const why = `no healthy Tier 1 local AI is online${overflowBlockedReason ? ` and ${overflowBlockedReason}` : ''}`;
+    return result('cloud', best.cloud, `${classReason} → primary cloud as last resort`, why);
+  }
+
+  if (taskType === 'long_context' || taskType === 'deep_review') {
+    const localUnsuitable =
+      taskType === 'long_context' ? 'too large for the local model context' : 'deep reviews need a stronger model than Tier 1';
+    if (overflowUsable) {
+      return result('overflow', overflowAgent, `${classReason} (${localUnsuitable}) → low-cost overflow within budget`);
+    }
+    if (best.cloud) {
+      return result(
+        'cloud',
+        best.cloud,
+        `${classReason} → primary cloud`,
+        `Tier 2 unavailable: ${overflowBlockedReason}. Falling back to Tier 3 cloud quota.`
+      );
+    }
+    if (best.local) {
+      return result(
+        'local',
+        best.local,
+        `${classReason} → local AI in smaller chunks`,
+        `Tier 2 unavailable: ${overflowBlockedReason}, and no Tier 3 cloud agent is online. Split the input into chunks for the local AI.`
+      );
+    }
+    return result('overflow', null, classReason, `Tier 2 unavailable: ${overflowBlockedReason}, and no other tier is online.`);
+  }
+
+  // interactive_coding → Tier 3 cloud (never route interactive tool loops through overflow)
+  if (best.cloud) return result('cloud', best.cloud, `${classReason} → primary cloud coding agent`);
+  return result(
+    'cloud',
+    null,
+    classReason,
+    'No Tier 3 cloud coding agent is online. Interactive multi-file work should wait for one rather than use Tier 1/2.'
+  );
+}
+
 /**
  * Plans quota-aware distribution across a list of queued tasks.
  */

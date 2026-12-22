@@ -565,6 +565,83 @@ export async function startServer({
         return;
       }
 
+      // v0.5.0 — 3-Tier savings & spend ledger (summary totals by tier + recent entries + budget status)
+      if (method === 'GET' && pathname === '/api/ledger') {
+        const days = url.searchParams.get('days') || undefined;
+        const workspace = url.searchParams.get('workspace') || undefined;
+        const limit = url.searchParams.get('limit') || undefined;
+        sendJson(res, 200, hub.getSavingsSummary({ days, workspace, limit }));
+        return;
+      }
+
+      // v0.5.0 — Log a routed run & compute savings vs. primary cloud
+      if (method === 'POST' && pathname === '/api/ledger') {
+        const body = await readJsonBody(req);
+        const result = hub.logSavings(body);
+        broadcastBoard();
+        sendJson(res, 201, result);
+        return;
+      }
+
+      // v0.5.0 — Tier 2 overflow budget guardrail (daily/monthly caps + $/1M rates)
+      if (method === 'GET' && pathname === '/api/budget') {
+        sendJson(res, 200, { budget: hub.getBudgetStatus(), routingRules: hub.getRoutingRules() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/budget') {
+        const body = await readJsonBody(req);
+        const { routingRules, ...budgetPatch } = body || {};
+        const budgetResult = hub.setBudget(budgetPatch);
+        const rulesResult = routingRules ? hub.setRoutingRules(routingRules) : null;
+        broadcastBoard();
+        sendJson(res, 200, {
+          budget: budgetResult.status,
+          routingRules: rulesResult ? rulesResult.routingRules : hub.getRoutingRules(),
+          ignoredKeys: budgetResult.ignoredKeys,
+        });
+        return;
+      }
+
+      // v0.5.0 — 3-Tier routing recommendation (local -> overflow -> cloud)
+      if (method === 'POST' && pathname === '/api/route/recommend') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, hub.recommendRoute(body));
+        return;
+      }
+
+      // v0.5.0 — Export non-secret config snapshot (API keys / secrets always redacted)
+      if (method === 'GET' && pathname === '/api/export') {
+        const snapshot = hub.exportConfig();
+        const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (url.searchParams.get('download')) {
+          const day = String(snapshot.exportedAt || '').slice(0, 10) || 'backup';
+          headers['Content-Disposition'] = `attachment; filename="agentrelay-settings-${day}.json"`;
+        }
+        res.writeHead(200, headers);
+        res.end(JSON.stringify(snapshot, null, 2));
+        return;
+      }
+
+      // v0.5.0 — Validate & restore a config snapshot (supports dryRun)
+      if (method === 'POST' && pathname === '/api/import') {
+        const body = await readJsonBody(req);
+        const queryDry = url.searchParams.get('dryRun');
+        let snapshot = body;
+        let dryRun = queryDry === 'true' || queryDry === '1';
+        if (body && typeof body === 'object' && body.snapshot !== undefined) {
+          snapshot = body.snapshot;
+          dryRun = dryRun || body.dryRun === true;
+        } else if (body && typeof body === 'object' && 'dryRun' in body) {
+          const { dryRun: bodyDry, ...rest } = body;
+          snapshot = rest;
+          dryRun = dryRun || bodyDry === true;
+        }
+        const result = hub.importConfig(snapshot, { dryRun });
+        if (result.applied) broadcastBoard();
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
       // Seed demo scenario (supports ?preset=everyday or ?preset=coding)
       if (method === 'POST' && pathname === '/api/demo') {
         const body = await readJsonBody(req);

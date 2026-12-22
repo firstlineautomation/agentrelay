@@ -136,6 +136,34 @@ CREATE TABLE IF NOT EXISTS activity_log (
 
 CREATE INDEX IF NOT EXISTS idx_activity_created
   ON activity_log(id DESC);
+
+CREATE TABLE IF NOT EXISTS savings_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workspace TEXT NOT NULL DEFAULT 'default',
+  agent_id TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  tier TEXT NOT NULL,
+  task_type TEXT NOT NULL DEFAULT 'routine',
+  input_tokens_est INTEGER NOT NULL DEFAULT 0,
+  output_tokens_est INTEGER NOT NULL DEFAULT 0,
+  actual_cost_usd REAL NOT NULL DEFAULT 0,
+  estimated_cloud_cost_usd REAL NOT NULL DEFAULT 0,
+  saved_usd REAL NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_savings_created
+  ON savings_ledger(created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_savings_tier_created
+  ON savings_ledger(tier, created_at);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL
+);
 `;
 
 const TABLE_MIGRATIONS = {
@@ -149,6 +177,9 @@ const TABLE_MIGRATIONS = {
     ['capabilities_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['endpoint_url', "TEXT NOT NULL DEFAULT ''"],
     ['model_id', "TEXT NOT NULL DEFAULT ''"],
+    ['routing_tier', "TEXT NOT NULL DEFAULT ''"],
+    ['input_cost_per_m', 'REAL'],
+    ['output_cost_per_m', 'REAL'],
   ],
   tasks: [
     ['depends_on_json', "TEXT NOT NULL DEFAULT '[]'"],

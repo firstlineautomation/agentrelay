@@ -952,6 +952,30 @@
     .adv-fold { border-top: 1px solid var(--border); padding-top: 0.625rem; }
     .adv-fold summary { font-size: var(--text-sm); font-weight: 600; color: var(--ink-secondary); cursor: pointer; }
     .adv-fold-body { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.75rem; }
+    /* v0.5.0 — 3-Tier Savings & Overflow Budget card */
+    .tier-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+    .tier-cell {
+      padding: 1rem 1.25rem;
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      min-width: 0;
+    }
+    .tier-kicker { font-size: var(--text-sm); font-weight: 600; color: var(--ink-secondary); }
+    .tier-value { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; color: var(--ink); }
+    .tier-value.good { color: var(--green); }
+    .tier-note { font-size: var(--text-sm); color: var(--ink-secondary); }
+    .tier-budget { padding: 0.875rem 1.25rem; display: flex; flex-direction: column; gap: 0.5rem; }
+    .tier-budget-row { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; font-size: var(--text-sm); color: var(--ink-secondary); }
+    .tier-budget-row strong { color: var(--ink); }
+    .budget-meter { height: 9px; background: var(--surface-tint); border-radius: 1px; overflow: hidden; }
+    .budget-meter span { display: block; height: 100%; background: var(--green-bar); }
+    .budget-meter span.warn { background: var(--amber-bar); }
+    .budget-meter span.over { background: var(--accent); }
+    .import-plan { margin: 0; padding-left: 1.125rem; font-size: var(--text-sm); color: var(--ink); }
+
     .hidden { display: none !important; }
 
     @media (max-width: 720px) {
@@ -1049,6 +1073,24 @@
           <ul id="simpleAttentionList" class="attention-items"></ul>
         </section>
       </div>
+
+      <!-- v0.5.0: 3-Tier Savings & Overflow Budget card -->
+      <section class="sheet" id="tierSavingsSection" aria-labelledby="tierSavingsHeading">
+        <div class="sheet-bar">
+          <h2 id="tierSavingsHeading">Savings &amp; overflow budget</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link" onclick="openBudgetModal()">Set budget</button>
+            <a href="/api/export?download=1" class="btn-link" download>Export settings</a>
+            <button type="button" class="btn-link" onclick="document.getElementById('importFileInput').click()">Import settings</button>
+            <input type="file" id="importFileInput" class="hidden" accept="application/json,.json" onchange="handleImportFile(this)" />
+          </div>
+        </div>
+        <div class="sheet-helper" id="tierSavingsHelper">
+          Simple jobs go to your free local AI first, big documents and second-opinion reviews go to a low-cost backup AI (within your budget), and complex coding stays on your main AI.
+        </div>
+        <div class="tier-grid" id="tierSavingsGrid"></div>
+        <div class="tier-budget" id="tierBudgetRow"></div>
+      </section>
 
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
@@ -1732,6 +1774,81 @@
     </form>
   </dialog>
 
+  <!-- v0.5.0: Tier 2 Overflow Budget Dialog -->
+  <dialog id="budgetDialog" closedby="any" aria-labelledby="budgetHeading">
+    <form onsubmit="submitBudget(event)">
+      <div class="modal-head">
+        <h1 id="budgetHeading">Overflow budget &amp; prices</h1>
+        <button type="button" class="btn-link" onclick="closeModal('budgetDialog')">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="error-banner" id="budgetError"></div>
+        <p class="row-body">Set a spending limit for your low-cost backup AI (for example OpenRouter). When the limit is reached, work moves to your main AI instead. Use 0 for no limit.</p>
+        <div class="field-row">
+          <div class="field">
+            <label for="bg-daily">Daily limit ($)</label>
+            <input id="bg-daily" name="dailyCapUsd" type="number" min="0" step="0.01" required />
+          </div>
+          <div class="field">
+            <label for="bg-monthly">Monthly limit ($)</label>
+            <input id="bg-monthly" name="monthlyCapUsd" type="number" min="0" step="0.01" required />
+          </div>
+        </div>
+        <details class="adv-fold">
+          <summary>Prices &amp; long-document size</summary>
+          <div class="adv-fold-body">
+            <div class="field-row">
+              <div class="field">
+                <label for="bg-oin">Backup AI input ($ per 1M tokens)</label>
+                <input id="bg-oin" name="overflowInputPerM" type="number" min="0" step="0.001" />
+              </div>
+              <div class="field">
+                <label for="bg-oout">Backup AI output ($ per 1M tokens)</label>
+                <input id="bg-oout" name="overflowOutputPerM" type="number" min="0" step="0.001" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="bg-cin">Main AI input ($ per 1M, for savings math)</label>
+                <input id="bg-cin" name="cloudInputPerM" type="number" min="0" step="0.01" />
+              </div>
+              <div class="field">
+                <label for="bg-cout">Main AI output ($ per 1M, for savings math)</label>
+                <input id="bg-cout" name="cloudOutputPerM" type="number" min="0" step="0.01" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="bg-long">Count as a long document above (characters)</label>
+              <input id="bg-long" name="longContextChars" type="number" min="100" step="500" />
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-subtle" onclick="closeModal('budgetDialog')">Cancel</button>
+        <button type="submit" class="btn-primary">Save budget</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- v0.5.0: Import Settings Preview Dialog -->
+  <dialog id="importDialog" closedby="any" aria-labelledby="importHeading">
+    <div class="modal-head">
+      <h1 id="importHeading">Import settings</h1>
+      <button type="button" class="btn-link" onclick="closeModal('importDialog')">Close</button>
+    </div>
+    <div class="modal-body">
+      <div class="error-banner" id="importError"></div>
+      <p class="row-body" id="importSummary">Checking your backup file...</p>
+      <ul class="import-plan" id="importPlanList"></ul>
+      <p class="row-body">API keys and passwords are never stored in backups, so you may need to re-enter them in each AI app.</p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-subtle" onclick="closeModal('importDialog')">Cancel</button>
+      <button type="button" class="btn-primary" id="importApplyBtn" onclick="applyPendingImport()">Restore these settings</button>
+    </div>
+  </dialog>
+
   <dialog id="reviewExportDialog" closedby="any" aria-labelledby="reviewExportHeading">
     <div class="modal-head">
       <h1 id="reviewExportHeading">Export review.md</h1>
@@ -1969,6 +2086,9 @@
       review_submitted: 'Reviewed',
       human_escalation: 'Needs decision',
       message_posted: 'Inbox note',
+      savings_logged: 'Savings logged',
+      budget_updated: 'Budget updated',
+      config_imported: 'Settings restored',
     };
 
     function esc(value) {
@@ -2563,6 +2683,157 @@
       return data;
     }
 
+    /* v0.5.0 — 3-Tier Savings & Overflow Budget card */
+    let pendingImportSnapshot = null;
+
+    function fmtUsd(n) {
+      const v = Number(n || 0);
+      if (v === 0) return '$0.00';
+      if (Math.abs(v) < 0.01) return `$${v.toFixed(4)}`;
+      return `$${v.toFixed(2)}`;
+    }
+
+    function renderTierSavingsCard(board) {
+      const grid = document.getElementById('tierSavingsGrid');
+      const budgetRow = document.getElementById('tierBudgetRow');
+      if (!grid || !budgetRow) return;
+      const ledger = board.ledger;
+      if (!ledger) {
+        grid.innerHTML = '';
+        budgetRow.innerHTML = '';
+        return;
+      }
+      const t = ledger.totals || {};
+      const by = ledger.byTier || {};
+      const agents = (board.agents || []).filter((a) => a.status !== 'offline');
+      const namesFor = (tier) => agents.filter((a) => a.tier === tier).map((a) => a.name);
+      const cell = (kicker, value, note, good = false) => `
+        <div class="tier-cell">
+          <span class="tier-kicker">${esc(kicker)}</span>
+          <span class="tier-value tabular${good ? ' good' : ''}">${esc(value)}</span>
+          <span class="tier-note">${esc(note)}</span>
+        </div>`;
+      const tierNote = (tier, fallback) => {
+        const names = namesFor(tier);
+        const runs = by[tier]?.runs || 0;
+        const who = names.length ? names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '') : fallback;
+        return `${runs} run${runs === 1 ? '' : 's'} · ${who}`;
+      };
+
+      grid.innerHTML = [
+        cell(`Saved (last ${ledger.days} days)`, fmtUsd(t.savedUsd), `${t.runs || 0} logged run${t.runs === 1 ? '' : 's'} · spent ${fmtUsd(t.actualCostUsd)}`, (t.savedUsd || 0) > 0),
+        cell('1 · Free local AI', `${by.local?.runs || 0} free`, tierNote('local', 'none connected')),
+        cell('2 · Low-cost backup AI', fmtUsd(by.overflow?.actualCostUsd), tierNote('overflow', 'not set up')),
+        cell('3 · Main AI', `${by.cloud?.runs || 0} run${by.cloud?.runs === 1 ? '' : 's'}`, tierNote('cloud', 'none online')),
+      ].join('');
+
+      const b = ledger.budget || {};
+      const daily = Number(b.dailyCapUsd) || 0;
+      const pct = daily ? Math.min(100, Math.round(((b.spentTodayUsd || 0) / daily) * 100)) : 0;
+      const meterCls = !b.withinBudget ? 'over' : b.lowBudgetWarning ? 'warn' : '';
+      budgetRow.innerHTML = `
+        <div class="tier-budget-row">
+          <span><strong>Backup AI spending today:</strong> ${esc(fmtUsd(b.spentTodayUsd))}${daily ? ` of ${esc(fmtUsd(daily))}` : ' (no daily limit)'}</span>
+          <span class="tabular">This month: ${esc(fmtUsd(b.spentMonthUsd))}${b.monthlyCapUsd ? ` of ${esc(fmtUsd(b.monthlyCapUsd))}` : ''}</span>
+        </div>
+        ${daily ? `<div class="budget-meter" role="img" aria-label="${pct}% of today's backup AI limit used"><span class="${meterCls}" style="width:${pct}%"></span></div>` : ''}
+        <div class="tier-budget-row"><span>${esc(b.message || '')}</span></div>
+      `;
+    }
+
+    async function openBudgetModal() {
+      try {
+        const res = await apiFetch('/api/budget');
+        const b = res.budget || {};
+        const r = res.routingRules || {};
+        document.getElementById('bg-daily').value = b.dailyCapUsd ?? 0;
+        document.getElementById('bg-monthly').value = b.monthlyCapUsd ?? 0;
+        document.getElementById('bg-oin').value = b.overflowInputPerM ?? '';
+        document.getElementById('bg-oout').value = b.overflowOutputPerM ?? '';
+        document.getElementById('bg-cin').value = b.cloudInputPerM ?? '';
+        document.getElementById('bg-cout').value = b.cloudOutputPerM ?? '';
+        document.getElementById('bg-long').value = r.longContextChars ?? 15000;
+        openModal('budgetDialog');
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function submitBudget(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const errEl = document.getElementById('budgetError');
+      const payload = {};
+      for (const key of ['dailyCapUsd', 'monthlyCapUsd', 'overflowInputPerM', 'overflowOutputPerM', 'cloudInputPerM', 'cloudOutputPerM']) {
+        const v = fd.get(key);
+        if (v !== null && v !== '') payload[key] = Number(v);
+      }
+      const longChars = fd.get('longContextChars');
+      if (longChars) payload.routingRules = { longContextChars: Number(longChars) };
+      try {
+        await apiFetch('/api/budget', { method: 'POST', body: JSON.stringify(payload) });
+        closeModal('budgetDialog');
+        showToast('Overflow budget saved.');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function handleImportFile(input) {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      const errEl = document.getElementById('importError');
+      const applyBtn = document.getElementById('importApplyBtn');
+      try {
+        const snapshot = JSON.parse(await file.text());
+        pendingImportSnapshot = snapshot;
+        const res = await fetch('/api/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ snapshot, dryRun: true }),
+        });
+        if (res.status === 401) { showAuthGate(true); return; }
+        const preview = await res.json();
+        openModal('importDialog');
+        const plan = preview.plan;
+        document.getElementById('importSummary').textContent = preview.ok
+          ? `"${file.name}" looks good. ${plan.summary.create} new AI(s) and ${plan.summary.update} existing AI(s) will be updated${plan.budgets ? ', plus your overflow budget' : ''}.`
+          : `"${file.name}" can't be restored yet.`;
+        const items = [];
+        for (const a of plan?.agents || []) items.push(`<li>${a.action === 'create' ? 'Add' : 'Update'} <strong>${esc(a.id)}</strong>${a.tier ? ` (${esc(a.tier)})` : ''}</li>`);
+        if (plan?.budgets) items.push(`<li>Backup AI limit: ${esc(fmtUsd(plan.budgets.dailyCapUsd))}/day, ${esc(fmtUsd(plan.budgets.monthlyCapUsd))}/month</li>`);
+        for (const w of preview.warnings || []) items.push(`<li>${esc(w)}</li>`);
+        document.getElementById('importPlanList').innerHTML = items.join('');
+        if (!preview.ok) {
+          errEl.textContent = (preview.errors || []).join(' · ') || 'Invalid backup file';
+          errEl.style.display = 'block';
+        }
+        applyBtn.disabled = !preview.ok;
+      } catch (err) {
+        pendingImportSnapshot = null;
+        showToast(err instanceof SyntaxError ? 'That file is not a valid AgentRelay settings backup (JSON).' : err.message);
+      }
+    }
+
+    async function applyPendingImport() {
+      if (!pendingImportSnapshot) return;
+      const errEl = document.getElementById('importError');
+      try {
+        const res = await apiFetch('/api/import', {
+          method: 'POST',
+          body: JSON.stringify({ snapshot: pendingImportSnapshot, dryRun: false }),
+        });
+        pendingImportSnapshot = null;
+        closeModal('importDialog');
+        showToast(`Settings restored: ${res.plan.summary.create} added, ${res.plan.summary.update} updated.`);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
     async function copySnippet(elementId, buttonEl) {
       try {
         await navigator.clipboard.writeText(document.getElementById(elementId).textContent);
@@ -2757,6 +3028,9 @@
       } else {
         savingsBanner.classList.add('hidden');
       }
+
+      // v0.5.0: 3-Tier Savings & Overflow Budget card
+      renderTierSavingsCard(board);
 
       // Dynamic generic routing helper text (only mentions free local AI if one is connected)
       document.getElementById('simpleRoutingHelper').textContent = freeLocal

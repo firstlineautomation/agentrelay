@@ -7,18 +7,132 @@ import {
 import { openDatabase } from './db.mjs';
 import { captureGitEvidence } from './git.mjs';
 import {
+  DEFAULT_BUDGET,
+  DEFAULT_ROUTING_RULES,
+  TIER_LABELS,
   VALID_COMPLEXITIES,
   VALID_COST_TIERS,
   VALID_PRIORITIES,
+  VALID_ROUTING_TIERS,
+  checkOverflowBudget,
   computeQuotaRemainingPct,
   computeRecommendedEffort,
+  estimateCostUsd,
+  estimateTokensFromChars,
   getQuotaHealth,
   planDistribution,
+  recommendTier,
+  resolveAgentTier,
   resolveEstimatedUsagePct,
 } from './router.mjs';
 import { normalizeScope, scopesOverlap } from './scope.mjs';
 
+export const APP_VERSION = '0.5.0';
+export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
+const REDACTED = '[REDACTED]';
+
 const VALID_AGENT_STATUSES = new Set(['active', 'idle', 'blocked', 'offline']);
+
+/* ---------------- Secret redaction helpers (v0.5.0 export/import) ---------------- */
+
+const SECRET_KEY_SUFFIXES = [
+  'apikey',
+  'secret',
+  'password',
+  'passwd',
+  'token',
+  'privatekey',
+  'accesskey',
+  'credential',
+  'credentials',
+  'authorization',
+  'cookie',
+];
+const SECRET_QUERY_PARAMS = new Set(['key', 'apikey', 'api_key', 'access_token', 'token', 'auth', 'secret', 'password']);
+const SECRET_VALUE_RE =
+  /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})/g;
+
+export function isSecretKey(key) {
+  const k = String(key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!k || k.endsWith('pertoken')) return false;
+  return SECRET_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix));
+}
+
+export function sanitizeUrl(raw, counter = { count: 0 }) {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  let parsed;
+  try {
+    parsed = new URL(str);
+  } catch {
+    return redactSecretString(str, counter);
+  }
+  let changed = false;
+  if (parsed.username || parsed.password) {
+    parsed.username = '';
+    parsed.password = '';
+    counter.count++;
+    changed = true;
+  }
+  for (const name of [...new Set(parsed.searchParams.keys())]) {
+    if (SECRET_QUERY_PARAMS.has(name.toLowerCase()) || isSecretKey(name)) {
+      parsed.searchParams.delete(name);
+      counter.count++;
+      changed = true;
+    }
+  }
+  // Only re-serialize when something was stripped so clean URLs round-trip byte-for-byte
+  return redactSecretString(changed ? parsed.toString() : str, counter);
+}
+
+function redactSecretString(str, counter) {
+  return String(str).replace(SECRET_VALUE_RE, () => {
+    counter.count++;
+    return REDACTED;
+  });
+}
+
+export function deepRedact(value, counter = { count: 0 }) {
+  if (Array.isArray(value)) return value.map((v) => deepRedact(v, counter));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (isSecretKey(k) && v !== null && v !== undefined && v !== '') {
+        out[k] = REDACTED;
+        counter.count++;
+      } else if (/url$/i.test(k) && typeof v === 'string') {
+        out[k] = sanitizeUrl(v, counter);
+      } else {
+        out[k] = deepRedact(v, counter);
+      }
+    }
+    return out;
+  }
+  if (typeof value === 'string') return redactSecretString(value, counter);
+  return value;
+}
+
+function round6(n) {
+  return Math.round((Number(n) || 0) * 1e6) / 1e6;
+}
+
+function optionalRate(value, label) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be a non-negative number`);
+  return n;
+}
+
+function normalizeRoutingTier(value) {
+  if (value === undefined) return undefined;
+  const t = String(value || '').trim().toLowerCase();
+  if (t === '' || t === 'auto') return '';
+  if (!VALID_ROUTING_TIERS.has(t)) {
+    throw new Error(`Invalid tier "${value}". Expected one of: ${[...VALID_ROUTING_TIERS].join(', ')} (or "auto")`);
+  }
+  return t;
+}
 const VALID_VERDICTS = new Set(['approved', 'changes_requested', 'comment']);
 const VALID_TASK_STATUSES = new Set(['waiting', 'queued', 'assigned', 'in_progress', 'done', 'blocked']);
 
@@ -86,8 +200,12 @@ function formatAgent(row) {
     capabilities: parseJsonArray(row.capabilities_json || '[]'),
     endpointUrl: row.endpoint_url || '',
     modelId: row.model_id || '',
+    routingTier: row.routing_tier || '',
+    inputCostPerM: row.input_cost_per_m ?? null,
+    outputCostPerM: row.output_cost_per_m ?? null,
   };
   agent.quotaHealth = getQuotaHealth(agent);
+  agent.tier = resolveAgentTier(agent);
   return agent;
 }
 
@@ -459,9 +577,16 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     capabilities,
     endpointUrl,
     modelId,
+    tier,
+    routingTier,
+    inputCostPerM,
+    outputCostPerM,
   }) {
     sweepExpired();
     const id = normalizeAgentId(agentId);
+    const nextRoutingTier = normalizeRoutingTier(tier !== undefined ? tier : routingTier);
+    const nextInputRate = optionalRate(inputCostPerM, 'inputCostPerM');
+    const nextOutputRate = optionalRate(outputCostPerM, 'outputCostPerM');
     if (!VALID_AGENT_STATUSES.has(status)) {
       throw new Error(`Invalid status "${status}". Expected one of: ${[...VALID_AGENT_STATUSES].join(', ')}`);
     }
@@ -548,6 +673,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         finalModelId
       );
     }
+
+    applyTierSettings(id, { routingTier: nextRoutingTier, inputCostPerM: nextInputRate, outputCostPerM: nextOutputRate });
 
     const quotaNote =
       finalUnit === 'unlimited'
@@ -1940,6 +2067,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         conflictsPrevented: Number(conflictsPreventedRow?.count || 0),
         approvedWork: workItems.filter((w) => w.status === 'approved').length,
       },
+      ledger: getSavingsSummary({ days: 30, workspace: wsFilter || undefined, limit: 5 }),
       stats: {
         activeAgents: agents.filter((a) => a.status !== 'offline').length,
         totalAgents: agents.length,
@@ -1985,10 +2113,25 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     };
   }
 
-  function updateAgent({ agentId, name, costTier, role, currentTask, endpointUrl, modelId } = {}) {
+  function updateAgent({
+    agentId,
+    name,
+    costTier,
+    role,
+    currentTask,
+    endpointUrl,
+    modelId,
+    tier,
+    routingTier,
+    inputCostPerM,
+    outputCostPerM,
+  } = {}) {
     const id = normalizeAgentId(agentId);
     const existing = db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
     if (!existing) throw new Error(`Agent "${id}" not found`);
+    const nextRoutingTier = normalizeRoutingTier(tier !== undefined ? tier : routingTier);
+    const nextInputRate = optionalRate(inputCostPerM, 'inputCostPerM');
+    const nextOutputRate = optionalRate(outputCostPerM, 'outputCostPerM');
     if (costTier && !VALID_COST_TIERS.has(costTier)) {
       throw new Error(`Invalid costTier "${costTier}". Expected one of: ${[...VALID_COST_TIERS].join(', ')}`);
     }
@@ -2013,6 +2156,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
            role = ?, current_task = ?, endpoint_url = ?, model_id = ?, last_seen_at = ?
        WHERE id = ?`
     ).run(nextName, nextCostTier, nextUnit, nextPct, nextRole, nextTask, nextEndpoint, nextModel, ts, id);
+    applyTierSettings(id, { routingTier: nextRoutingTier, inputCostPerM: nextInputRate, outputCostPerM: nextOutputRate });
 
     const agent = formatAgent(db.prepare('SELECT * FROM agents WHERE id = ?').get(id));
     logEvent('check_in', id, agent.workspace, `Updated assistant settings for ${agent.name}`, {
@@ -2487,6 +2631,634 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return getBoard({ workspace: ws });
   }
 
+  /* ======================================================================= */
+  /* v0.5.0 — 3-Tier routing, budget guardrail, savings ledger, backup/restore */
+  /* ======================================================================= */
+
+  function applyTierSettings(agentId, { routingTier, inputCostPerM, outputCostPerM } = {}) {
+    const sets = [];
+    const params = [];
+    if (routingTier !== undefined) {
+      sets.push('routing_tier = ?');
+      params.push(routingTier);
+    }
+    if (inputCostPerM !== undefined) {
+      sets.push('input_cost_per_m = ?');
+      params.push(inputCostPerM);
+    }
+    if (outputCostPerM !== undefined) {
+      sets.push('output_cost_per_m = ?');
+      params.push(outputCostPerM);
+    }
+    if (!sets.length) return;
+    db.prepare(`UPDATE agents SET ${sets.join(', ')} WHERE id = ?`).run(...params, agentId);
+  }
+
+  function getSetting(key, fallback) {
+    const row = db.prepare('SELECT value_json FROM settings WHERE key = ?').get(key);
+    if (!row) return fallback;
+    const parsed = parseJsonObject(row.value_json);
+    return parsed;
+  }
+
+  function putSetting(key, value) {
+    db.prepare(
+      `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+    ).run(key, JSON.stringify(value), nowIso(now()));
+  }
+
+  function sanitizeNumericPatch(patch, allowedKeys, { label, min = 0 } = {}) {
+    const clean = {};
+    const ignored = [];
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new Error(`${label} must be an object`);
+    }
+    for (const [k, v] of Object.entries(patch)) {
+      if (!allowedKeys.includes(k)) {
+        ignored.push(k);
+        continue;
+      }
+      if (v === null || v === '') {
+        clean[k] = 0;
+        continue;
+      }
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < min) {
+        throw new Error(`${label}.${k} must be a number >= ${min}`);
+      }
+      clean[k] = n;
+    }
+    return { clean, ignored };
+  }
+
+  const BUDGET_KEYS = Object.keys(DEFAULT_BUDGET);
+  const ROUTING_RULE_KEYS = Object.keys(DEFAULT_ROUTING_RULES);
+
+  function getBudget() {
+    const stored = getSetting('budget', {});
+    const { clean } = sanitizeNumericPatch(
+      Object.fromEntries(Object.entries(stored).filter(([k]) => BUDGET_KEYS.includes(k))),
+      BUDGET_KEYS,
+      { label: 'budget' }
+    );
+    return { ...DEFAULT_BUDGET, ...clean };
+  }
+
+  function setBudget(patch = {}) {
+    const { clean, ignored } = sanitizeNumericPatch(patch, BUDGET_KEYS, { label: 'budget' });
+    const next = { ...getBudget(), ...clean };
+    putSetting('budget', next);
+    logEvent('budget_updated', 'user', DEFAULT_WORKSPACE, `Tier 2 overflow budget set: $${next.dailyCapUsd}/day, $${next.monthlyCapUsd}/month`, next);
+    return { budget: next, ignoredKeys: ignored, status: getBudgetStatus() };
+  }
+
+  function getRoutingRules() {
+    const stored = getSetting('routing_rules', {});
+    const filtered = Object.fromEntries(Object.entries(stored).filter(([k]) => ROUTING_RULE_KEYS.includes(k)));
+    const { clean } = sanitizeNumericPatch(filtered, ROUTING_RULE_KEYS, { label: 'routingRules' });
+    return { ...DEFAULT_ROUTING_RULES, ...clean };
+  }
+
+  function setRoutingRules(patch = {}) {
+    const { clean, ignored } = sanitizeNumericPatch(patch, ROUTING_RULE_KEYS, { label: 'routingRules' });
+    if (clean.charsPerToken !== undefined && clean.charsPerToken <= 0) {
+      throw new Error('routingRules.charsPerToken must be greater than 0');
+    }
+    if (clean.longContextChars !== undefined && clean.longContextChars < 100) {
+      throw new Error('routingRules.longContextChars must be at least 100');
+    }
+    const next = { ...getRoutingRules(), ...clean };
+    putSetting('routing_rules', next);
+    return { routingRules: next, ignoredKeys: ignored };
+  }
+
+  function getOverflowSpend() {
+    const currentMs = now();
+    const d = new Date(currentMs);
+    const dayStart = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())).toISOString();
+    const monthStart = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)).toISOString();
+    const row = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN created_at >= ? THEN actual_cost_usd ELSE 0 END), 0) AS today,
+           COALESCE(SUM(CASE WHEN created_at >= ? THEN actual_cost_usd ELSE 0 END), 0) AS month
+         FROM savings_ledger
+         WHERE tier = 'overflow'`
+      )
+      .get(dayStart, monthStart);
+    return { spentTodayUsd: round6(row?.today), spentMonthUsd: round6(row?.month), dayStart, monthStart };
+  }
+
+  function getBudgetStatus() {
+    const budget = getBudget();
+    const { spentTodayUsd, spentMonthUsd } = getOverflowSpend();
+    const check = checkOverflowBudget({ budget, spentTodayUsd, spentMonthUsd, estimatedCostUsd: 0 });
+    const overflowAgents = db
+      .prepare("SELECT * FROM agents WHERE status != 'offline'")
+      .all()
+      .map(formatAgent)
+      .filter((a) => a.tier === 'overflow');
+    const daily = Number(budget.dailyCapUsd) || 0;
+    const monthly = Number(budget.monthlyCapUsd) || 0;
+    const overflowConfigured = overflowAgents.length > 0;
+    let message;
+    if (!overflowConfigured) {
+      message = 'No Tier 2 overflow provider configured. Large documents and deep reviews fall back to your primary cloud AI.';
+    } else if (!check.withinBudget) {
+      message = `${check.reason}. Tier 2 is paused; work falls back to Tier 3 cloud until the cap resets.`;
+    } else {
+      message = `Tier 2 overflow ready: $${spentTodayUsd.toFixed(4)} spent today${daily ? ` of $${daily.toFixed(2)}` : ''}.`;
+    }
+    return {
+      ...budget,
+      spentTodayUsd,
+      spentMonthUsd,
+      remainingTodayUsd: daily ? round6(Math.max(0, daily - spentTodayUsd)) : null,
+      remainingMonthUsd: monthly ? round6(Math.max(0, monthly - spentMonthUsd)) : null,
+      overDailyCap: check.overDaily,
+      overMonthlyCap: check.overMonthly,
+      withinBudget: check.withinBudget,
+      overflowConfigured,
+      overflowProviders: overflowAgents.map((a) => ({ id: a.id, name: a.name, provider: a.provider, modelId: a.modelId })),
+      lowBudgetWarning: daily > 0 && spentTodayUsd >= daily * 0.8,
+      message,
+    };
+  }
+
+  function recommendRoute(input = {}) {
+    sweepExpired();
+    const wsFilter = input.workspace && input.workspace !== 'all' ? normalizeWorkspace(input.workspace) : null;
+    const agents = (wsFilter
+      ? db.prepare("SELECT * FROM agents WHERE workspace = ? AND status != 'offline'").all(wsFilter)
+      : db.prepare("SELECT * FROM agents WHERE status != 'offline'").all()
+    ).map(formatAgent);
+    const { spentTodayUsd, spentMonthUsd } = getOverflowSpend();
+    return recommendTier({
+      task: input,
+      agents,
+      budget: getBudget(),
+      spentTodayUsd,
+      spentMonthUsd,
+      rules: getRoutingRules(),
+    });
+  }
+
+  function formatLedgerRow(row) {
+    return {
+      id: row.id,
+      workspace: row.workspace,
+      agentId: row.agent_id || null,
+      provider: row.provider,
+      tier: row.tier,
+      tierLabel: TIER_LABELS[row.tier] || row.tier,
+      taskType: row.task_type,
+      inputTokensEst: row.input_tokens_est,
+      outputTokensEst: row.output_tokens_est,
+      actualCostUsd: round6(row.actual_cost_usd),
+      estimatedCloudCostUsd: round6(row.estimated_cloud_cost_usd),
+      savedUsd: round6(row.saved_usd),
+      notes: row.notes || '',
+      createdAt: row.created_at,
+    };
+  }
+
+  function nonNegativeOrUndefined(value, label) {
+    if (value === undefined || value === null || value === '') return undefined;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be a non-negative number`);
+    return n;
+  }
+
+  function logSavings({
+    provider,
+    agentId,
+    tier,
+    taskType = 'routine',
+    inputTokensEst,
+    outputTokensEst,
+    inputChars,
+    outputChars,
+    actualCostUsd,
+    estimatedCloudCostUsd,
+    workspace,
+    notes = '',
+  } = {}) {
+    const agentRow = agentId ? db.prepare('SELECT * FROM agents WHERE id = ?').get(String(agentId).trim()) : null;
+    const agent = agentRow ? formatAgent(agentRow) : null;
+    const resolvedTier = String(tier || agent?.tier || '').trim().toLowerCase();
+    if (!VALID_ROUTING_TIERS.has(resolvedTier)) {
+      throw new Error(`tier is required. Expected one of: ${[...VALID_ROUTING_TIERS].join(', ')}`);
+    }
+    const cleanTaskType = String(taskType || 'routine').trim().slice(0, 64) || 'routine';
+    const rules = getRoutingRules();
+    const budget = getBudget();
+
+    const inTok =
+      nonNegativeOrUndefined(inputTokensEst, 'inputTokensEst') ??
+      estimateTokensFromChars(nonNegativeOrUndefined(inputChars, 'inputChars') || 0, rules.charsPerToken);
+    const outTok =
+      nonNegativeOrUndefined(outputTokensEst, 'outputTokensEst') ??
+      estimateTokensFromChars(nonNegativeOrUndefined(outputChars, 'outputChars') || 0, rules.charsPerToken);
+
+    const cloudEst =
+      nonNegativeOrUndefined(estimatedCloudCostUsd, 'estimatedCloudCostUsd') ??
+      estimateCostUsd({ inputTokens: inTok, outputTokens: outTok, inputPerM: budget.cloudInputPerM, outputPerM: budget.cloudOutputPerM });
+
+    let actual = nonNegativeOrUndefined(actualCostUsd, 'actualCostUsd');
+    if (actual === undefined) {
+      if (resolvedTier === 'local') actual = 0;
+      else if (resolvedTier === 'overflow') {
+        actual = estimateCostUsd({
+          inputTokens: inTok,
+          outputTokens: outTok,
+          inputPerM: agent?.inputCostPerM ?? budget.overflowInputPerM,
+          outputPerM: agent?.outputCostPerM ?? budget.overflowOutputPerM,
+        });
+      } else actual = cloudEst;
+    }
+    const saved = round6(Math.max(0, cloudEst - actual));
+    const ws = normalizeWorkspace(workspace || agent?.workspace);
+    const resolvedProvider = String(provider || agent?.provider || agentId || resolvedTier).trim().slice(0, 120);
+    const ts = nowIso(now());
+
+    const info = db
+      .prepare(
+        `INSERT INTO savings_ledger (
+           workspace, agent_id, provider, tier, task_type, input_tokens_est, output_tokens_est,
+           actual_cost_usd, estimated_cloud_cost_usd, saved_usd, notes, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ws,
+        agentId ? String(agentId).trim() : '',
+        resolvedProvider,
+        resolvedTier,
+        cleanTaskType,
+        Math.round(inTok),
+        Math.round(outTok),
+        round6(actual),
+        round6(cloudEst),
+        saved,
+        String(notes || '').slice(0, 500),
+        ts
+      );
+
+    const entry = formatLedgerRow(db.prepare('SELECT * FROM savings_ledger WHERE id = ?').get(Number(info.lastInsertRowid)));
+    logEvent(
+      'savings_logged',
+      agentId ? String(agentId).trim() : 'system',
+      ws,
+      `${TIER_LABELS[resolvedTier]} run via ${resolvedProvider}: cost $${entry.actualCostUsd.toFixed(4)}, saved $${entry.savedUsd.toFixed(4)} vs cloud`,
+      { ledgerId: entry.id, tier: resolvedTier, savedUsd: entry.savedUsd, actualCostUsd: entry.actualCostUsd }
+    );
+
+    const budgetStatus = getBudgetStatus();
+    let budgetWarning = null;
+    if (resolvedTier === 'overflow' && !budgetStatus.withinBudget) {
+      budgetWarning = budgetStatus.message;
+    } else if (resolvedTier === 'overflow' && budgetStatus.lowBudgetWarning) {
+      budgetWarning = `Tier 2 spend is at ${Math.round((budgetStatus.spentTodayUsd / budgetStatus.dailyCapUsd) * 100)}% of today's cap.`;
+    }
+    return { entry, budget: budgetStatus, budgetWarning };
+  }
+
+  function getSavingsSummary({ days = 30, workspace, limit = 20 } = {}) {
+    const span = Math.max(1, Math.min(3650, Math.floor(Number(days) || 30)));
+    const since = nowIso(now() - span * 86400000);
+    const wsFilter = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
+    const where = wsFilter ? 'WHERE created_at >= ? AND workspace = ?' : 'WHERE created_at >= ?';
+    const params = wsFilter ? [since, wsFilter] : [since];
+
+    const emptyBucket = () => ({
+      runs: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      actualCostUsd: 0,
+      estimatedCloudCostUsd: 0,
+      savedUsd: 0,
+    });
+    const byTier = { local: emptyBucket(), overflow: emptyBucket(), cloud: emptyBucket() };
+    const totals = emptyBucket();
+
+    const rows = db
+      .prepare(
+        `SELECT tier,
+                COUNT(*) AS runs,
+                COALESCE(SUM(input_tokens_est), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens_est), 0) AS output_tokens,
+                COALESCE(SUM(actual_cost_usd), 0) AS actual,
+                COALESCE(SUM(estimated_cloud_cost_usd), 0) AS cloud_est,
+                COALESCE(SUM(saved_usd), 0) AS saved
+         FROM savings_ledger ${where}
+         GROUP BY tier`
+      )
+      .all(...params);
+
+    for (const r of rows) {
+      const bucket = byTier[r.tier] || (byTier[r.tier] = emptyBucket());
+      bucket.runs = Number(r.runs || 0);
+      bucket.inputTokens = Number(r.input_tokens || 0);
+      bucket.outputTokens = Number(r.output_tokens || 0);
+      bucket.actualCostUsd = round6(r.actual);
+      bucket.estimatedCloudCostUsd = round6(r.cloud_est);
+      bucket.savedUsd = round6(r.saved);
+      totals.runs += bucket.runs;
+      totals.inputTokens += bucket.inputTokens;
+      totals.outputTokens += bucket.outputTokens;
+      totals.actualCostUsd = round6(totals.actualCostUsd + bucket.actualCostUsd);
+      totals.estimatedCloudCostUsd = round6(totals.estimatedCloudCostUsd + bucket.estimatedCloudCostUsd);
+      totals.savedUsd = round6(totals.savedUsd + bucket.savedUsd);
+    }
+
+    const recent = db
+      .prepare(`SELECT * FROM savings_ledger ${where} ORDER BY id DESC LIMIT ?`)
+      .all(...params, Math.max(1, Math.min(200, Number(limit) || 20)))
+      .map(formatLedgerRow);
+
+    return {
+      days: span,
+      since,
+      workspace: wsFilter || 'all',
+      totals,
+      byTier,
+      recent,
+      budget: getBudgetStatus(),
+    };
+  }
+
+  function exportConfig() {
+    const counter = { count: 0 };
+    const agents = db
+      .prepare('SELECT * FROM agents ORDER BY workspace ASC, id ASC')
+      .all()
+      .map(formatAgent)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        provider: a.provider,
+        role: a.role,
+        workspace: a.workspace,
+        costTier: a.costTier,
+        tier: a.routingTier || '',
+        resolvedTier: a.tier,
+        capabilities: a.capabilities,
+        endpointUrl: sanitizeUrl(a.endpointUrl, counter),
+        modelId: a.modelId,
+        quotaUnit: a.quotaUnit,
+        ttlSeconds: a.ttlSeconds,
+        inputCostPerM: a.inputCostPerM,
+        outputCostPerM: a.outputCostPerM,
+      }));
+
+    const snapshot = deepRedact(
+      {
+        format: CONFIG_SNAPSHOT_FORMAT,
+        schemaVersion: 1,
+        appVersion: APP_VERSION,
+        exportedAt: nowIso(now()),
+        secretsRedacted: true,
+        agents,
+        budgets: getBudget(),
+        routingRules: getRoutingRules(),
+      },
+      counter
+    );
+    snapshot.redactedCount = counter.count;
+    return snapshot;
+  }
+
+  const IMPORTABLE_AGENT_KEYS = new Set([
+    'id',
+    'name',
+    'provider',
+    'role',
+    'workspace',
+    'costTier',
+    'tier',
+    'resolvedTier',
+    'capabilities',
+    'endpointUrl',
+    'modelId',
+    'quotaUnit',
+    'ttlSeconds',
+    'inputCostPerM',
+    'outputCostPerM',
+  ]);
+
+  function importConfig(input, { dryRun = false } = {}) {
+    const errors = [];
+    const warnings = [];
+    let snapshot = input;
+    if (typeof snapshot === 'string') {
+      try {
+        snapshot = JSON.parse(snapshot);
+      } catch {
+        errors.push('Snapshot is not valid JSON');
+      }
+    }
+    if (!errors.length && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
+      errors.push('Snapshot must be a JSON object');
+    }
+    if (errors.length) {
+      return { ok: false, dryRun: Boolean(dryRun), applied: false, errors, warnings, plan: null };
+    }
+
+    if (snapshot.format !== undefined && snapshot.format !== CONFIG_SNAPSHOT_FORMAT) {
+      errors.push(`Unsupported snapshot format "${snapshot.format}" (expected "${CONFIG_SNAPSHOT_FORMAT}")`);
+    }
+    const hasAgents = snapshot.agents !== undefined;
+    const hasBudgets = snapshot.budgets !== undefined;
+    const hasRules = snapshot.routingRules !== undefined;
+    if (!hasAgents && !hasBudgets && !hasRules) {
+      errors.push('Snapshot has nothing to import (expected agents, budgets, or routingRules)');
+    }
+    if (hasAgents && !Array.isArray(snapshot.agents)) {
+      errors.push('agents must be an array');
+    }
+
+    const agentPlan = [];
+    const seenIds = new Set();
+    for (const [idx, raw] of (Array.isArray(snapshot.agents) ? snapshot.agents : []).entries()) {
+      const where = `agents[${idx}]`;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        errors.push(`${where} must be an object`);
+        continue;
+      }
+      const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+      if (!id || id.length > 200) {
+        errors.push(`${where}.id is required (1-200 chars)`);
+        continue;
+      }
+      if (seenIds.has(id)) {
+        errors.push(`${where}.id "${id}" is duplicated`);
+        continue;
+      }
+      seenIds.add(id);
+
+      for (const key of Object.keys(raw)) {
+        if (isSecretKey(key)) warnings.push(`${where}.${key} skipped: secrets are never imported`);
+        else if (!IMPORTABLE_AGENT_KEYS.has(key)) warnings.push(`${where}.${key} ignored (unknown field)`);
+      }
+
+      const clean = { id };
+      if (typeof raw.name === 'string' && raw.name.trim()) clean.name = raw.name.trim().slice(0, 200);
+      if (typeof raw.provider === 'string' && raw.provider.trim()) clean.provider = raw.provider.trim().slice(0, 120);
+      if (typeof raw.role === 'string' && raw.role.trim()) clean.role = raw.role.trim().slice(0, 120);
+      if (typeof raw.workspace === 'string' && raw.workspace.trim()) clean.workspace = normalizeWorkspace(raw.workspace);
+      if (raw.costTier !== undefined) {
+        if (!VALID_COST_TIERS.has(raw.costTier)) errors.push(`${where}.costTier "${raw.costTier}" is invalid`);
+        else clean.costTier = raw.costTier;
+      }
+      if (raw.tier !== undefined) {
+        try {
+          clean.routingTier = normalizeRoutingTier(raw.tier);
+        } catch (err) {
+          errors.push(`${where}: ${err.message}`);
+        }
+      }
+      if (raw.capabilities !== undefined) {
+        if (!Array.isArray(raw.capabilities)) errors.push(`${where}.capabilities must be an array of strings`);
+        else clean.capabilities = normalizeStringList(raw.capabilities);
+      }
+      if (typeof raw.endpointUrl === 'string') {
+        if (raw.endpointUrl.includes(REDACTED)) {
+          warnings.push(`${where}.endpointUrl contains redacted parts; keeping the existing address`);
+        } else {
+          const urlCounter = { count: 0 };
+          clean.endpointUrl = sanitizeUrl(raw.endpointUrl, urlCounter);
+          if (urlCounter.count) warnings.push(`${where}.endpointUrl had embedded credentials removed`);
+        }
+      }
+      if (typeof raw.modelId === 'string') clean.modelId = raw.modelId.trim().slice(0, 200);
+      if (typeof raw.quotaUnit === 'string' && raw.quotaUnit.trim()) clean.quotaUnit = raw.quotaUnit.trim().slice(0, 40);
+      if (raw.ttlSeconds !== undefined) {
+        const ttl = Number(raw.ttlSeconds);
+        if (Number.isFinite(ttl) && ttl >= 60) clean.ttlSeconds = Math.floor(ttl);
+      }
+      for (const rateKey of ['inputCostPerM', 'outputCostPerM']) {
+        if (raw[rateKey] === undefined) continue;
+        try {
+          clean[rateKey] = optionalRate(raw[rateKey], `${where}.${rateKey}`);
+        } catch (err) {
+          errors.push(err.message);
+        }
+      }
+
+      const exists = Boolean(db.prepare('SELECT id FROM agents WHERE id = ?').get(id));
+      agentPlan.push({ action: exists ? 'update' : 'create', agent: clean });
+    }
+
+    let budgetPlan = null;
+    if (hasBudgets) {
+      try {
+        const { clean, ignored } = sanitizeNumericPatch(snapshot.budgets, BUDGET_KEYS, { label: 'budgets' });
+        for (const k of ignored) warnings.push(`budgets.${k} ignored (unknown or secret field)`);
+        budgetPlan = { ...getBudget(), ...clean };
+      } catch (err) {
+        errors.push(err.message);
+      }
+    }
+
+    let rulesPlan = null;
+    if (hasRules) {
+      try {
+        const { clean, ignored } = sanitizeNumericPatch(snapshot.routingRules, ROUTING_RULE_KEYS, { label: 'routingRules' });
+        for (const k of ignored) warnings.push(`routingRules.${k} ignored (unknown field)`);
+        if (clean.charsPerToken !== undefined && clean.charsPerToken <= 0) errors.push('routingRules.charsPerToken must be greater than 0');
+        if (clean.longContextChars !== undefined && clean.longContextChars < 100) errors.push('routingRules.longContextChars must be at least 100');
+        rulesPlan = { ...getRoutingRules(), ...clean };
+      } catch (err) {
+        errors.push(err.message);
+      }
+    }
+
+    const plan = {
+      agents: agentPlan.map((p) => ({ id: p.agent.id, action: p.action, tier: p.agent.routingTier ?? null })),
+      budgets: budgetPlan,
+      routingRules: rulesPlan,
+      summary: {
+        create: agentPlan.filter((p) => p.action === 'create').length,
+        update: agentPlan.filter((p) => p.action === 'update').length,
+      },
+    };
+
+    if (errors.length || dryRun) {
+      return { ok: errors.length === 0, dryRun: Boolean(dryRun), applied: false, errors, warnings, plan };
+    }
+
+    const ts = nowIso(now());
+    db.exec('BEGIN');
+    try {
+      for (const { action, agent: a } of agentPlan) {
+        if (action === 'update') {
+          const ex = db.prepare('SELECT * FROM agents WHERE id = ?').get(a.id);
+          db.prepare(
+            `UPDATE agents
+             SET name = ?, provider = ?, role = ?, workspace = ?, cost_tier = ?, capabilities_json = ?,
+                 endpoint_url = ?, model_id = ?, quota_unit = ?, ttl_seconds = ?
+             WHERE id = ?`
+          ).run(
+            a.name ?? ex.name,
+            a.provider ?? ex.provider,
+            a.role ?? ex.role,
+            a.workspace ?? ex.workspace,
+            a.costTier ?? ex.cost_tier,
+            a.capabilities !== undefined ? JSON.stringify(a.capabilities) : ex.capabilities_json,
+            a.endpointUrl ?? ex.endpoint_url,
+            a.modelId ?? ex.model_id,
+            a.quotaUnit ?? ex.quota_unit,
+            a.ttlSeconds ?? ex.ttl_seconds,
+            a.id
+          );
+        } else {
+          const unit = a.quotaUnit || (a.costTier === 'free' ? 'unlimited' : 'percent');
+          db.prepare(
+            `INSERT INTO agents (
+               id, name, provider, role, status, current_task, workspace, checked_in_at, last_seen_at,
+               ttl_seconds, quota_remaining_pct, quota_unit, cost_tier, capabilities_json, endpoint_url, model_id
+             ) VALUES (?, ?, ?, ?, 'idle', 'Restored from settings backup', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            a.id,
+            a.name || a.id,
+            a.provider || 'custom',
+            a.role || 'general',
+            a.workspace || DEFAULT_WORKSPACE,
+            ts,
+            ts,
+            a.ttlSeconds || DEFAULT_AGENT_TTL_SECONDS,
+            unit === 'unlimited' ? 100 : null,
+            unit,
+            a.costTier || 'medium',
+            JSON.stringify(a.capabilities || []),
+            a.endpointUrl || '',
+            a.modelId || ''
+          );
+        }
+        applyTierSettings(a.id, {
+          routingTier: a.routingTier,
+          inputCostPerM: a.inputCostPerM,
+          outputCostPerM: a.outputCostPerM,
+        });
+      }
+      if (budgetPlan) putSetting('budget', budgetPlan);
+      if (rulesPlan) putSetting('routing_rules', rulesPlan);
+      logEvent(
+        'config_imported',
+        'user',
+        DEFAULT_WORKSPACE,
+        `Restored settings backup: ${plan.summary.create} new AI(s), ${plan.summary.update} updated${budgetPlan ? ', budget' : ''}${rulesPlan ? ', routing rules' : ''}`,
+        plan.summary
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return { ok: true, dryRun: false, applied: true, errors, warnings, plan };
+  }
+
   return {
     dbPath: resolvedDbPath,
     close: () => db.close(),
@@ -2520,5 +3292,16 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getStateVersion,
     seedDemo,
     clearDemo,
+    // v0.5.0
+    getBudget,
+    setBudget,
+    getBudgetStatus,
+    getRoutingRules,
+    setRoutingRules,
+    recommendRoute,
+    logSavings,
+    getSavingsSummary,
+    exportConfig,
+    importConfig,
   };
 }

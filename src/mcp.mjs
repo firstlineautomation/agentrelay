@@ -320,6 +320,45 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'relay_log_savings',
+    description:
+      'Log a routed AI run to the 3-Tier savings ledger (Tier 1 local, Tier 2 low-cost overflow, Tier 3 primary cloud). Computes actual cost and dollars saved versus running it on primary cloud, and returns the Tier 2 budget status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tier: { type: 'string', enum: ['local', 'overflow', 'cloud'], description: 'Tier that handled the run (inferred from agentId when omitted).' },
+        provider: { type: 'string', description: 'Provider/model that ran it (e.g. lm-studio, openrouter/qwen, claude-code).' },
+        agentId: { type: 'string', description: 'Optional AgentRelay agent ID (uses its tier and $/1M rates).' },
+        taskType: { type: 'string', description: 'routine, long_context, deep_review, or interactive_coding.' },
+        inputTokensEst: { type: 'number' },
+        outputTokensEst: { type: 'number' },
+        inputChars: { type: 'number', description: 'Alternative to inputTokensEst (estimated at ~4 chars/token).' },
+        outputChars: { type: 'number' },
+        actualCostUsd: { type: 'number', description: 'Exact cost if known (otherwise estimated from rates).' },
+        estimatedCloudCostUsd: { type: 'number', description: 'Override the primary-cloud cost estimate.' },
+        workspace: { type: 'string' },
+        notes: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'relay_savings_summary',
+    description:
+      'Get 3-Tier savings & spend totals by tier, recent ledger entries, and Tier 2 overflow budget status (daily/monthly caps). Optionally pass a task description to also get a Tier 1/2/3 routing recommendation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'number', description: 'Look-back window in days (default 30).' },
+        workspace: { type: 'string' },
+        limit: { type: 'number', description: 'Recent entries to include (default 20).' },
+        recommendFor: {
+          type: 'object',
+          description: 'Optional task to route: { title, description, inputChars, taskType, complexity, interactive }.',
+        },
+      },
+    },
+  },
+  {
     name: 'get_coordination_board',
     description:
       'Get the full live coordination snapshot: active agents, claimed scopes, work handoffs, attention items (pending reviews & missed items), and recent activity.',
@@ -355,7 +394,7 @@ export function handleMcpRequest(hub, req) {
           },
           serverInfo: {
             name: 'agentrelay',
-            version: '0.2.0',
+            version: '0.5.0',
           },
         });
 
@@ -430,6 +469,18 @@ export function handleMcpRequest(hub, req) {
           case 'get_coordination_board':
             result = hub.getBoard(args);
             break;
+          case 'relay_log_savings':
+            result = hub.logSavings(args);
+            break;
+          case 'relay_savings_summary': {
+            const { recommendFor, ...summaryArgs } = args;
+            result = hub.getSavingsSummary(summaryArgs);
+            if (recommendFor && typeof recommendFor === 'object') {
+              const rec = hub.recommendRoute({ workspace: summaryArgs.workspace, ...recommendFor });
+              result.recommendation = { ...rec, agent: rec.agent ? { id: rec.agent.id, name: rec.agent.name, tier: rec.agent.tier } : null };
+            }
+            break;
+          }
           default:
             return fail(-32601, `Unknown tool: ${name}`);
         }
