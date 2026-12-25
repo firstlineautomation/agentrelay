@@ -164,7 +164,7 @@ test('v0.6.0 ZDR: hub privacy config, per-AI override, export/import, and overfl
     // Export / import round-trip carries privacy + cold-start config
     hub.setColdStartPolicy({ wakeEndpoint: '/api/v0/load' });
     const snap = hub.exportConfig();
-    assert.equal(snap.appVersion, '0.6.0');
+    assert.equal(snap.appVersion, APP_VERSION);
     assert.equal(snap.privacy.denyDataCollection, true);
     assert.equal(snap.coldStart.wakeEndpoint, '/api/v0/load');
     const dry = hub2.importConfig({ ...snap, privacy: { ...snap.privacy, denyDataCollection: false } }, { dryRun: true });
@@ -580,7 +580,8 @@ test('v0.6.0 REST: /api/ledger/report (json + markdown) and /api/privacy', async
 
 test('v0.6.0 version is bumped consistently (package.json, export snapshot, MCP serverInfo)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.6.0');
+  const [major, minor] = pkg.version.split('.').map(Number);
+  assert.ok(major > 0 || minor >= 6, `version ${pkg.version} is at least 0.6.0`);
   assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {}, 'still zero runtime dependencies');
 

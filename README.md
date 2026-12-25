@@ -22,6 +22,32 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v0.7.0
+
+Still **zero runtime dependencies**, and fully backwards compatible with every v0.6 CLI command, REST route, MCP tool, and database.
+
+- **MCP tools for privacy, cold-start & savings** — Agents can now read and manage the v0.6.0 features directly over MCP. The three new tools validate their arguments against their schemas: unknown or mistyped arguments return `isError: true` and change nothing.
+  - `get_savings_report` — Per-tier cost & savings report (`local_free` / `low_cost_overflow` / `primary_cloud` + totals). `{ "format": "json" | "markdown", "days": 30, "workspace": "..." }`. Markdown comes back as plain text, ready to paste.
+  - `configure_zdr` — Call with no arguments to read the OpenRouter Zero Data Retention policy (`provider.data_collection = "deny"`). `{ "denyDataCollection": false }` toggles it globally, `{ "agentId": "or-qwen", "denyDataCollection": true }` sets a per-AI override, `{ "agentId": "or-qwen", "clearAgentOverride": true }` removes it, and `{ "zdrTiers": ["overflow", "cloud"] }` picks the ZDR-marked tiers. The response always includes the resulting policy.
+  - `configure_cold_start` — Read or update the LM Studio HTTP 400 single wake-up retry (`enabled`, `wakeEndpoint`, `wakePayload`, `wakeTimeoutMs`, `statuses`, `patterns`, `matchEmptyBody`, or `{ "reset": true }`). **Non-local wake endpoints are rejected**: `http://…`, `//host/…`, `file:…` and relative paths all fail. Only a path on the same local server (e.g. `/v1/responses`, `/api/v0/load`) is accepted.
+- **Dashboard card: Privacy (ZDR), cold-start & per-tier savings** — A new Simple Home card shows whether ZDR is on, any per-AI overrides (each with a **Clear** button), and the cold-start wake-up status. You can toggle ZDR, toggle the wake-up, change its path (full URLs are blocked), or reset it to the default. It also shows the per-tier spend / baseline / net savings table, with a **Download report (.md)** link. It uses the existing `GET /api/ledger/report` and `GET/POST /api/privacy` routes, with no external scripts, and all dynamic values are HTML-escaped.
+- MCP `serverInfo.version` now comes from `APP_VERSION`, so the package, export snapshots and MCP handshake always report the same version.
+
+| Surface | New in v0.7.0 |
+| --- | --- |
+| MCP | `get_savings_report`, `configure_zdr`, `configure_cold_start` |
+| Dashboard | **Privacy (ZDR), cold-start & per-tier savings** card (Simple Home) |
+| JS API | `src/mcp.mjs`: `validateToolArguments(tool, args)` |
+
+```jsonc
+// tools/call examples
+{ "name": "get_savings_report", "arguments": { "format": "markdown", "days": 30 } }
+{ "name": "configure_zdr", "arguments": { "agentId": "or-deepseek", "denyDataCollection": true } }
+{ "name": "configure_cold_start", "arguments": { "wakeEndpoint": "/api/v0/load", "wakePayload": { "ttl": 300 } } }
+```
+
+---
+
 ## What's new in v0.6.0
 
 Still **zero runtime dependencies**, and fully backwards compatible with every v0.5 CLI command, REST route, MCP tool, and database.
@@ -180,6 +206,10 @@ Open **http://127.0.0.1:4310** and click **Setup AIs → Next: Connect your AIs 
 - `claim_scope` / `release_scope` / `check_conflicts` — File and task scope locking with instant overlap prevention.
 - `submit_work` / `list_review_queue` / `submit_review` / `export_review_markdown` — Cross-agent peer review with 3-round loop caps and PR-ready `review.md`.
 - `post_message` / `read_inbox` / `ack_messages` — Persistent cross-session inbox with `@mentions`.
+- `relay_log_savings` / `relay_savings_summary` — 3-Tier savings ledger and routing recommendations (v0.5.0).
+- `get_savings_report` — Per-tier cost & savings report as JSON or Markdown (v0.7.0).
+- `configure_zdr` — Inspect or toggle the OpenRouter Zero Data Retention guard globally or per AI (v0.7.0).
+- `configure_cold_start` — Inspect or update the LM Studio HTTP 400 single wake-up retry policy; non-local wake endpoints are rejected (v0.7.0).
 - `get_coordination_board` — Read the full live board snapshot (also exposed as MCP resource `agentrelay://board`).
 
 ---

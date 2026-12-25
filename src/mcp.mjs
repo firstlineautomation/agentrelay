@@ -1,4 +1,9 @@
 import readline from 'node:readline';
+import { APP_VERSION } from './hub.mjs';
+import { MAX_WAKE_ATTEMPTS } from './providers.mjs';
+
+/** v0.7.0 tools whose arguments are strictly validated against their inputSchema. */
+const STRICT_TOOL_NAMES = new Set(['get_savings_report', 'configure_zdr', 'configure_cold_start']);
 
 export const MCP_TOOLS = [
   {
@@ -359,6 +364,78 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'get_savings_report',
+    description:
+      'Get the per-tier cost & savings analytics report (local_free / low_cost_overflow / primary_cloud): requests, tokens, actual spend, primary-cloud baseline cost, and net $ and % savings per tier plus totals. Returns JSON (default) or a ready-to-paste Markdown table.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['json', 'markdown'], description: 'Output format (default "json").' },
+        days: { type: 'number', minimum: 1, maximum: 3650, description: 'Look-back window in days (default 30).' },
+        workspace: { type: 'string', maxLength: 200, description: 'Optional workspace filter (default: all workspaces).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'configure_zdr',
+    description:
+      'Inspect or change the OpenRouter Zero Data Retention guard (provider.data_collection = "deny"). Call with no arguments to read the current policy. Without agentId, denyDataCollection toggles the guard globally; with agentId it sets a per-AI override (clearAgentOverride: true removes it). zdrTiers always sets which routing tiers are ZDR-marked. Returns the resulting policy.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        denyDataCollection: {
+          type: 'boolean',
+          description: 'true = send provider.data_collection "deny" (ZDR on); false = turn the guard off. Global unless agentId is given.',
+        },
+        zdrTiers: {
+          type: 'array',
+          items: { type: 'string', enum: ['local', 'overflow', 'cloud'] },
+          maxItems: 3,
+          description: 'Routing tiers that are ZDR-marked (default ["overflow"]; OpenRouter profiles are always ZDR-marked).',
+        },
+        agentId: { type: 'string', minLength: 1, maxLength: 200, description: 'Apply denyDataCollection / clearAgentOverride to this AI only.' },
+        clearAgentOverride: { type: 'boolean', description: 'Remove the per-AI override for agentId so it follows the global policy again.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'configure_cold_start',
+    description:
+      'Inspect or update the LM Studio HTTP 400 cold-start policy: on an "unloaded model" 400, send exactly ONE wake-up request to a path on the same local server, then retry the original completion ONCE. Call with no arguments to read the current policy. Full URLs / other hosts are rejected for wakeEndpoint.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean', description: 'Turn the single wake-up retry on or off.' },
+        wakeEndpoint: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Path on the local AI server to POST the wake-up to (e.g. "/v1/responses" or "/api/v0/load"). Must start with "/"; full URLs are rejected.',
+        },
+        wakePayload: { type: 'object', description: 'JSON body for the wake-up request (the model id is added automatically).' },
+        wakeTimeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Wake-up timeout in milliseconds.' },
+        statuses: {
+          type: 'array',
+          items: { type: 'integer', minimum: 400, maximum: 599 },
+          minItems: 1,
+          maxItems: 20,
+          description: 'HTTP statuses that may indicate a cold model (default [400]).',
+        },
+        patterns: {
+          type: 'array',
+          items: { type: 'string', maxLength: 200 },
+          maxItems: 20,
+          description: 'Case-insensitive regular expressions matched against the error body.',
+        },
+        matchEmptyBody: { type: 'boolean', description: 'Treat a bare status with an empty body as a cold start (default true).' },
+        reset: { type: 'boolean', description: 'Restore the default policy (cannot be combined with other fields).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'get_coordination_board',
     description:
       'Get the full live coordination snapshot: active agents, claimed scopes, work handoffs, attention items (pending reviews & missed items), and recent activity.',
@@ -371,6 +448,161 @@ export const MCP_TOOLS = [
     },
   },
 ];
+
+/* ------------------------------------------------------------------------- */
+/* v0.7.0 — minimal JSON-schema argument validation (zero dependencies)       */
+/* ------------------------------------------------------------------------- */
+
+function jsonType(value) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+function checkSchemaValue(label, spec = {}, value) {
+  const allowed = Array.isArray(spec.type) ? spec.type : spec.type ? [spec.type] : [];
+  const actual = jsonType(value);
+  const typeOk =
+    !allowed.length ||
+    allowed.some((t) => {
+      if (t === 'integer') return actual === 'number' && Number.isInteger(value);
+      if (t === 'number') return actual === 'number' && Number.isFinite(value);
+      return t === actual;
+    });
+  if (!typeOk) throw new Error(`${label} must be of type ${allowed.join(' | ')}`);
+
+  if (Array.isArray(spec.enum) && !spec.enum.includes(value)) {
+    throw new Error(`${label} must be one of: ${spec.enum.join(', ')}`);
+  }
+  if (actual === 'number') {
+    if (spec.minimum !== undefined && value < spec.minimum) throw new Error(`${label} must be >= ${spec.minimum}`);
+    if (spec.maximum !== undefined && value > spec.maximum) throw new Error(`${label} must be <= ${spec.maximum}`);
+  }
+  if (actual === 'string') {
+    if (spec.minLength !== undefined && value.trim().length < spec.minLength) throw new Error(`${label} must not be empty`);
+    if (spec.maxLength !== undefined && value.length > spec.maxLength) {
+      throw new Error(`${label} must be ${spec.maxLength} characters or fewer`);
+    }
+  }
+  if (actual === 'array') {
+    if (spec.minItems !== undefined && value.length < spec.minItems) throw new Error(`${label} must have at least ${spec.minItems} item(s)`);
+    if (spec.maxItems !== undefined && value.length > spec.maxItems) throw new Error(`${label} must have at most ${spec.maxItems} item(s)`);
+    if (spec.items) value.forEach((item, i) => checkSchemaValue(`${label}[${i}]`, spec.items, item));
+  }
+}
+
+/** Validates tool arguments against a tool's inputSchema; throws a descriptive Error on failure. */
+export function validateToolArguments(tool, args) {
+  const schema = tool?.inputSchema || {};
+  const name = tool?.name || 'tool';
+  if (jsonType(args) !== 'object') throw new Error(`${name}: arguments must be an object`);
+  const props = schema.properties || {};
+  if (schema.additionalProperties === false) {
+    const unknown = Object.keys(args).filter((k) => !Object.prototype.hasOwnProperty.call(props, k));
+    if (unknown.length) {
+      throw new Error(`${name}: unknown argument(s): ${unknown.join(', ')} (allowed: ${Object.keys(props).join(', ')})`);
+    }
+  }
+  for (const key of schema.required || []) {
+    if (args[key] === undefined) throw new Error(`${name}: ${key} is required`);
+  }
+  for (const [key, value] of Object.entries(args)) {
+    if (value === undefined || !props[key]) continue;
+    checkSchemaValue(`${name}.${key}`, props[key], value);
+  }
+  return true;
+}
+
+const TOOLS_BY_NAME = new Map(MCP_TOOLS.map((t) => [t.name, t]));
+
+/* ------------------------------------------------------------------------- */
+/* v0.7.0 — privacy, cold-start & savings tool handlers                       */
+/* ------------------------------------------------------------------------- */
+
+function runGetSavingsReport(hub, args) {
+  const format = args.format || 'json';
+  const opts = { days: args.days ?? 30, workspace: args.workspace || undefined };
+  if (format === 'markdown') {
+    return { text: hub.getTierReportMarkdown(opts) };
+  }
+  return { result: hub.getTierReport(opts) };
+}
+
+function describeZdr(privacy) {
+  return {
+    field: 'provider.data_collection',
+    value: privacy.denyDataCollection ? 'deny' : 'allow',
+    summary: `Zero Data Retention guard ${privacy.denyDataCollection ? 'ON' : 'OFF'} for ${
+      privacy.zdrTiers.length ? privacy.zdrTiers.join(', ') : 'no'
+    } tier(s); OpenRouter profiles are always ZDR-marked`,
+  };
+}
+
+function runConfigureZdr(hub, args) {
+  const agentId = typeof args.agentId === 'string' ? args.agentId.trim() : '';
+  if (args.clearAgentOverride === true && !agentId) {
+    throw new Error('configure_zdr: clearAgentOverride requires agentId');
+  }
+  if (args.clearAgentOverride === true && args.denyDataCollection !== undefined) {
+    throw new Error('configure_zdr: pass either denyDataCollection or clearAgentOverride for an AI, not both');
+  }
+
+  const changes = [];
+  const globalPatch = {};
+  if (args.zdrTiers !== undefined) globalPatch.zdrTiers = args.zdrTiers;
+  if (!agentId && args.denyDataCollection !== undefined) globalPatch.denyDataCollection = args.denyDataCollection;
+  if (Object.keys(globalPatch).length) {
+    hub.setPrivacyPolicy(globalPatch);
+    changes.push(...Object.keys(globalPatch).map((k) => `global.${k}`));
+  }
+
+  if (agentId && args.denyDataCollection !== undefined) {
+    hub.setAgentZdr({ agentId, denyDataCollection: args.denyDataCollection });
+    changes.push(`agentOverrides.${agentId}`);
+  } else if (agentId && args.clearAgentOverride === true) {
+    hub.setAgentZdr({ agentId, denyDataCollection: null });
+    changes.push(`agentOverrides.${agentId} (cleared)`);
+  }
+
+  const privacy = hub.getPrivacyPolicy();
+  const out = {
+    action: changes.length ? 'updated' : 'inspect',
+    changes,
+    privacy,
+    guard: describeZdr(privacy),
+  };
+  if (agentId) out.agent = { agentId, ...hub.resolveAgentZdr({ agentId }) };
+  return out;
+}
+
+function runConfigureColdStart(hub, args) {
+  const keys = Object.keys(args).filter((k) => args[k] !== undefined);
+  if (args.reset === true && keys.some((k) => k !== 'reset')) {
+    throw new Error('configure_cold_start: reset cannot be combined with other fields');
+  }
+  if (typeof args.wakeEndpoint === 'string') {
+    const ep = args.wakeEndpoint.trim();
+    if (/^[a-z][a-z0-9+.-]*:/i.test(ep) || ep.startsWith('//') || !ep.startsWith('/')) {
+      throw new Error(
+        'configure_cold_start: wakeEndpoint must be a path on the local AI server (e.g. "/v1/responses"); full URLs and other hosts are rejected'
+      );
+    }
+  }
+  const patch =
+    args.reset === true ? { reset: true } : Object.fromEntries(keys.filter((k) => k !== 'reset').map((k) => [k, args[k]]));
+  const changed = Object.keys(patch).length > 0;
+  if (changed) hub.setColdStartPolicy(patch);
+  const coldStart = hub.getColdStartPolicy();
+  return {
+    action: changed ? (args.reset === true ? 'reset' : 'updated') : 'inspect',
+    changes: Object.keys(patch),
+    coldStart,
+    maxWakeAttempts: MAX_WAKE_ATTEMPTS,
+    summary: coldStart.enabled
+      ? `Cold-start wake-up ON: on HTTP ${coldStart.statuses.join('/')} "model not loaded", POST ${coldStart.wakeEndpoint} once, then retry once`
+      : 'Cold-start wake-up OFF: local HTTP 400s fail over directly',
+  };
+}
 
 export function handleMcpRequest(hub, req) {
   const { id, method, params = {} } = req;
@@ -394,7 +626,7 @@ export function handleMcpRequest(hub, req) {
           },
           serverInfo: {
             name: 'agentrelay',
-            version: '0.6.0',
+            version: APP_VERSION,
           },
         });
 
@@ -409,6 +641,10 @@ export function handleMcpRequest(hub, req) {
         const args = params.arguments || {};
         let result;
         let isError = false;
+
+        if (STRICT_TOOL_NAMES.has(name)) {
+          validateToolArguments(TOOLS_BY_NAME.get(name), args);
+        }
 
         switch (name) {
           case 'agent_check_in':
@@ -481,6 +717,20 @@ export function handleMcpRequest(hub, req) {
             }
             break;
           }
+          case 'get_savings_report': {
+            const report = runGetSavingsReport(hub, args);
+            if (report.text !== undefined) {
+              return ok({ content: [{ type: 'text', text: report.text }], isError: false });
+            }
+            result = report.result;
+            break;
+          }
+          case 'configure_zdr':
+            result = runConfigureZdr(hub, args);
+            break;
+          case 'configure_cold_start':
+            result = runConfigureColdStart(hub, args);
+            break;
           default:
             return fail(-32601, `Unknown tool: ${name}`);
         }
