@@ -574,6 +574,39 @@ export async function startServer({
         return;
       }
 
+      // v0.6.0 — Per-tier cost & savings report (?format=json|markdown)
+      if (method === 'GET' && pathname === '/api/ledger/report') {
+        const days = url.searchParams.get('days') || undefined;
+        const workspace = url.searchParams.get('workspace') || undefined;
+        const format = String(url.searchParams.get('format') || 'json').toLowerCase();
+        if (format === 'markdown' || format === 'md') {
+          res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(hub.getTierReportMarkdown({ days, workspace }));
+        } else {
+          sendJson(res, 200, hub.getTierReport({ days, workspace }));
+        }
+        return;
+      }
+
+      // v0.6.0 — Zero Data Retention guard + local cold-start wake-up policy
+      if (method === 'GET' && pathname === '/api/privacy') {
+        sendJson(res, 200, { privacy: hub.getPrivacyPolicy(), coldStart: hub.getColdStartPolicy() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/privacy') {
+        const body = (await readJsonBody(req)) || {};
+        try {
+          if (body.privacy !== undefined) hub.setPrivacyPolicy(body.privacy);
+          if (body.coldStart !== undefined) hub.setColdStartPolicy(body.coldStart);
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        broadcastBoard();
+        sendJson(res, 200, { privacy: hub.getPrivacyPolicy(), coldStart: hub.getColdStartPolicy() });
+        return;
+      }
+
       // v0.5.0 — Log a routed run & compute savings vs. primary cloud
       if (method === 'POST' && pathname === '/api/ledger') {
         const body = await readJsonBody(req);

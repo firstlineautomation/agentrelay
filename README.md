@@ -22,6 +22,40 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v0.6.0
+
+Still **zero runtime dependencies**, and fully backwards compatible with every v0.5 CLI command, REST route, MCP tool, and database.
+
+- **OpenRouter Zero Data Retention (ZDR) Routing Guard** — Every Tier 2 overflow request (and any OpenRouter profile) now sends `provider: { "data_collection": "deny" }` by default. The guard forces `"deny"` even if a caller passes `"allow"`, keeps your other `provider` routing keys, and refuses to send a ZDR-marked request without it.
+  - Router config: `{ denyDataCollection: true, zdrTiers: ["overflow"], agentOverrides: { "<aiId>": false } }`. Turn on `cloud` too with `zdrTiers`.
+  - Precedence: per-request override → per-AI override → policy for ZDR-marked routes.
+  - CLI: `agentrelay zdr [status|on|off]`, `agentrelay zdr off --agent <id>` / `zdr clear --agent <id>`, `agentrelay zdr --tiers overflow,cloud`, `agentrelay checkin ... --zdr true|false|clear`, `agentrelay complete ... --no-zdr`.
+- **Local LM Studio Cold-Start Wake-Up Retry** — When a routine local completion returns **HTTP 400** that looks like an unloaded model (`No models loaded`, `model not loaded`, a bare 400 with an empty body, or your own patterns), AgentRelay sends **one** lightweight wake-up request (default `POST /v1/responses` with `{ model, input: "ping", max_output_tokens: 1 }`, which makes LM Studio load the model just in time). Then it retries the original completion **once**.
+  - **At most 1 wake-up and 1 retry per request.** No loops. If the wake-up fails or the retry still fails, the request fails over to Tier 2 overflow (with the ZDR guard).
+  - Applies to **Run now (free)** (`runTaskOnLocalAi`) and the new `runRoutineCompletion` / `agentrelay complete`.
+  - Configurable: `agentrelay cold-start [status|on|off|reset] [--endpoint /api/v0/load] [--payload '{"ttl":300}'] [--statuses 400,503] [--patterns "re1;re2"] [--empty-body false] [--timeout 90000]`. The wake-up endpoint must be a path on the same local server; full URLs are rejected.
+- **Per-Tier Cost & Savings Analytics Report** — For each tier (`local_free`, `low_cost_overflow`, `primary_cloud`) plus totals: requests, input/output/total tokens, actual spend, estimated primary-cloud baseline cost, and net dollar and percentage savings.
+  - `agentrelay report --markdown` (default) or `--json`, `--out tiers.md`, `--days 30`, `--workspace <w>`.
+  - `agentrelay savings --markdown`. `savings --json` (and `GET /api/ledger`) also gain an additive `tierReport` field.
+
+| Surface | New in v0.6.0 |
+| --- | --- |
+| REST | `GET /api/ledger/report?format=json\|markdown&days=30`, `GET/POST /api/privacy` (`{ privacy, coldStart }`) |
+| CLI | `report`, `zdr`, `cold-start`, `complete`, `savings --markdown`, `checkin --zdr` |
+| JS API | `src/providers.mjs`: `applyZdrGuard`, `buildOverflowRequest`, `callOverflowProvider`, `resolveDenyDataCollection`, `withColdStartRetry`, `wakeLocalModel`, `isColdStartResponse`, `runRoutineCompletion`. `src/analytics.mjs`: `buildTierReport`, `formatTierReportMarkdown` |
+| Backup | `agentrelay export` / `import` now include the `privacy` and `coldStart` settings |
+
+```bash
+# Local first (one wake-up retry on a cold model), then ZDR-guarded OpenRouter overflow
+OPENROUTER_API_KEY=sk-or-... agentrelay complete --prompt "Summarize these notes: ..." \
+  --local-url http://192.168.1.109:1235 --local-model qwen3.5-9b \
+  --overflow-model qwen/qwen4-35b-a3b
+
+agentrelay report --markdown --days 30
+```
+
+---
+
 ## What's new in v0.5.0
 
 - **3-Tier AI Cost & Quota Router** — Tag any AI as `local` (Tier 1, free LM Studio / Ollama), `overflow` (Tier 2, low-cost pay-per-token API such as OpenRouter qwen / deepseek with your own $/1M input & output rates), or `cloud` (Tier 3, your primary coding agent). Untagged AIs are auto-classified from their cost tier, so existing setups keep working.
@@ -161,8 +195,13 @@ node bin/agentrelay.mjs --host 0.0.0.0 --password "my-secret"
 # Create a double-click Desktop launcher (.bat / .command / .sh)
 node bin/agentrelay.mjs shortcut
 
-# Run the automated test suite (19 tests)
+# Run the automated test suite (node:test, zero dependencies)
 npm test
+
+# v0.6.0: per-tier savings report, ZDR guard, and LM Studio cold-start policy
+node bin/agentrelay.mjs report --markdown
+node bin/agentrelay.mjs zdr status
+node bin/agentrelay.mjs cold-start status
 
 # Auto-generate coordination rule files for Antigravity, Claude Code, Cursor & Codex
 node bin/agentrelay.mjs init --dir . --workspace myapp
@@ -201,6 +240,8 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET /api/summary.md` | Plain-English daily recap Markdown download |
 | `GET / POST /api/messages`, `POST /api/messages/ack` | Persistent agent inbox notes & `@mentions` |
 | `POST /api/demo` / `POST /api/demo/clear` | Load (`everyday` or `coding`) or clear sample data cleanly |
+| `GET / POST /api/ledger`, `GET /api/ledger/report?format=json\|markdown` | Savings ledger and per-tier cost & savings report (v0.6.0) |
+| `GET / POST /api/privacy` | Zero Data Retention guard and local cold-start wake-up policy (v0.6.0) |
 
 ---
 

@@ -394,7 +394,7 @@ export function handleMcpRequest(hub, req) {
           },
           serverInfo: {
             name: 'agentrelay',
-            version: '0.5.0',
+            version: '0.6.0',
           },
         });
 

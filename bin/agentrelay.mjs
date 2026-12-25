@@ -9,6 +9,7 @@ import { checkStagedConflicts, installPreCommitHook, uninstallPreCommitHook } fr
 import { createHub } from '../src/hub.mjs';
 import { initProjectRules } from '../src/init.mjs';
 import { startMcpServer } from '../src/mcp.mjs';
+import { DEFAULT_OVERFLOW_BASE_URL, runRoutineCompletion } from '../src/providers.mjs';
 import { startServer } from '../src/server.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
@@ -101,7 +102,15 @@ Usage:
   agentrelay demo [--db <path>]
   agentrelay export [--out file.json]                (settings backup; API keys/secrets always redacted)
   agentrelay import <file.json> [--dry-run] [--json] (validate & restore a settings backup)
-  agentrelay savings [--days 30] [--workspace <w>] [--json]
+  agentrelay savings [--days 30] [--workspace <w>] [--json | --markdown]
+  agentrelay report [--days 30] [--workspace <w>] [--markdown | --json] [--out file]   (per-tier cost & savings)
+  agentrelay zdr [status | on | off | clear] [--agent <id>] [--tiers overflow,cloud]     (OpenRouter Zero Data Retention guard)
+  agentrelay cold-start [status | on | off | reset] [--endpoint /v1/responses] [--payload '{"input":"ping"}']
+                        [--statuses 400] [--patterns "re1;re2"] [--empty-body true|false] [--timeout <ms>]
+  agentrelay complete --prompt <text> [--local-url http://127.0.0.1:1234] [--local-model <m>]
+                      [--overflow-model <m>] [--overflow-url ${DEFAULT_OVERFLOW_BASE_URL}] [--overflow-agent <id>]
+                      [--zdr | --no-zdr] [--max-tokens 250] [--json]   (API key read from OPENROUTER_API_KEY)
+  agentrelay checkin ... [--zdr true|false|clear]    (per-AI ZDR override)
 `);
 }
 
@@ -272,6 +281,13 @@ async function main() {
           inputCostPerM: flags['input-rate'] !== undefined ? Number(flags['input-rate']) : undefined,
           outputCostPerM: flags['output-rate'] !== undefined ? Number(flags['output-rate']) : undefined,
         });
+        if (flags.zdr !== undefined || flags['no-zdr']) {
+          const raw = flags['no-zdr'] ? false : flags.zdr === true ? true : String(flags.zdr);
+          const value = raw === 'clear' || raw === 'default' ? null : raw;
+          const { privacy } = hub.setAgentZdr({ agentId: result.agent.id, denyDataCollection: value });
+          result.zdr = hub.resolveAgentZdr({ agentId: result.agent.id });
+          result.privacy = privacy;
+        }
         console.log(JSON.stringify(result, null, 2));
         break;
       }
@@ -556,6 +572,8 @@ async function main() {
             for (const a of result.plan.agents) console.log(`    - ${a.action} ${a.id}${a.tier ? ` (tier: ${a.tier})` : ''}`);
             if (result.plan.budgets) console.log(`  Budget: $${result.plan.budgets.dailyCapUsd}/day, $${result.plan.budgets.monthlyCapUsd}/month`);
             if (result.plan.routingRules) console.log(`  Long-context threshold: ${result.plan.routingRules.longContextChars} chars`);
+            if (result.plan.privacy) console.log(`  Zero Data Retention guard: ${result.plan.privacy.denyDataCollection ? 'on' : 'off'}`);
+            if (result.plan.coldStart) console.log(`  Local cold-start wake-up: ${result.plan.coldStart.enabled ? `on (${result.plan.coldStart.wakeEndpoint})` : 'off'}`);
           }
           for (const w of result.warnings) console.log(`  ! ${w}`);
           for (const e of result.errors) console.error(`  x ${e}`);
@@ -573,6 +591,10 @@ async function main() {
         });
         if (flags.json) {
           console.log(JSON.stringify(summary, null, 2));
+          break;
+        }
+        if (flags.markdown) {
+          process.stdout.write(hub.getTierReportMarkdown({ days: summary.days, workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined }));
           break;
         }
         const usd = (n) => `$${Number(n || 0).toFixed(4)}`;
@@ -594,6 +616,127 @@ async function main() {
           for (const r of summary.recent) {
             console.log(`  - ${r.createdAt.slice(0, 16).replace('T', ' ')} [${r.tier}] ${r.provider} (${r.taskType}) cost ${usd(r.actualCostUsd)} saved ${usd(r.savedUsd)}`);
           }
+        }
+        break;
+      }
+
+      case 'report': {
+        const opts = {
+          days: flags.days !== undefined ? Number(flags.days) : 30,
+          workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
+        };
+        const output = flags.json
+          ? `${JSON.stringify(hub.getTierReport(opts), null, 2)}\n`
+          : hub.getTierReportMarkdown(opts);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, output, 'utf8');
+          console.log(`Wrote ${outPath}`);
+        } else {
+          process.stdout.write(output);
+        }
+        break;
+      }
+
+      case 'zdr': {
+        const sub = String(positional[0] || 'status').toLowerCase();
+        const agentId = typeof flags.agent === 'string' ? flags.agent : undefined;
+        if (sub === 'on' || sub === 'off' || sub === 'clear') {
+          const value = sub === 'clear' ? null : sub === 'on';
+          if (agentId) {
+            hub.setAgentZdr({ agentId, denyDataCollection: value });
+          } else if (sub === 'clear') {
+            throw new Error('zdr clear requires --agent <id> (removes that AI\'s override)');
+          } else {
+            hub.setPrivacyPolicy({ denyDataCollection: value });
+          }
+        } else if (sub !== 'status') {
+          throw new Error(`Unknown zdr subcommand "${sub}". Use status, on, off, or clear.`);
+        }
+        if (typeof flags.tiers === 'string') {
+          hub.setPrivacyPolicy({ zdrTiers: splitList(flags.tiers, ',') });
+        }
+        const privacy = hub.getPrivacyPolicy();
+        const out = { privacy, ...(agentId ? { agent: { id: agentId, ...hub.resolveAgentZdr({ agentId }) } } : {}) };
+        if (flags.json) {
+          console.log(JSON.stringify(out, null, 2));
+        } else {
+          console.log(`Zero Data Retention guard: ${privacy.denyDataCollection ? 'ON' : 'OFF'} (provider.data_collection = "deny")`);
+          console.log(`  ZDR-marked tiers: ${privacy.zdrTiers.join(', ') || '(none)'} + any OpenRouter profile`);
+          const overrides = Object.entries(privacy.agentOverrides);
+          console.log(`  Per-AI overrides: ${overrides.length ? overrides.map(([k, v]) => `${k}=${v ? 'deny' : 'allow'}`).join(', ') : '(none)'}`);
+          if (out.agent) console.log(`  ${agentId}: ${out.agent.deny ? 'deny' : 'allow'} (source: ${out.agent.source})`);
+        }
+        break;
+      }
+
+      case 'cold-start': {
+        const sub = String(positional[0] || 'status').toLowerCase();
+        const patch = {};
+        if (sub === 'on') patch.enabled = true;
+        else if (sub === 'off') patch.enabled = false;
+        else if (sub === 'reset') patch.reset = true;
+        else if (sub !== 'status' && sub !== 'set') {
+          throw new Error(`Unknown cold-start subcommand "${sub}". Use status, on, off, reset, or set.`);
+        }
+        if (typeof flags.endpoint === 'string') patch.wakeEndpoint = flags.endpoint;
+        if (typeof flags.payload === 'string') {
+          try {
+            patch.wakePayload = JSON.parse(flags.payload);
+          } catch {
+            throw new Error('--payload must be valid JSON, e.g. \'{"input":"ping","max_output_tokens":1}\'');
+          }
+        }
+        if (typeof flags.statuses === 'string') patch.statuses = splitList(flags.statuses, ',').map(Number);
+        if (typeof flags.patterns === 'string') patch.patterns = splitList(flags.patterns, ';');
+        if (flags['empty-body'] !== undefined) patch.matchEmptyBody = flags['empty-body'] === true ? true : String(flags['empty-body']);
+        if (flags.timeout !== undefined) patch.wakeTimeoutMs = Number(flags.timeout);
+        const coldStart = Object.keys(patch).length ? hub.setColdStartPolicy(patch).coldStart : hub.getColdStartPolicy();
+        if (flags.json) {
+          console.log(JSON.stringify({ coldStart }, null, 2));
+        } else {
+          console.log(`Local cold-start wake-up: ${coldStart.enabled ? 'ON' : 'OFF'} (max 1 wake-up + 1 retry per request)`);
+          console.log(`  Triggers on HTTP ${coldStart.statuses.join('/')}${coldStart.matchEmptyBody ? ' with an empty body or' : ' matching'} ${coldStart.patterns.length} pattern(s)`);
+          console.log(`  Wake-up: POST ${coldStart.wakeEndpoint} ${JSON.stringify(coldStart.wakePayload)} (timeout ${coldStart.wakeTimeoutMs} ms)`);
+        }
+        break;
+      }
+
+      case 'complete': {
+        const prompt = typeof flags.prompt === 'string' ? flags.prompt : positional.join(' ');
+        if (!prompt.trim()) throw new Error('Usage: agentrelay complete --prompt <text> [--local-url ...] [--overflow-model ...]');
+        const localUrl =
+          typeof flags['local-url'] === 'string'
+            ? flags['local-url']
+            : process.env.LMSTUDIO_HOST
+              ? `http://${process.env.LMSTUDIO_HOST}:${process.env.LMSTUDIO_PORT || '1234'}`
+              : 'http://127.0.0.1:1234';
+        const zdrOverride = flags['no-zdr'] ? false : flags.zdr !== undefined ? (flags.zdr === true ? true : String(flags.zdr)) : undefined;
+        const overflowModel = typeof flags['overflow-model'] === 'string' ? flags['overflow-model'] : '';
+        const result = await runRoutineCompletion({
+          hub,
+          prompt,
+          workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,
+          maxTokens: flags['max-tokens'] !== undefined ? Number(flags['max-tokens']) : 250,
+          local: flags['no-local'] ? null : { baseUrl: localUrl, model: typeof flags['local-model'] === 'string' ? flags['local-model'] : undefined },
+          overflow: overflowModel
+            ? {
+                model: overflowModel,
+                baseUrl: typeof flags['overflow-url'] === 'string' ? flags['overflow-url'] : DEFAULT_OVERFLOW_BASE_URL,
+                apiKey: process.env.OPENROUTER_API_KEY || '',
+                agentId: typeof flags['overflow-agent'] === 'string' ? flags['overflow-agent'] : undefined,
+                denyDataCollection: zdrOverride,
+              }
+            : null,
+        });
+        if (flags.json) {
+          const { ledgerEntry, ...rest } = result;
+          console.log(JSON.stringify({ ...rest, ledgerId: ledgerEntry?.id ?? null }, null, 2));
+        } else {
+          console.error(
+            `[${result.tier}${result.failover ? ` failover: ${result.failoverReason}` : ''}${result.zdr ? ', ZDR deny' : ''}${result.coldStart?.recovered ? ', cold-start recovered' : ''}]`
+          );
+          console.log(result.text);
         }
         break;
       }

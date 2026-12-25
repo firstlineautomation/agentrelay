@@ -4,6 +4,8 @@
  * online/offline status + unlimited free quota into AgentRelay.
  */
 
+import { DEFAULT_COLD_START_POLICY, normalizeColdStartPolicy, wakeLocalModel, withColdStartRetry } from './providers.mjs';
+
 function normalizeBaseUrl(rawUrl) {
   const clean = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!clean) return '';
@@ -232,9 +234,16 @@ export async function runTaskOnLocalAi({
   submitForReview = true,
   timeoutMs = 55000,
   fetchImpl = globalThis.fetch,
+  coldStartPolicy,
 } = {}) {
   if (!hub) throw new Error('hub instance is required');
   if (!taskId) throw new Error('taskId is required');
+  // v0.6.0 — LM Studio cold-start: at most ONE wake-up + ONE retry per run
+  const csPolicy = normalizeColdStartPolicy(
+    {},
+    coldStartPolicy || (typeof hub.getColdStartPolicy === 'function' ? hub.getColdStartPolicy() : DEFAULT_COLD_START_POLICY)
+  );
+  let coldStart = null;
 
   const board = hub.getBoard({ includeOffline: true });
   const task = (board.tasks || []).find((t) => t.id === taskId);
@@ -287,20 +296,31 @@ export async function runTaskOnLocalAi({
       const data = await res.json();
       outputText = String(data.response || '').trim();
     } else {
-      // Prefer /v1/completions (fast on local models without hidden thinking loops), fall back to /v1/chat/completions
-      let res = await fetchImpl(`${baseUrl}/v1/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...(model ? { model } : {}),
-          prompt,
-          max_tokens: 800,
-          temperature: 0.3,
-        }),
-        signal,
+      // Prefer /v1/completions (fast on local models without hidden thinking loops), fall back to /v1/chat/completions.
+      // An HTTP 400 "model not loaded" triggers exactly one JIT wake-up request and one retry first.
+      const completionsBody = JSON.stringify({
+        ...(model ? { model } : {}),
+        prompt,
+        max_tokens: 800,
+        temperature: 0.3,
       });
-      if (!res.ok) {
-        res = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
+      const primary = await withColdStartRetry({
+        policy: csPolicy,
+        attempt: () =>
+          fetchImpl(`${baseUrl}/v1/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: completionsBody,
+            signal,
+          }),
+        wake: () => wakeLocalModel({ baseUrl, model, policy: csPolicy, fetchImpl }),
+      });
+      coldStart = primary.coldStart;
+      let data;
+      if (primary.ok) {
+        data = primary.data;
+      } else {
+        const res = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -311,9 +331,13 @@ export async function runTaskOnLocalAi({
           }),
           signal,
         });
+        if (!res.ok) {
+          const wakeNote =
+            coldStart?.coldStartDetected && !coldStart.wakeOk ? ` (model wake-up failed: ${coldStart.wakeError})` : '';
+          throw new Error(`Local AI server returned HTTP ${res.status}${wakeNote}`);
+        }
+        data = await res.json();
       }
-      if (!res.ok) throw new Error(`Local AI server returned HTTP ${res.status}`);
-      const data = await res.json();
       const first = data?.choices?.[0];
       outputText = String(first?.text ?? first?.message?.content ?? '').trim();
     }
@@ -338,6 +362,7 @@ export async function runTaskOnLocalAi({
       task: completed.task,
       workItem: completed.workItem,
       unlockedTasks: completed.unlockedTasks,
+      coldStart,
     };
   } catch (err) {
     // Restore task cleanly to assigned so user can retry or move it

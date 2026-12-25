@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createHub, deepRedact, isSecretKey, sanitizeUrl } from '../src/hub.mjs';
+import { APP_VERSION, createHub, deepRedact, isSecretKey, sanitizeUrl } from '../src/hub.mjs';
 import { handleMcpRequest, MCP_TOOLS } from '../src/mcp.mjs';
 import {
   classifyTaskForTier,
@@ -490,7 +490,7 @@ test('v0.5.0 REST: /api/ledger, /api/budget, /api/route/recommend, /api/export r
     assert.doesNotMatch(exportText, /api_key/);
     const snapshot = JSON.parse(exportText);
     assert.equal(snapshot.format, 'agentrelay-config');
-    assert.equal(snapshot.appVersion, '0.5.0');
+    assert.equal(snapshot.appVersion, APP_VERSION);
     assert.equal(snapshot.secretsRedacted, true);
     assert.ok(snapshot.redactedCount >= 2);
     assert.equal(snapshot.budgets.dailyCapUsd, 2.5);

@@ -26,8 +26,16 @@ import {
   resolveEstimatedUsagePct,
 } from './router.mjs';
 import { normalizeScope, scopesOverlap } from './scope.mjs';
+import { buildTierReport, formatTierReportMarkdown } from './analytics.mjs';
+import {
+  DEFAULT_COLD_START_POLICY,
+  DEFAULT_PRIVACY_POLICY,
+  normalizeColdStartPolicy,
+  normalizePrivacyPolicy,
+  resolveDenyDataCollection,
+} from './providers.mjs';
 
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.6.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -2984,7 +2992,91 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       byTier,
       recent,
       budget: getBudgetStatus(),
+      // v0.6.0 — per-tier cost & savings analytics (local_free / low_cost_overflow / primary_cloud)
+      tierReport: buildTierReport({
+        byTier,
+        days: span,
+        since,
+        workspace: wsFilter || 'all',
+        generatedAt: nowIso(now()),
+      }),
     };
+  }
+
+  /* ======================================================================= */
+  /* v0.6.0 — ZDR privacy guard, local cold-start policy, per-tier report     */
+  /* ======================================================================= */
+
+  function getTierReport({ days = 30, workspace } = {}) {
+    return getSavingsSummary({ days, workspace, limit: 1 }).tierReport;
+  }
+
+  function getTierReportMarkdown(opts = {}) {
+    return formatTierReportMarkdown(getTierReport(opts));
+  }
+
+  function getPrivacyPolicy() {
+    const stored = getSetting('privacy', {});
+    try {
+      return normalizePrivacyPolicy(stored, DEFAULT_PRIVACY_POLICY);
+    } catch {
+      // Corrupt stored value: fall back to the safe default (ZDR on)
+      return normalizePrivacyPolicy({}, DEFAULT_PRIVACY_POLICY);
+    }
+  }
+
+  function setPrivacyPolicy(patch = {}) {
+    const next = normalizePrivacyPolicy(patch, getPrivacyPolicy());
+    putSetting('privacy', next);
+    logEvent(
+      'privacy_updated',
+      'user',
+      DEFAULT_WORKSPACE,
+      `Zero Data Retention guard ${next.denyDataCollection ? 'ON' : 'OFF'} for ${next.zdrTiers.join(', ') || 'no'} route(s)${
+        Object.keys(next.agentOverrides).length ? ` (${Object.keys(next.agentOverrides).length} per-AI override(s))` : ''
+      }`,
+      next
+    );
+    return { privacy: next };
+  }
+
+  function setAgentZdr({ agentId, denyDataCollection = null } = {}) {
+    const id = normalizeAgentId(agentId);
+    return setPrivacyPolicy({ agentOverrides: { [id]: denyDataCollection } });
+  }
+
+  function resolveAgentZdr({ agentId, override } = {}) {
+    const row = agentId ? db.prepare('SELECT * FROM agents WHERE id = ?').get(String(agentId).trim()) : null;
+    const agent = row ? formatAgent(row) : agentId ? { id: String(agentId).trim() } : null;
+    return resolveDenyDataCollection({ agent, policy: getPrivacyPolicy(), override });
+  }
+
+  function getColdStartPolicy() {
+    const stored = getSetting('cold_start', {});
+    try {
+      return normalizeColdStartPolicy(stored, DEFAULT_COLD_START_POLICY);
+    } catch {
+      return normalizeColdStartPolicy({}, DEFAULT_COLD_START_POLICY);
+    }
+  }
+
+  function setColdStartPolicy(patch = {}) {
+    const next =
+      patch && patch.reset === true
+        ? normalizeColdStartPolicy({}, DEFAULT_COLD_START_POLICY)
+        : normalizeColdStartPolicy(
+            Object.fromEntries(Object.entries(patch || {}).filter(([k]) => k !== 'reset')),
+            getColdStartPolicy()
+          );
+    putSetting('cold_start', next);
+    logEvent(
+      'cold_start_updated',
+      'user',
+      DEFAULT_WORKSPACE,
+      `Local cold-start wake-up ${next.enabled ? `ON (POST ${next.wakeEndpoint}, max 1 wake-up per request)` : 'OFF'}`,
+      next
+    );
+    return { coldStart: next };
   }
 
   function exportConfig() {
@@ -3021,6 +3113,9 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         agents,
         budgets: getBudget(),
         routingRules: getRoutingRules(),
+        // v0.6.0
+        privacy: getPrivacyPolicy(),
+        coldStart: getColdStartPolicy(),
       },
       counter
     );
@@ -3070,7 +3165,9 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const hasAgents = snapshot.agents !== undefined;
     const hasBudgets = snapshot.budgets !== undefined;
     const hasRules = snapshot.routingRules !== undefined;
-    if (!hasAgents && !hasBudgets && !hasRules) {
+    const hasPrivacy = snapshot.privacy !== undefined;
+    const hasColdStart = snapshot.coldStart !== undefined;
+    if (!hasAgents && !hasBudgets && !hasRules && !hasPrivacy && !hasColdStart) {
       errors.push('Snapshot has nothing to import (expected agents, budgets, or routingRules)');
     }
     if (hasAgents && !Array.isArray(snapshot.agents)) {
@@ -3173,10 +3270,43 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       }
     }
 
+    let privacyPlan = null;
+    if (hasPrivacy) {
+      try {
+        const rawPrivacy =
+          snapshot.privacy && typeof snapshot.privacy === 'object' && !Array.isArray(snapshot.privacy)
+            ? { ...snapshot.privacy }
+            : snapshot.privacy;
+        if (rawPrivacy?.agentOverrides && typeof rawPrivacy.agentOverrides === 'object') {
+          rawPrivacy.agentOverrides = Object.fromEntries(
+            Object.entries(rawPrivacy.agentOverrides).filter(([k, v]) => {
+              if (v !== REDACTED) return true;
+              warnings.push(`privacy.agentOverrides.${k} was redacted in the backup; keeping the current setting`);
+              return false;
+            })
+          );
+        }
+        privacyPlan = normalizePrivacyPolicy(rawPrivacy, getPrivacyPolicy());
+      } catch (err) {
+        errors.push(err.message);
+      }
+    }
+
+    let coldStartPlan = null;
+    if (hasColdStart) {
+      try {
+        coldStartPlan = normalizeColdStartPolicy(snapshot.coldStart, getColdStartPolicy());
+      } catch (err) {
+        errors.push(err.message);
+      }
+    }
+
     const plan = {
       agents: agentPlan.map((p) => ({ id: p.agent.id, action: p.action, tier: p.agent.routingTier ?? null })),
       budgets: budgetPlan,
       routingRules: rulesPlan,
+      privacy: privacyPlan,
+      coldStart: coldStartPlan,
       summary: {
         create: agentPlan.filter((p) => p.action === 'create').length,
         update: agentPlan.filter((p) => p.action === 'update').length,
@@ -3243,6 +3373,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       }
       if (budgetPlan) putSetting('budget', budgetPlan);
       if (rulesPlan) putSetting('routing_rules', rulesPlan);
+      if (privacyPlan) putSetting('privacy', privacyPlan);
+      if (coldStartPlan) putSetting('cold_start', coldStartPlan);
       logEvent(
         'config_imported',
         'user',
@@ -3303,5 +3435,14 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getSavingsSummary,
     exportConfig,
     importConfig,
+    // v0.6.0
+    getTierReport,
+    getTierReportMarkdown,
+    getPrivacyPolicy,
+    setPrivacyPolicy,
+    setAgentZdr,
+    resolveAgentZdr,
+    getColdStartPolicy,
+    setColdStartPolicy,
   };
 }
