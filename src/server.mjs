@@ -17,6 +17,59 @@ const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
 const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'agentrelay.mjs');
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 const SESSION_COOKIE_NAME = 'agentrelay_session';
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const BASE_SECURITY_HEADERS = Object.freeze({
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+});
+const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+const HTML_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://unpkg.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function isLoopbackHost(hostValue) {
+  const h = String(hostValue || '').trim().toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+}
+
+function isAllowedLoopbackHostHeader(hostHeader) {
+  if (typeof hostHeader !== 'string') return false;
+  const trimmed = hostHeader.trim().toLowerCase();
+  const match = trimmed.match(/^(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/);
+  if (!match) return false;
+  if (match[2] !== undefined) {
+    const portNum = Number(match[2]);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+  }
+  return true;
+}
+
+function isSameOriginHeader(originHeader, hostHeader) {
+  const originStr = String(originHeader || '').trim();
+  const expectedHost = String(hostHeader || '').trim().toLowerCase();
+  if (!originStr || originStr === 'null' || !expectedHost) return false;
+  try {
+    const parsed = new URL(originStr);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const normalizedExpected =
+      parsed.protocol === 'http:'
+        ? expectedHost.replace(/:80$/, '')
+        : expectedHost.replace(/:443$/, '');
+    return parsed.host.toLowerCase() === normalizedExpected;
+  } catch {
+    return false;
+  }
+}
 
 function safeEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
@@ -92,6 +145,7 @@ export async function startServer({
 } = {}) {
   const sseClients = new Set();
   let lastBroadcastVersion = hub.getStateVersion();
+  const boundToLoopback = isLoopbackHost(host);
   const authPassword = typeof password === 'string' && password.length > 0 ? password : '';
   const sessionSecret = crypto.randomBytes(32);
   const expectedToken = authPassword
@@ -146,29 +200,76 @@ export async function startServer({
 
   const server = http.createServer(async (req, res) => {
     try {
+      for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) {
+        res.setHeader(k, v);
+      }
+      res.setHeader('Content-Security-Policy', API_CSP);
+
+      // DNS rebinding protection: when bound to loopback, reject non-loopback Host headers
+      if (boundToLoopback && !isAllowedLoopbackHostHeader(req.headers.host)) {
+        sendJson(res, 403, { error: 'Forbidden: invalid Host header for loopback server' });
+        return;
+      }
+
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       const pathname = url.pathname;
-      const method = req.method || 'GET';
+      const method = (req.method || 'GET').toUpperCase();
+
+      // Localhost / browser CSRF defenses on mutating /api/* routes
+      if (pathname.startsWith('/api/') && MUTATING_METHODS.has(method)) {
+        const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+        if (secFetchSite && secFetchSite !== 'same-origin') {
+          sendJson(res, 403, { error: 'Forbidden: cross-site request rejected' });
+          return;
+        }
+        if (req.headers.origin !== undefined && !isSameOriginHeader(req.headers.origin, req.headers.host)) {
+          sendJson(res, 403, { error: 'Forbidden: cross-origin request rejected' });
+          return;
+        }
+        const rawContentType = String(req.headers['content-type'] || '').trim();
+        const mediaType = rawContentType.split(';')[0].trim().toLowerCase();
+        const contentLength = Number(req.headers['content-length'] || 0);
+        const hasBody =
+          (Number.isFinite(contentLength) && contentLength > 0) || Boolean(req.headers['transfer-encoding']);
+        if (mediaType) {
+          if (mediaType !== 'application/json') {
+            sendJson(res, 415, { error: 'Unsupported Media Type: expected application/json' });
+            return;
+          }
+        } else if (hasBody) {
+          sendJson(res, 415, { error: 'Unsupported Media Type: Content-Type application/json is required' });
+          return;
+        }
+      }
 
       // Dashboard HTML
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         const html = fs.readFileSync(DASHBOARD_PATH, 'utf8');
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
+          'Content-Security-Policy': HTML_CSP,
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
         res.end(html);
         return;
       }
 
-      // Health check (always public; indicates whether auth is enabled)
+      // Health check (always public; indicates whether auth is enabled; strips filesystem paths when locked)
       if (method === 'GET' && pathname === '/api/health') {
-        sendJson(res, 200, {
+        const authenticated = isAuthorized(req);
+        const payload = {
           ok: true,
           service: 'agentrelay',
-          dbPath: hub.dbPath,
-          cliPath: CLI_PATH,
           authRequired: Boolean(authPassword),
-          authenticated: isAuthorized(req),
+          authenticated,
           version: hub.getStateVersion(),
-        });
+        };
+        if (!authPassword || authenticated) {
+          payload.dbPath = hub.dbPath;
+          payload.cliPath = CLI_PATH;
+        }
+        sendJson(res, 200, payload);
         return;
       }
 

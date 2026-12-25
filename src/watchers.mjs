@@ -4,6 +4,7 @@
  * online/offline status + unlimited free quota into AgentRelay.
  */
 
+import net from 'node:net';
 import { DEFAULT_COLD_START_POLICY, normalizeColdStartPolicy, wakeLocalModel, withColdStartRetry } from './providers.mjs';
 
 function normalizeBaseUrl(rawUrl) {
@@ -12,14 +13,36 @@ function normalizeBaseUrl(rawUrl) {
   return clean.replace(/\/(v1\/models|api\/tags|v1\/completions|v1\/chat\/completions|api\/generate)$/i, '');
 }
 
-function isAllowedLocalUrl(rawUrl) {
+const MDNS_LOCAL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.local$/;
+
+export function isAllowedLocalUrl(rawUrl) {
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(String(rawUrl || ''));
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    const h = parsed.hostname.toLowerCase();
-    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
-    if (h.startsWith('192.168.') || h.startsWith('10.') || h.endsWith('.local')) return true;
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return true;
+    const rawHost = parsed.hostname.toLowerCase();
+    const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+    if (!host) return false;
+
+    const ipVersion = net.isIP(host);
+    if (ipVersion === 4) {
+      const parts = host.split('.').map(Number);
+      if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+      // Loopback 127.0.0.0/8
+      if (parts[0] === 127) return true;
+      // RFC1918 private networks: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+      // (Explicitly excludes 169.254.0.0/16 link-local / cloud metadata, 0.0.0.0/8, etc.)
+      if (parts[0] === 10) return true;
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+      if (parts[0] === 192 && parts[1] === 168) return true;
+      return false;
+    }
+    if (ipVersion === 6) {
+      // Only exact IPv6 loopback (rejects IPv4-mapped ::ffff:..., link-local fe80::..., etc.)
+      return host === '::1';
+    }
+    // Hostname (not an IP literal): allow only exact "localhost" or valid "*.local" mDNS names
+    if (host === 'localhost') return true;
+    if (MDNS_LOCAL_RE.test(host)) return true;
     return false;
   } catch {
     return false;
@@ -59,11 +82,15 @@ export async function probeLocalProvider({
 } = {}) {
   if (!hub) throw new Error('hub instance is required');
   const endpoint = normalizeModelsEndpoint(url, provider);
+  if (!isAllowedLocalUrl(endpoint)) {
+    throw new Error(`Local AI URL "${url}" must be a localhost or private LAN address.`);
+  }
   const displayName = name || (provider === 'ollama' ? 'Local Ollama' : 'Local LM Studio');
 
   try {
     const res = await fetchImpl(endpoint, {
       method: 'GET',
+      redirect: 'error',
       signal: AbortSignal.timeout(Math.max(500, Number(timeoutMs) || 3000)),
     });
 
@@ -145,17 +172,22 @@ export async function scanLocalProviders({
     const host = String(process.env.LMSTUDIO_HOST).trim();
     const port = String(process.env.LMSTUDIO_PORT || '1234').trim();
     const envUrl = host.startsWith('http') ? host : `http://${host}:${port}`;
-    candidates.push({
-      url: envUrl,
-      provider: 'lm-studio',
-      agentId: 'local-lm-studio-lan',
-      name: 'Local AI (LM Studio LAN)',
-    });
+    if (isAllowedLocalUrl(envUrl)) {
+      candidates.push({
+        url: envUrl,
+        provider: 'lm-studio',
+        agentId: 'local-lm-studio-lan',
+        name: 'Local AI (LM Studio LAN)',
+      });
+    }
   }
 
   for (const raw of customUrls || []) {
     const clean = String(raw || '').trim();
     if (!clean) continue;
+    if (!isAllowedLocalUrl(clean)) {
+      throw new Error(`Local AI URL "${clean}" must be a localhost or private LAN address.`);
+    }
     const isOllama = clean.includes(':11434') || clean.includes('/api/tags');
     candidates.push({
       url: clean,
@@ -177,9 +209,13 @@ export async function scanLocalProviders({
   const settled = await Promise.all(
     uniqueCandidates.map(async (c) => {
       const endpoint = normalizeModelsEndpoint(c.url, c.provider);
+      if (!isAllowedLocalUrl(endpoint)) {
+        return { ...c, endpoint, online: false, models: [], error: 'URL must be a localhost or private LAN address' };
+      }
       try {
         const res = await fetchImpl(endpoint, {
           method: 'GET',
+          redirect: 'error',
           signal: AbortSignal.timeout(Math.max(400, Number(timeoutMs) || 900)),
         });
         if (!res.ok) return { ...c, endpoint, online: false, models: [], error: `HTTP ${res.status}` };
@@ -290,6 +326,7 @@ export async function runTaskOnLocalAi({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: model || 'llama3.2', prompt, stream: false }),
+        redirect: 'error',
         signal,
       });
       if (!res.ok) throw new Error(`Local Ollama returned HTTP ${res.status}`);
@@ -311,6 +348,7 @@ export async function runTaskOnLocalAi({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: completionsBody,
+            redirect: 'error',
             signal,
           }),
         wake: () => wakeLocalModel({ baseUrl, model, policy: csPolicy, fetchImpl }),
@@ -329,6 +367,7 @@ export async function runTaskOnLocalAi({
             max_tokens: 800,
             temperature: 0.3,
           }),
+          redirect: 'error',
           signal,
         });
         if (!res.ok) {

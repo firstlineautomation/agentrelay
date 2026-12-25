@@ -2092,7 +2092,7 @@
       const wrap = document.getElementById('taskTemplateChips');
       if (!wrap) return;
       wrap.innerHTML = TASK_TEMPLATES.map(
-        (tpl) => `<button type="button" class="template-btn" data-tpl="${esc(tpl.id)}" aria-pressed="false" onclick="applyTaskTemplate('${esc(tpl.id)}')">${esc(tpl.label)}</button>`
+        (tpl) => `<button type="button" class="template-btn" data-action="apply-task-template" data-tpl="${esc(tpl.id)}" aria-pressed="false">${esc(tpl.label)}</button>`
       ).join('');
     }
 
@@ -2512,16 +2512,16 @@
                     <div class="agent-sub" id="wizScanStatus">Checks LM Studio (1234/1235) and Ollama (11434) automatically</div>
                   </div>
                 </div>
-                <button type="button" class="btn-primary" onclick="runLocalScan('wizScanStatus')">Scan this computer</button>
+                <button type="button" class="btn-primary" data-action="run-local-scan" data-status-el="wizScanStatus">Scan this computer</button>
               </div>
               <details class="adv-fold">
                 <summary>Or connect a different address / copy CLI command</summary>
                 <div class="adv-fold-body">
                   <div class="inline-actions">
-                    <button type="button" class="btn-subtle" onclick="closeModal('setupDialog'); openModal('probeDialog');">Enter custom local URL</button>
-                    <button type="button" class="btn-link accent" onclick="copySnippet('${preId}', this)">Copy CLI command</button>
+                    <button type="button" class="btn-subtle" data-action="switch-modal" data-close-modal="setupDialog" data-open-modal="probeDialog">Enter custom local URL</button>
+                    <button type="button" class="btn-link accent" data-action="copy-snippet" data-target="${esc(preId)}">Copy CLI command</button>
                   </div>
-                  <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+                  <pre id="${esc(preId)}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
                 </div>
               </details>
             </div>
@@ -2545,8 +2545,8 @@
               <details class="adv-fold">
                 <summary>Optional: Codex CLI config snippet</summary>
                 <div class="adv-fold-body">
-                  <button type="button" class="btn-link accent" style="align-self:flex-start;" onclick="copySnippet('${preId}', this)">Copy snippet</button>
-                  <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+                  <button type="button" class="btn-link accent" style="align-self:flex-start;" data-action="copy-snippet" data-target="${esc(preId)}">Copy snippet</button>
+                  <pre id="${esc(preId)}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
                 </div>
               </details>
             </div>
@@ -2557,8 +2557,8 @@
         const actionBtn = canAutoConnect && item.autoConnectId
           ? isConnected
             ? '<span class="connect-status">Connected automatically</span>'
-            : `<button type="button" class="btn-primary" onclick="autoConnectSingle('${esc(item.autoConnectId)}', this)">Connect automatically</button>`
-          : `<button type="button" class="btn-link accent" onclick="copySnippet('${preId}', this)">Copy snippet</button>`;
+            : `<button type="button" class="btn-primary" data-action="auto-connect-single" data-tool-id="${esc(item.autoConnectId)}">Connect automatically</button>`
+          : `<button type="button" class="btn-link accent" data-action="copy-snippet" data-target="${esc(preId)}">Copy snippet</button>`;
 
         return `
           <div class="setup-snippet-card">
@@ -2576,8 +2576,8 @@
             <details class="adv-fold">
               <summary>Or copy manual setup snippet</summary>
               <div class="adv-fold-body">
-                <button type="button" class="btn-link accent" style="align-self:flex-start;" onclick="copySnippet('${preId}', this)">Copy snippet</button>
-                <pre id="${preId}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
+                <button type="button" class="btn-link accent" style="align-self:flex-start;" data-action="copy-snippet" data-target="${esc(preId)}">Copy snippet</button>
+                <pre id="${esc(preId)}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
               </div>
             </details>
           </div>
@@ -2959,6 +2959,14 @@
         errEl.style.display = 'none';
         showAuthGate(false);
         document.getElementById('logoutBtn').classList.remove('hidden');
+        try {
+          const hRes = await fetch('/api/health');
+          const hData = await hRes.json();
+          if (hData.cliPath) {
+            resolvedCliPath = hData.cliPath;
+            renderConnectSnippets();
+          }
+        } catch {}
         connectStream();
       } catch (err) {
         errEl.textContent = err.message;
@@ -3125,13 +3133,13 @@
       const alerts = [];
       for (const h of board.attention.needsHuman || []) {
         alerts.push(
-          `<li><span><strong>Needs your decision:</strong> "${esc(h.title)}" went through 3 review rounds.</span><button type="button" class="btn-link accent" onclick="openReviewModal('${esc(h.id)}', '${esc(h.title)}', '${esc(h.agentId)}', true)">Decide now</button></li>`
+          `<li><span><strong>Needs your decision:</strong> "${esc(h.title)}" went through 3 review rounds.</span><button type="button" class="btn-link accent" data-action="open-review-modal" data-work-id="${esc(h.id)}" data-title="${esc(h.title)}" data-agent-id="${esc(h.agentId)}" data-human-override="true">Decide now</button></li>`
         );
       }
       for (const a of lowAgents) {
         const aTasks = tasks.filter((t) => t.assignedAgentId === a.id && t.status !== 'done');
         alerts.push(
-          `<li><span><strong>${esc(a.name)}</strong> is almost out (${esc(Math.round(a.quotaRemainingPct))}% left)${aTasks.length ? ` with ${aTasks.length} task(s) assigned` : ''}.</span><button type="button" class="btn-link accent" onclick="offloadAgent('${esc(a.id)}')">Move its tasks</button></li>`
+          `<li><span><strong>${esc(a.name)}</strong> is almost out (${esc(Math.round(a.quotaRemainingPct))}% left)${aTasks.length ? ` with ${aTasks.length} task(s) assigned` : ''}.</span><button type="button" class="btn-link accent" data-action="offload-agent" data-agent-id="${esc(a.id)}">Move its tasks</button></li>`
         );
       }
       const attnEl = document.getElementById('simpleAttention');
@@ -3164,9 +3172,9 @@
           <div class="empty-state">
             <p><strong>Welcome to AgentRelay.</strong> Pick the AIs you use (ChatGPT, Claude, Gemini, Cursor, or a free local AI). Works in 1 click with desktop apps or right away with normal browser tabs.</p>
             <div class="inline-actions">
-              <button type="button" class="btn-primary" onclick="openSetupWizard()">Pick your AIs</button>
-              <button type="button" class="btn-subtle" onclick="loadDemo('everyday')">Try everyday sample</button>
-              <button type="button" class="btn-link" onclick="loadDemo('coding')">Try coding sample</button>
+              <button type="button" class="btn-primary" data-action="open-setup-wizard">Pick your AIs</button>
+              <button type="button" class="btn-subtle" data-action="load-demo" data-preset="everyday">Try everyday sample</button>
+              <button type="button" class="btn-link" data-action="load-demo" data-preset="coding">Try coding sample</button>
             </div>
           </div>
         `;
@@ -3179,7 +3187,7 @@
           const statusWord = a.status === 'offline' || a.status === 'blocked' ? 'Paused' : 'Online';
           const subLabel = getFriendlyPlanLabel(a);
           return `
-            <button type="button" class="assistant-bay ${isLow ? 'low-quota' : ''} ${isSelected ? 'selected' : ''}" aria-pressed="${isSelected}" onclick="selectAgent('${esc(a.id)}')">
+            <button type="button" class="assistant-bay ${isLow ? 'low-quota' : ''} ${isSelected ? 'selected' : ''}" aria-pressed="${isSelected}" data-action="select-agent" data-agent-id="${esc(a.id)}">
               <div class="agent-head">
                 <div class="agent-identity">
                   <div class="provider-icon">${providerSvg(a.provider)}</div>
@@ -3226,22 +3234,22 @@
               </div>
             </div>
             <div class="inline-actions">
-              ${myTasks.length && bestTarget ? `<button type="button" class="${bucket === 'low' || isPaused ? 'btn-primary' : 'btn-subtle'}" onclick="offloadAgent('${esc(selected.id)}')">Move ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
-              <button type="button" class="btn-link" onclick="openEditAgentModal('${esc(selected.id)}')">Edit</button>
-              ${isPaused ? `<button type="button" class="btn-subtle" onclick="restoreAgent('${esc(selected.id)}')">Bring back online</button>` : `<button type="button" class="btn-link" onclick="checkoutAgent('${esc(selected.id)}')">Pause</button>`}
-              <button type="button" class="btn-link" onclick="selectAgent('${esc(selected.id)}')">Close</button>
+              ${myTasks.length && bestTarget ? `<button type="button" class="${bucket === 'low' || isPaused ? 'btn-primary' : 'btn-subtle'}" data-action="offload-agent" data-agent-id="${esc(selected.id)}">Move ${myTasks.length} task${myTasks.length === 1 ? '' : 's'} to ${esc(bestTarget.name)}</button>` : ''}
+              <button type="button" class="btn-link" data-action="open-edit-agent" data-agent-id="${esc(selected.id)}">Edit</button>
+              ${isPaused ? `<button type="button" class="btn-subtle" data-action="restore-agent" data-agent-id="${esc(selected.id)}">Bring back online</button>` : `<button type="button" class="btn-link" data-action="checkout-agent" data-agent-id="${esc(selected.id)}">Pause</button>`}
+              <button type="button" class="btn-link" data-action="select-agent" data-agent-id="${esc(selected.id)}">Close</button>
             </div>
           </div>
 
           <div class="usage-quick-bar">
             <span class="usage-quick-label">Leftover usage:</span>
             <div class="usage-level-group" role="group" aria-label="Quick leftover usage level">
-              <button type="button" class="lv-plenty" aria-pressed="${bucket === 'plenty'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'plenty')">Plenty</button>
-              <button type="button" class="lv-some" aria-pressed="${bucket === 'some'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'some')">Some</button>
-              <button type="button" class="lv-low" aria-pressed="${bucket === 'low'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'low')">Almost out</button>
-              <button type="button" class="lv-plenty" aria-pressed="${bucket === 'free'}" onclick="setQuickUsageLevel('${esc(selected.id)}', 'free')">Free local</button>
+              <button type="button" class="lv-plenty" aria-pressed="${bucket === 'plenty'}" data-action="set-quick-usage" data-agent-id="${esc(selected.id)}" data-level="plenty">Plenty</button>
+              <button type="button" class="lv-some" aria-pressed="${bucket === 'some'}" data-action="set-quick-usage" data-agent-id="${esc(selected.id)}" data-level="some">Some</button>
+              <button type="button" class="lv-low" aria-pressed="${bucket === 'low'}" data-action="set-quick-usage" data-agent-id="${esc(selected.id)}" data-level="low">Almost out</button>
+              <button type="button" class="lv-plenty" aria-pressed="${bucket === 'free'}" data-action="set-quick-usage" data-agent-id="${esc(selected.id)}" data-level="free">Free local</button>
             </div>
-            <button type="button" class="btn-link" onclick="openUsageModal('${esc(selected.id)}', '${esc(selected.name)}', '${esc(selected.quotaRemainingPct)}', '${esc(selected.quotaUnit)}', '${esc(selected.costTier)}')">Exact %</button>
+            <button type="button" class="btn-link" data-action="open-usage-modal" data-agent-id="${esc(selected.id)}" data-agent-name="${esc(selected.name)}" data-quota-pct="${esc(selected.quotaRemainingPct)}" data-quota-unit="${esc(selected.quotaUnit)}" data-cost-tier="${esc(selected.costTier)}">Exact %</button>
           </div>
 
           <div class="inspector-tasks">
@@ -3258,11 +3266,11 @@
                   <div class="row-meta">
                     <span>${esc(SIMPLE_STATUS[t.status] || t.status)}</span>
                     <span class="inline-actions">
-                      ${canRunLocal ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" onclick="runTaskLocalNow('${esc(t.id)}', '${esc(selected.id)}', this)">Run now (free)</button>` : ''}
-                      <button type="button" class="btn-link" onclick="copyTaskPrompt('${esc(t.id)}')">Copy instructions for AI</button>
-                      ${target ? `<button type="button" class="btn-link" onclick="moveTaskToAgent('${esc(t.id)}', '${esc(target.id)}', '${esc(target.name)}')">Move to ${esc(target.name)}</button>` : ''}
-                      <button type="button" class="btn-link accent" onclick="openFinishTaskModal('${esc(t.id)}')">Finish &amp; paste result</button>
-                      <button type="button" class="btn-link" onclick="deleteTaskItem('${esc(t.id)}')">Delete</button>
+                      ${canRunLocal ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" data-action="run-task-local" data-task-id="${esc(t.id)}" data-agent-id="${esc(selected.id)}">Run now (free)</button>` : ''}
+                      <button type="button" class="btn-link" data-action="copy-task-prompt" data-task-id="${esc(t.id)}">Copy instructions for AI</button>
+                      ${target ? `<button type="button" class="btn-link" data-action="move-task-to-agent" data-task-id="${esc(t.id)}" data-target-agent-id="${esc(target.id)}" data-target-name="${esc(target.name)}">Move to ${esc(target.name)}</button>` : ''}
+                      <button type="button" class="btn-link accent" data-action="open-finish-task" data-task-id="${esc(t.id)}">Finish &amp; paste result</button>
+                      <button type="button" class="btn-link" data-action="delete-task" data-task-id="${esc(t.id)}">Delete</button>
                     </span>
                   </div>
                 </div>
@@ -3270,7 +3278,7 @@
             }).join('') : `
               <div class="empty-state">
                 <p>${esc(selected.name)} has no tasks running right now.</p>
-                <button type="button" class="btn-subtle" onclick="openModal('taskDialog')">+ Add a task</button>
+                <button type="button" class="btn-subtle" data-action="open-modal" data-modal-id="taskDialog">+ Add a task</button>
               </div>
             `}
           </div>
@@ -3308,16 +3316,16 @@
               <div class="row-meta">
                 <span>${esc(getDifficultyLabel(t.complexity, freeLocal))}</span>
                 <span class="inline-actions">
-                  ${t.status !== 'done' && t.status !== 'waiting' && runnableLocalAgent ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" onclick="runTaskLocalNow('${esc(t.id)}', '${esc(runnableLocalAgent.id)}', this)">Run now (free)</button>` : ''}
-                  ${t.status !== 'done' ? `<button type="button" class="btn-link" onclick="copyTaskPrompt('${esc(t.id)}')">Copy instructions for AI</button>` : ''}
+                  ${t.status !== 'done' && t.status !== 'waiting' && runnableLocalAgent ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" data-action="run-task-local" data-task-id="${esc(t.id)}" data-agent-id="${esc(runnableLocalAgent.id)}">Run now (free)</button>` : ''}
+                  ${t.status !== 'done' ? `<button type="button" class="btn-link" data-action="copy-task-prompt" data-task-id="${esc(t.id)}">Copy instructions for AI</button>` : ''}
                   ${t.status !== 'done' && t.status !== 'waiting' && sortedAgents.length > 0 ? `
-                    <select class="reassign-select" aria-label="Choose AI for ${esc(t.title)}" onchange="reassignTask('${esc(t.id)}', this.value)">
+                    <select class="reassign-select" aria-label="Choose AI for ${esc(t.title)}" data-change-action="reassign-task" data-task-id="${esc(t.id)}">
                       <option value="">${t.assignedAgentId ? 'Switch AI...' : 'Assign to AI...'}</option>
                       ${sortedAgents.map((a) => `<option value="${esc(a.id)}" ${t.assignedAgentId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
                     </select>
                   ` : ''}
-                  ${t.status !== 'done' ? `<button type="button" class="btn-link accent" onclick="openFinishTaskModal('${esc(t.id)}')">Finish &amp; paste result</button>` : `<button type="button" class="btn-link" onclick="setTaskStatus('${esc(t.id)}', 'queued')">Re-open</button>`}
-                  <button type="button" class="btn-link" onclick="deleteTaskItem('${esc(t.id)}')">Delete</button>
+                  ${t.status !== 'done' ? `<button type="button" class="btn-link accent" data-action="open-finish-task" data-task-id="${esc(t.id)}">Finish &amp; paste result</button>` : `<button type="button" class="btn-link" data-action="set-task-status" data-task-id="${esc(t.id)}" data-status="queued">Re-open</button>`}
+                  <button type="button" class="btn-link" data-action="delete-task" data-task-id="${esc(t.id)}">Delete</button>
                 </span>
               </div>
             </article>
@@ -3346,7 +3354,7 @@
               ${gapCount ? `<div class="owner-bar">${esc(latestRev.reviewerName)} noted ${gapCount} item${gapCount === 1 ? '' : 's'} to double-check before approving.</div>` : ''}
               <div class="row-meta">
                 <span>Finished by <strong>${esc(w.agentName)}</strong> · ${esc(timeAgo(w.updatedAt))}</span>
-                <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}', ${w.status === 'needs_human'})">Review / Approve</button>
+                <button type="button" class="btn-link accent" data-action="open-review-modal" data-work-id="${esc(w.id)}" data-title="${esc(w.title)}" data-agent-id="${esc(w.agentId)}" data-human-override="${w.status === 'needs_human' ? 'true' : 'false'}">Review / Approve</button>
               </div>
             </article>
           `;
@@ -3397,8 +3405,8 @@
               <div class="row-meta tabular">
                 <span>${esc(w.agentName)} · <span class="mono">${esc(w.id)}</span> · ${esc(timeAgo(w.updatedAt))}</span>
                 <span class="inline-actions">
-                  <button type="button" class="btn-link" onclick="openReviewExport('${esc(w.id)}')">Export review.md</button>
-                  <button type="button" class="btn-link accent" onclick="openReviewModal('${esc(w.id)}', '${esc(w.title)}', '${esc(w.agentId)}', ${w.status === 'needs_human'})">Review</button>
+                  <button type="button" class="btn-link" data-action="open-review-export" data-work-id="${esc(w.id)}">Export review.md</button>
+                  <button type="button" class="btn-link accent" data-action="open-review-modal" data-work-id="${esc(w.id)}" data-title="${esc(w.title)}" data-agent-id="${esc(w.agentId)}" data-human-override="${w.status === 'needs_human' ? 'true' : 'false'}">Review</button>
                 </span>
               </div>
             </article>
@@ -3421,9 +3429,9 @@
                 <div class="row-meta">
                   <span>Role: ${esc(a.role)} · Tier: ${esc(a.costTier)}</span>
                   <span class="inline-actions">
-                    ${isDown ? `<button type="button" class="btn-link accent" onclick="restoreAgent('${esc(a.id)}')">Check back in</button>` : ''}
-                    ${!isDown && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" onclick="triggerRateLimit('${esc(a.id)}')">Simulate 429</button>` : ''}
-                    <button type="button" class="btn-link" onclick="openUsageModal('${esc(a.id)}', '${esc(a.name)}', '${esc(a.quotaRemainingPct)}', '${esc(a.quotaUnit)}', '${esc(a.costTier)}')">Edit usage</button>
+                    ${isDown ? `<button type="button" class="btn-link accent" data-action="restore-agent" data-agent-id="${esc(a.id)}">Check back in</button>` : ''}
+                    ${!isDown && a.quotaUnit !== 'unlimited' ? `<button type="button" class="btn-link accent" data-action="trigger-rate-limit" data-agent-id="${esc(a.id)}">Simulate 429</button>` : ''}
+                    <button type="button" class="btn-link" data-action="open-usage-modal" data-agent-id="${esc(a.id)}" data-agent-name="${esc(a.name)}" data-quota-pct="${esc(a.quotaRemainingPct)}" data-quota-unit="${esc(a.quotaUnit)}" data-cost-tier="${esc(a.costTier)}">Edit usage</button>
                   </span>
                 </div>
               </article>
@@ -3438,7 +3446,7 @@
             <article class="ledger-row">
               <div class="row-top">
                 <span class="mono" style="font-weight:500;">${esc(c.scope)}</span>
-                <button type="button" class="btn-link" onclick="releaseClaim('${esc(c.id)}')">Release</button>
+                <button type="button" class="btn-link" data-action="release-claim" data-claim-id="${esc(c.id)}">Release</button>
               </div>
               ${c.reason ? `<p class="row-body">${esc(c.reason)}</p>` : ''}
               <div class="row-meta tabular">
@@ -4032,6 +4040,49 @@
       if (!document.getElementById('authGate').classList.contains('hidden')) return;
       e.preventDefault();
       openModal('taskDialog');
+    });
+
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      if (action === 'apply-task-template') applyTaskTemplate(el.dataset.tpl);
+      else if (action === 'run-local-scan') runLocalScan(el.dataset.statusEl);
+      else if (action === 'switch-modal') {
+        if (el.dataset.closeModal) closeModal(el.dataset.closeModal);
+        if (el.dataset.openModal) openModal(el.dataset.openModal);
+      } else if (action === 'copy-snippet') copySnippet(el.dataset.target, el);
+      else if (action === 'auto-connect-single') autoConnectSingle(el.dataset.toolId, el);
+      else if (action === 'open-setup-wizard') openSetupWizard();
+      else if (action === 'load-demo') loadDemo(el.dataset.preset || 'coding');
+      else if (action === 'open-modal') openModal(el.dataset.modalId);
+      else if (action === 'select-agent') selectAgent(el.dataset.agentId);
+      else if (action === 'offload-agent') offloadAgent(el.dataset.agentId);
+      else if (action === 'open-edit-agent') openEditAgentModal(el.dataset.agentId);
+      else if (action === 'restore-agent') restoreAgent(el.dataset.agentId);
+      else if (action === 'checkout-agent') checkoutAgent(el.dataset.agentId);
+      else if (action === 'set-quick-usage') setQuickUsageLevel(el.dataset.agentId, el.dataset.level);
+      else if (action === 'open-usage-modal') {
+        openUsageModal(el.dataset.agentId, el.dataset.agentName, el.dataset.quotaPct, el.dataset.quotaUnit, el.dataset.costTier);
+      } else if (action === 'run-task-local') runTaskLocalNow(el.dataset.taskId, el.dataset.agentId, el);
+      else if (action === 'copy-task-prompt') copyTaskPrompt(el.dataset.taskId);
+      else if (action === 'move-task-to-agent') moveTaskToAgent(el.dataset.taskId, el.dataset.targetAgentId, el.dataset.targetName);
+      else if (action === 'open-finish-task') openFinishTaskModal(el.dataset.taskId);
+      else if (action === 'set-task-status') setTaskStatus(el.dataset.taskId, el.dataset.status);
+      else if (action === 'delete-task') deleteTaskItem(el.dataset.taskId);
+      else if (action === 'open-review-modal') {
+        openReviewModal(el.dataset.workId, el.dataset.title, el.dataset.agentId, el.dataset.humanOverride === 'true');
+      } else if (action === 'open-review-export') openReviewExport(el.dataset.workId);
+      else if (action === 'trigger-rate-limit') triggerRateLimit(el.dataset.agentId);
+      else if (action === 'release-claim') releaseClaim(el.dataset.claimId);
+    });
+
+    document.addEventListener('change', (e) => {
+      const el = e.target.closest('[data-change-action]');
+      if (!el) return;
+      if (el.dataset.changeAction === 'reassign-task') {
+        reassignTask(el.dataset.taskId, el.value);
+      }
     });
 
     initDesktopAlerts();

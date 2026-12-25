@@ -477,15 +477,16 @@ test('v0.7.0 dashboard: password-protected board keeps privacy & report endpoint
 
 test('v0.7.0 version is bumped consistently (package.json, APP_VERSION, MCP serverInfo, export, README)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.7.0');
-  assert.equal(APP_VERSION, '0.7.0');
+  const [major, minor] = pkg.version.split('.').map(Number);
+  assert.ok(major > 0 || minor >= 7, `version ${pkg.version} is at least 0.7.0`);
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {}, 'still zero runtime dependencies');
 
   const hub = createHub({ dbPath: ':memory:' });
   try {
     const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    assert.equal(init.result.serverInfo.version, '0.7.0');
-    assert.equal(hub.exportConfig().appVersion, '0.7.0');
+    assert.equal(init.result.serverInfo.version, pkg.version);
+    assert.equal(hub.exportConfig().appVersion, pkg.version);
   } finally {
     hub.close();
   }

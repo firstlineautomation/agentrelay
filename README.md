@@ -22,6 +22,19 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v0.7.1
+
+Security hardening release — still **zero runtime dependencies** and 100% backwards compatible with existing v0.7.0 CLI commands, REST routes, MCP tools, and SQLite databases.
+
+- **Stored XSS Elimination (Dashboard)** — Replaced every dynamic inline `onclick` / `onchange` interpolation in `src/ui/index.html` with HTML-escaped `data-*` attributes and delegated event listeners.
+- **Localhost CSRF & DNS Rebinding Protection** — Loopback-bound servers reject non-loopback `Host` headers (`403`). Mutating `/api/*` requests (`POST`/`PUT`/`PATCH`/`DELETE`) verify `Origin` and `Sec-Fetch-Site` (`same-origin` or absent) and reject simple-CORS Content-Types (`text/plain`, `application/x-www-form-urlencoded`, `multipart/form-data`) with `415`.
+- **Baseline Security Headers & Health Redaction** — All responses carry `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. When `--password` / `AGENTRELAY_PASSWORD` is enabled, unauthenticated `GET /api/health` responses omit `dbPath` and `cliPath`.
+- **Strict SSRF Guard for Local AI Watchers** — Rewrote `isAllowedLocalUrl()` using `net.isIP()` to reject spoofed domains (`192.168.attacker.com`, `10.evil.com`), link-local/cloud metadata (`169.254.0.0/16`), and IPv4-mapped IPv6 addresses, enforced across `probeLocalProvider`, `scanLocalProviders`, and `runTaskOnLocalAi` with `redirect: 'error'` on local fetches.
+- **OS Command Injection Hardening** — Generated `.git/hooks/pre-commit` hooks (`src/hooks.mjs`) and desktop launcher scripts (`src/autoconnect.mjs`) now POSIX single-quote all interpolated paths and workspace names and reject NUL/CR/LF control characters.
+- **ReDoS Guard for Cold-Start Patterns** — `coldStart.patterns` validation (`src/providers.mjs`) rejects backreferences, lookarounds, nested quantifiers, and other catastrophic regexes, and bounds matched error text length.
+
+---
+
 ## What's new in v0.7.0
 
 Still **zero runtime dependencies**, and fully backwards compatible with every v0.6 CLI command, REST route, MCP tool, and database.

@@ -35,7 +35,7 @@ import {
   resolveDenyDataCollection,
 } from './providers.mjs';
 
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.7.1';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 

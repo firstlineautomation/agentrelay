@@ -118,11 +118,30 @@ export function autoConnectTool({ toolId, cliPath, homeDir = os.homedir() } = {}
   };
 }
 
+function posixSingleQuote(value, label = 'value') {
+  const str = String(value ?? '');
+  if (/[\0\r\n]/.test(str)) {
+    throw new Error(`Invalid ${label}: control characters (NUL/CR/LF) are not allowed.`);
+  }
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
 export function buildLauncherScript({ cliPath, port = 4310, platform = process.platform } = {}) {
-  const safePort = Number(port) || 4310;
-  const resolvedCli = path.resolve(cliPath || '');
+  const parsedPort = Number(port);
+  const safePort = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 4310;
+  const rawCli = String(cliPath || '');
+  if (/[\0\r\n]/.test(rawCli)) {
+    throw new Error('Invalid cliPath: control characters (NUL/CR/LF) are not allowed.');
+  }
+  const resolvedCli = path.resolve(rawCli);
+  if (/[\0\r\n]/.test(resolvedCli)) {
+    throw new Error('Invalid cliPath: control characters (NUL/CR/LF) are not allowed.');
+  }
   if (platform === 'win32') {
     const winCli = resolvedCli.replace(/\//g, '\\');
+    if (/["%&|<>^!]/.test(winCli)) {
+      throw new Error('Invalid cliPath for Windows batch launcher: unsafe shell metacharacters are not allowed.');
+    }
     return {
       filename: 'AgentRelay.bat',
       platform: 'win32',
@@ -137,14 +156,15 @@ export function buildLauncherScript({ cliPath, port = 4310, platform = process.p
     };
   }
   const unixCli = resolvedCli.replace(/\\/g, '/');
+  const quotedCli = posixSingleQuote(unixCli, 'cliPath');
   const filename = platform === 'darwin' ? 'AgentRelay.command' : 'AgentRelay.sh';
   return {
     filename,
     platform,
     content: [
       '#!/usr/bin/env bash',
-      `echo "Starting AgentRelay on http://127.0.0.1:${safePort} ..."`,
-      `node "${unixCli}" --port ${safePort}`,
+      `echo 'Starting AgentRelay on http://127.0.0.1:${safePort} ...'`,
+      `node ${quotedCli} --port ${safePort}`,
       '',
     ].join('\n'),
   };

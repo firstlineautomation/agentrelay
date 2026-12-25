@@ -267,6 +267,123 @@ export const DEFAULT_COLD_START_POLICY = Object.freeze({
   wakeTimeoutMs: 90000,
 });
 
+const MAX_PATTERN_MESSAGE_CHARS = 4096;
+
+/**
+ * Static linear-time ReDoS guard for user-supplied regex patterns.
+ * Rejects backreferences, lookarounds, nested/repeated quantifiers inside
+ * quantified groups, alternations inside quantified groups, huge repetition
+ * bounds, and excessive unbounded quantifiers.
+ */
+export function isSafeRegexPattern(src) {
+  if (typeof src !== 'string' || !src || src.length > 200) return false;
+  let inClass = false;
+  let unboundedCount = 0;
+  // Stack of open groups: { hasQuantifier: boolean, hasAlternation: boolean }
+  const groupStack = [];
+
+  const readQuantifier = (idx) => {
+    const ch = src[idx];
+    if (ch === '*') return { end: idx + 1, repeating: true, unbounded: true, valid: true };
+    if (ch === '+') return { end: idx + 1, repeating: true, unbounded: true, valid: true };
+    if (ch === '?') return { end: idx + 1, repeating: false, unbounded: false, valid: true };
+    if (ch === '{') {
+      const rest = src.slice(idx);
+      const m = rest.match(/^\{(\d+)(?:,(\d*))?\}/);
+      if (m) {
+        const min = Number(m[1]);
+        const hasComma = rest[m[1].length + 1] === ',';
+        const max = !hasComma ? min : m[2] === '' ? Infinity : Number(m[2]);
+        if (min > 100 || (Number.isFinite(max) && max > 100)) {
+          return { end: idx + m[0].length, repeating: true, unbounded: true, valid: false };
+        }
+        return {
+          end: idx + m[0].length,
+          repeating: max > 1,
+          unbounded: !Number.isFinite(max),
+          valid: true,
+        };
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\') {
+      const next = src[i + 1];
+      if (!next) return false;
+      // Reject backreferences (\1..\9, \k<name>) outside character classes
+      if (!inClass && ((next >= '1' && next <= '9') || next === 'k')) return false;
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      // Reject lookarounds (?=...), (?!...), (?<=...), (?<!...)
+      if (src[i + 1] === '?') {
+        const c2 = src[i + 2];
+        if (c2 === '=' || c2 === '!') return false;
+        if (c2 === '<' && (src[i + 3] === '=' || src[i + 3] === '!')) return false;
+      }
+      groupStack.push({ hasQuantifier: false, hasAlternation: false });
+      continue;
+    }
+    if (ch === '|') {
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1].hasAlternation = true;
+      }
+      continue;
+    }
+    if (ch === ')') {
+      const closed = groupStack.pop();
+      if (!closed) return false;
+      const q = readQuantifier(i + 1);
+      if (q) {
+        if (!q.valid) return false;
+        if (q.repeating && (closed.hasQuantifier || closed.hasAlternation)) return false;
+        if (q.unbounded) {
+          unboundedCount++;
+          if (unboundedCount > 2) return false;
+        }
+        if (groupStack.length > 0) {
+          groupStack[groupStack.length - 1].hasQuantifier = true;
+        }
+        i = q.end - 1;
+        // Skip optional lazy modifier '?'
+        if (src[i + 1] === '?') i++;
+      } else if (groupStack.length > 0) {
+        if (closed.hasQuantifier) groupStack[groupStack.length - 1].hasQuantifier = true;
+        if (closed.hasAlternation) groupStack[groupStack.length - 1].hasAlternation = true;
+      }
+      continue;
+    }
+    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
+      const q = readQuantifier(i);
+      if (q) {
+        if (!q.valid) return false;
+        if (q.unbounded) {
+          unboundedCount++;
+          if (unboundedCount > 2) return false;
+        }
+        if (groupStack.length > 0) {
+          groupStack[groupStack.length - 1].hasQuantifier = true;
+        }
+        i = q.end - 1;
+        if (src[i + 1] === '?') i++;
+      }
+    }
+  }
+  return !inClass && groupStack.length === 0;
+}
+
 /**
  * Validates and merges a cold-start policy patch over a base policy.
  * The wake endpoint must be a path on the SAME local server (no scheme/host).
@@ -310,6 +427,9 @@ export function normalizeColdStartPolicy(patch = {}, base = DEFAULT_COLD_START_P
         new RegExp(src, 'i');
       } catch {
         throw new Error(`coldStart.patterns contains an invalid regular expression: ${src}`);
+      }
+      if (!isSafeRegexPattern(src)) {
+        throw new Error(`coldStart.patterns contains an unsafe regular expression (potential ReDoS): ${src}`);
       }
       patterns.push(src);
     }
@@ -362,8 +482,10 @@ export function isColdStartResponse({ status, bodyText = '', data } = {}, policy
     text,
   ]
     .filter(Boolean)
-    .join(' \n ');
+    .join(' \n ')
+    .slice(0, MAX_PATTERN_MESSAGE_CHARS);
   return p.patterns.some((src) => {
+    if (!isSafeRegexPattern(src)) return false;
     try {
       return new RegExp(src, 'i').test(message);
     } catch {
@@ -384,6 +506,7 @@ export async function wakeLocalModel({ baseUrl, model, policy = DEFAULT_COLD_STA
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...(model ? { model } : {}), ...p.wakePayload }),
+      redirect: 'error',
       signal: AbortSignal.timeout(p.wakeTimeoutMs),
     });
     const parsed = await readResponse(res);
@@ -505,6 +628,7 @@ export async function runRoutineCompletion({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body,
+            redirect: 'error',
             signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 30000)),
           }),
         wake: () => wakeLocalModel({ baseUrl: base, model: local.model, policy: csPolicy, fetchImpl }),

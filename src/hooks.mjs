@@ -11,6 +11,14 @@ function toPosixPath(p) {
   return p.replace(/\\/g, '/');
 }
 
+function posixSingleQuote(value, label = 'value') {
+  const str = String(value ?? '');
+  if (/[\0\r\n]/.test(str)) {
+    throw new Error(`Invalid ${label}: control characters (NUL/CR/LF) are not allowed.`);
+  }
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
 function resolveGitDir(repoDir) {
   const resolved = path.resolve(repoDir);
   const dotGit = path.join(resolved, '.git');
@@ -97,14 +105,15 @@ export function installPreCommitHook({ dir = process.cwd(), workspace, dbPath, f
   }
 
   const ws = (typeof workspace === 'string' && workspace.trim()) || path.basename(rootDir) || 'default';
-  const cliPosix = toPosixPath(CLI_ENTRY);
-  const dbFlag = dbPath ? ` --db "${toPosixPath(path.resolve(dbPath))}"` : '';
+  const cliQuoted = posixSingleQuote(toPosixPath(CLI_ENTRY), 'CLI path');
+  const wsQuoted = posixSingleQuote(ws, 'workspace');
+  const dbFlag = dbPath ? ` --db ${posixSingleQuote(toPosixPath(path.resolve(dbPath)), 'dbPath')}` : '';
 
   const script = `#!/bin/sh
 ${HOOK_SIGNATURE}
 # Checks staged files against active AgentRelay scope locks before committing.
 # Set AGENTRELAY_AGENT_ID=<your-agent-id> so your own locks are allowed.
-node "${cliPosix}" hook check --dir "." --workspace "${ws}"${dbFlag}
+node ${cliQuoted} hook check --dir '.' --workspace ${wsQuoted}${dbFlag}
 `;
 
   fs.writeFileSync(hookPath, script, { encoding: 'utf8', mode: 0o755 });
