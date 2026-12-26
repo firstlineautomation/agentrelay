@@ -2,6 +2,20 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.4.0] — 2026-12-26 — Executive Savings Report dashboard card & one-click CSV export
+
+### Added
+- **Executive Savings Report card** (`src/ui/index.html`, `#v140ReportSection`, script `#v140ReportPanelScript`). It reads `GET /api/report?days=N` and renders:
+  - a KPI strip: Total Routed (`summary.tasks`), Free Local Tier 1 % (`summary.tier1LocalPct`), Paid Overflow Spend (`summary.paidOverflowUsd`), Net Saved (`summary.netSavedUsd`), Cost Reduction % (`summary.costReductionPct`) and a Budget Health badge (`budget.status`; the pill class comes from an `ok` / `warning` / `exceeded` allow-list)
+  - a per-workspace table (Workspace, Routed, Spend = `actualSpendUsd`, Net Saved), in the server's net-saved order. Every cell and attribute goes through `esc()`.
+- A window selector (`7` / `30` / `90` days, default 30; any other value falls back to 30), a **Refresh** button and a **Download CSV** link. The link's `href` and `download` name are kept in sync with the window (`/api/report/export.csv?days=N`, `agentrelay-executive-report-Nd.csv`). Responses that arrive after a newer window was picked are dropped, and a locked board (`401`) shows an unlock hint instead of an error.
+
+### Security
+- The new controls use only `data-action` (`report-refresh`, `report-download-csv`) and `data-change-action` (`report-window`), handled by the new panel script. There is no new `<form>`, so the count of delegated forms stays at 12, and there are still zero `on*=` attributes. The strict per-request CSP nonce, favicon, CSRF / Host / Origin checks and webhook URL masking are unchanged.
+
+### Tests
+- Added `test/v140-report-dashboard.test.mjs`. It covers the card markup and KPI ids; zero inline handlers and the unchanged 12-form count; delegated wiring with no dead handlers; HTML escaping of hostile workspace names, such as `<img src=x onerror=alert(1)>`, and of budget values in a vm sandbox; switching between 7 / 30 / 90 days and the CSV `href` that follows the window; stale-response and 401 handling; the REST contract the card relies on; the served nonce; and a headless Chrome run that switches windows, refreshes and downloads the CSV with zero console errors, zero CSP violations and zero 404 responses.
+
 ## [1.3.0] — 2026-12-26 — Executive multi-workspace savings report & zero-404 favicon
 
 ### Added

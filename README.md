@@ -22,6 +22,17 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.4.0
+
+A dashboard release with **zero runtime dependencies** that keeps every v1.0.2–v1.3.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, and masked webhook URLs.
+
+- **Executive Savings Report card** (`#v140ReportSection`). It calls `GET /api/report?days=N` and shows:
+  - a KPI strip: Total Routed, Free Local (Tier 1) %, Paid Overflow Spend, Net Saved, Cost Reduction %, and a Budget Health badge (`OK` / `WARNING` / `EXCEEDED`)
+  - a per-workspace breakdown (Workspace, Routed, Spend, Net Saved), sorted by net saved. Every value is HTML-escaped, so a workspace named `<img src=x onerror=alert(1)>` shows up as plain text.
+- **7 / 30 / 90-day window selector**, a **Refresh** button, and a one-click **Download CSV** link. The link always points at `/api/report/export.csv?days=N` for the selected window, so the browser downloads the formula-safe CSV from v1.3.0.
+- Every new control goes through the delegated `data-action` / `data-change-action` listeners. The card adds no `<form>` (the dashboard still has exactly 12 delegated forms) and there are still zero `on*=` attributes in `src/ui/index.html`.
+- New `test/v140-report-dashboard.test.mjs` checks the card markup, wiring and escaping, then drives the card in headless Chrome: it switches 7 / 30 / 90-day windows, refreshes, and downloads the CSV, and requires zero console errors, zero CSP violations and zero 404 responses.
+
 ## What's new in v1.3.0
 
 A reporting release with **zero runtime dependencies** that keeps every v1.0.2–v1.2.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, and masked webhook URLs.
