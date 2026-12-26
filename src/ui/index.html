@@ -1316,6 +1316,57 @@
         </div>
       </section>
 
+      <!-- v1.0.0 — Routing Simulator (dry run; delegated data-action / data-change-action listeners only) -->
+      <section class="sheet" id="v100SimulatorSection" aria-labelledby="v100SimulatorHeading">
+        <div class="sheet-bar">
+          <h2 id="v100SimulatorHeading">Routing simulator</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link" data-action="simulate-run">Simulate</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Try a hypothetical task and see which tier, model, privacy rule and budget rule would apply. This is a dry run: nothing is sent, logged or saved.
+        </div>
+        <div class="v080-error hidden" id="v100SimError" role="alert"></div>
+        <div class="v080-grid">
+          <div class="v080-box">
+            <label class="v080-field" for="v100SimType">Task type
+              <select id="v100SimType" data-change-action="simulate-type">
+                <option value="bulk">Bulk / routine (summaries, drafts, parsing)</option>
+                <option value="review">Deep review / second opinion</option>
+                <option value="coding">Interactive coding</option>
+                <option value="auto">Auto-detect from title</option>
+              </select>
+            </label>
+            <label class="v080-field" for="v100SimTitle">Title (optional)
+              <input type="text" id="v100SimTitle" maxlength="500" autocomplete="off" placeholder="e.g. Summarize the vendor contract" />
+            </label>
+            <label class="v080-field" for="v100SimWorkspace">Workspace (optional)
+              <input type="text" id="v100SimWorkspace" maxlength="120" autocomplete="off" placeholder="e.g. client-a" />
+            </label>
+            <label class="v080-field" for="v100SimChars">Input size (characters)
+              <input type="number" id="v100SimChars" min="0" step="1" value="2000" inputmode="numeric" />
+            </label>
+            <label class="v080-field" for="v100SimOutput">Expected output (tokens)
+              <input type="number" id="v100SimOutput" min="1" step="1" value="800" inputmode="numeric" />
+            </label>
+            <label class="v080-row" for="v100SimLocal">
+              <input type="checkbox" id="v100SimLocal" checked />
+              <span>Local AI is online and healthy</span>
+            </label>
+            <div class="v080-row">
+              <button type="button" class="btn-subtle" data-action="simulate-run">Run simulation</button>
+            </div>
+          </div>
+          <div class="v080-box" aria-live="polite">
+            <h3>Result</h3>
+            <p class="v080-meta" id="v100SimSummary">Pick a scenario and press Run simulation.</p>
+            <table class="v070-table" id="v100SimTable"><tbody id="v100SimRows"></tbody></table>
+            <ul class="v080-list" id="v100SimReasons"></ul>
+          </div>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -4728,6 +4779,114 @@
       setInterval(() => {
         if (document.visibilityState === 'visible' && section.offsetParent !== null) refresh();
       }, 15000);
+    })();
+  </script>
+  <script id="v100SimulatorPanelScript">
+    (() => {
+      const section = document.getElementById('v100SimulatorSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const usd = (n) => `$${(Number(n) || 0).toFixed(6)}`;
+      const TIER_NAMES = { 1: 'Tier 1 · Free local', 2: 'Tier 2 · Low-cost overflow', 3: 'Tier 3 · Primary cloud' };
+      let busy = false;
+
+      function showError(message) {
+        const box = $('v100SimError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function readForm() {
+        const body = { taskType: $('v100SimType').value, localHealthy: $('v100SimLocal').checked };
+        const title = $('v100SimTitle').value.trim();
+        const workspace = $('v100SimWorkspace').value.trim();
+        if (title) body.title = title;
+        if (workspace) body.workspace = workspace;
+        const chars = $('v100SimChars').value.trim();
+        const out = $('v100SimOutput').value.trim();
+        if (chars !== '') {
+          body.inputChars = Number(chars);
+          if (!Number.isInteger(body.inputChars) || body.inputChars < 0) throw new Error('Input size must be a whole number of 0 or more.');
+        }
+        if (out !== '') {
+          body.estimatedOutputTokens = Number(out);
+          if (!Number.isInteger(body.estimatedOutputTokens) || body.estimatedOutputTokens < 1) throw new Error('Expected output must be a whole number of 1 or more.');
+        }
+        return body;
+      }
+
+      // Every table cell goes through esc() — label and value alike
+      function row(label, value) {
+        return `<tr><th scope="row">${esc(label)}</th><td>${esc(value)}</td></tr>`;
+      }
+
+      function workspaceText(ws) {
+        if (!ws) return 'none (global defaults)';
+        const cap = ws.monthlyCapUsd === null || ws.monthlyCapUsd === undefined ? 'none' : '$' + Number(ws.monthlyCapUsd).toFixed(2) + ' (' + ws.capStatus + ')';
+        return ws.workspace + ': ' + (ws.preferLocal ? 'local first, ' : '') + (ws.requireZdr ? 'ZDR required' : 'ZDR optional') + ', cap ' + cap;
+      }
+
+      function render(sim) {
+        const e = sim.estimate || {};
+        const z = sim.zdr || {};
+        const b = sim.budget || {};
+        $('v100SimSummary').textContent =
+          (TIER_NAMES[sim.tierNumber] || sim.tierLabel || '') + ' — ' + (sim.model || 'no model') + (sim.hypotheticalAgent ? ' (assumed default provider)' : '');
+        $('v100SimRows').innerHTML = [
+          row('Task type', sim.taskType),
+          row('AI', sim.agentId ? sim.agentId + ' (' + (sim.provider || 'custom') + ')' : 'none online'),
+          row('Privacy (ZDR)', z.applies ? 'data_collection: ' + z.dataCollection + ' (' + z.source + ')' : 'not applicable'),
+          row('Workspace rule', workspaceText(sim.workspaceOverride)),
+          row('Budget', b.status + (b.downgradedToLocal ? ' · auto-downgraded to local' : '')),
+          row('Estimated cost', usd(e.estimatedCostUsd)),
+          row('Cloud baseline', usd(e.cloudBaselineUsd)),
+          row('Estimated savings', usd(e.estimatedSavingsUsd) + ' (' + (Number(e.savingsPct) || 0) + '%)'),
+          row('Rules', (sim.rulesTriggered || []).join(', ')),
+        ].join('');
+        $('v100SimReasons').innerHTML = (Array.isArray(sim.reasons) ? sim.reasons : []).map((r) => `<li>${esc(r)}</li>`).join('');
+      }
+
+      async function run() {
+        if (busy) return;
+        let body;
+        try {
+          body = readForm();
+        } catch (err) {
+          showError(err.message);
+          return;
+        }
+        busy = true;
+        try {
+          const res = await fetch('/api/route/simulate', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+          showError('');
+          render(data);
+        } catch (err) {
+          showError('Simulation failed: ' + err.message);
+        } finally {
+          busy = false;
+        }
+      }
+
+      document.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-action]');
+        if (!btn || !section.contains(btn)) return;
+        if (btn.dataset.action === 'simulate-run') run();
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.changeAction === 'simulate-type') run();
+      });
     })();
   </script>
 </body>

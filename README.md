@@ -22,6 +22,31 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.0.0
+
+The first production release. It adds a routing policy simulator and checksummed, secret-free config snapshots, and starts a [`CHANGELOG.md`](CHANGELOG.md). AgentRelay still has **zero runtime dependencies** (only Node.js built-ins). All v0.7.1–v0.9.0 protections are kept: no inline `onclick` / `onchange`, localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, the SSRF local-URL guard, Zero Data Retention, and the budget and CSV protections. Every v0.9.x CLI command, REST route, MCP tool and database keeps working.
+
+- **Routing policy simulator** — `hub.simulateRouting()` (in `src/simulator.mjs`) is a dry run of the real router for a task that doesn't exist yet. You describe it with `workspace`, `taskType` (`bulk` / `review` / `coding`, a router type such as `long_context`, or `auto`), `inputChars`, `estimatedOutputTokens` and `localHealthy`. It returns:
+  - the tier it would use (`tierNumber` 1 / 2 / 3) and the `model` / `agentId`
+  - the ZDR decision (`provider.data_collection` `deny` / `allow` and where that came from)
+  - any workspace override that applies
+  - the budget state, including whether auto-downgrade to local would kick in
+  - estimated cost against the Tier 3 cloud baseline, savings in USD and %
+  - `rulesTriggered[]` and plain-English `reasons[]`
+
+  It uses the same `recommendTier()` decision function as live routing, but only reads data. It never runs `sweepExpired()`, adds ledger rows, saves settings, logs events or makes network calls. If no AI is registered for a tier, it assumes a default for that tier: local `qwen3.5-9b`, overflow `qwen/qwen4-35b-a3b` (`deepseek/deepseek-v3.2` for reviews), cloud primary. These assumed AIs are flagged `hypotheticalAgent: true`.
+- **Checksummed, secret-free config snapshots** — `src/snapshot.mjs` exports and checks a `schemaVersion: 1` snapshot containing the ZDR policy, the cold-start wake-up policy, budget caps / threshold / `autoDowngradeToLocal`, routing rules, workspace policies, and custom local AI endpoints. Endpoints are checked with `isAllowedLocalUrl()`, and public URLs are skipped.
+  - **Integrity:** `integrity.digest` is a SHA-256 hash (`crypto.createHash('sha256')`) of the snapshot's canonical JSON (keys sorted recursively). Verify compares it in constant time, so any edit is detected.
+  - **Secrets:** API keys, passwords, bearer tokens and URL credentials are removed on export. If a snapshot contains any of them, it is **rejected** on verify / restore.
+  - **Restore:** restore verifies the snapshot first, then applies it through the existing atomic `importConfig()` transaction. A snapshot with a bad digest, a secret, a non-local endpoint (SSRF) or an invalid value changes nothing.
+- **CLI** — `agentrelay simulate [--workspace W] [--type bulk|review|coding] [--chars N] [--output-tokens N] [--local-down] [--json]` and `agentrelay snapshot export [--out file.json]` / `snapshot verify <file>` / `snapshot restore <file> [--dry-run]`. Verify and restore exit with code `2` if the snapshot is invalid. Exported files are written with mode `0600`.
+- **MCP tools** — `simulate_routing` and `verify_config_snapshot`. Both use strict schemas and are read-only. A snapshot that fails verification returns `isError: true`.
+- **REST** — `POST /api/route/simulate`, `GET /api/snapshot/export[?download=1]` and `POST /api/snapshot/verify` (send the snapshot itself, or `{ "snapshot": … }`). All three require a password if one is set. The POST routes go through the same localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type: application/json` CSRF guards as every other write.
+- **Dashboard card: Routing simulator** — Pick a task type, size, workspace and local-AI health to see the tier, model, ZDR rule, workspace rule, budget, cost, savings and reasons. It uses only delegated `data-action` / `data-change-action` listeners, and every value is HTML-escaped.
+- **Tests** — The new `test/v100-release.test.mjs` brings the suite past 100 tests.
+
+---
+
 ## What's new in v0.9.0
 
 Per-workspace routing/budget policies and a one-command health check. Still **zero runtime dependencies**, all v0.7.1 XSS / CSRF / Host / SSRF protections and v0.8.0 budget and CSV-export protections are kept, and every v0.8.x CLI command, REST route, MCP tool and database still works.
@@ -256,6 +281,8 @@ Open **http://127.0.0.1:4310** and click **Setup AIs → Next: Connect your AIs 
 - `configure_budget` — Inspect or set `dailyCapUsd`, `monthlyCapUsd`, `alertThresholdPct`, and `autoDowngradeToLocal` (v0.8.0).
 - `get_workspace_report` — Month-to-date calls, tier split, Tier 2 spend, savings and limit status for each workspace (v0.9.0).
 - `configure_workspace_policy` — Inspect, set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0).
+- `simulate_routing` — Dry-run routing for a hypothetical task: tier, model, ZDR, workspace override, budget/auto-downgrade, cost vs cloud, and `reasons[]`; never writes anything (v1.0.0).
+- `verify_config_snapshot` — Verify a v1 config snapshot's SHA-256 digest, secret-free content, SSRF-safe local endpoints and settings; read-only (v1.0.0).
 - `get_coordination_board` — Read the full live board snapshot (also exposed as MCP resource `agentrelay://board`).
 
 ---
@@ -282,6 +309,13 @@ node bin/agentrelay.mjs cold-start status
 # v0.9.0: read-only health check (add --json, or --probe-local [--url http://127.0.0.1:1234])
 node bin/agentrelay.mjs doctor
 agentrelay doctor --probe-local --json
+
+# v1.0.0: dry-run the router (writes nothing) and checksummed, secret-free config snapshots
+agentrelay simulate --workspace client-a --type review --chars 40000
+agentrelay simulate --type bulk --local-down --json
+agentrelay snapshot export --out agentrelay-snapshot.json
+agentrelay snapshot verify agentrelay-snapshot.json
+agentrelay snapshot restore agentrelay-snapshot.json --dry-run
 
 # Auto-generate coordination rule files for Antigravity, Claude Code, Cursor & Codex
 node bin/agentrelay.mjs init --dir . --workspace myapp
@@ -327,6 +361,9 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET /api/workspaces/policies`, `GET /api/workspaces/report?workspace=` | Per-workspace policies and month-to-date spend / tier split / limit report (v0.9.0) |
 | `POST /api/workspaces/policy` | Set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0) |
 | `GET /api/doctor` | Read-only diagnostics; details hidden unless logged in (v0.9.0) |
+| `POST /api/route/simulate` | Routing policy simulator: dry-run tier / model / ZDR / workspace / budget decision with cost vs cloud and `reasons[]`; never writes (v1.0.0) |
+| `GET /api/snapshot/export[?download=1]` | Secret-free, SHA-256 checksummed `schemaVersion: 1` config snapshot (v1.0.0) |
+| `POST /api/snapshot/verify` | Verify a snapshot's digest, secrets, SSRF-safe endpoints and settings; read-only, `400` if invalid (v1.0.0) |
 
 ---
 

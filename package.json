@@ -1,6 +1,6 @@
 {
   "name": "agentrelay",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "One home base for your AI assistants: track leftover usage, route simple tasks to free local AIs, prevent file overlaps, and peer-review finished work.",
   "type": "module",
   "license": "MIT",
@@ -14,6 +14,7 @@
     "bin/",
     "src/",
     "DESIGN.md",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],

@@ -1,6 +1,7 @@
 import readline from 'node:readline';
 import { APP_VERSION } from './hub.mjs';
 import { MAX_WAKE_ATTEMPTS } from './providers.mjs';
+import { verifyConfigSnapshot } from './snapshot.mjs';
 
 /** v0.7.0 tools whose arguments are strictly validated against their inputSchema. */
 const STRICT_TOOL_NAMES = new Set([
@@ -11,6 +12,8 @@ const STRICT_TOOL_NAMES = new Set([
   'configure_budget',
   'get_workspace_report',
   'configure_workspace_policy',
+  'simulate_routing',
+  'verify_config_snapshot',
 ]);
 
 export const MCP_TOOLS = [
@@ -498,6 +501,40 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'simulate_routing',
+    description:
+      'Dry-run the 3-tier router for a hypothetical task WITHOUT side effects (no ledger rows, no settings, no network). Explains which tier (1 local / 2 OpenRouter overflow / 3 primary cloud), model, ZDR policy (provider.data_collection), workspace override and budget / auto-downgrade rule would apply, with estimated cost vs. the cloud baseline and human-readable reasons[].',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', maxLength: 120, description: 'Workspace whose policy override should apply (default: global rules).' },
+        taskType: {
+          type: 'string',
+          enum: ['auto', 'bulk', 'routine', 'long_context', 'review', 'deep_review', 'coding', 'interactive_coding'],
+          description: 'bulk | review | coding (or canonical router types); auto classifies from title + size.',
+        },
+        title: { type: 'string', maxLength: 500, description: 'Optional task title used for auto classification.' },
+        inputChars: { type: 'integer', minimum: 0, maximum: 100000000, description: 'Input size in characters (default 2000).' },
+        estimatedOutputTokens: { type: 'integer', minimum: 1, maximum: 1000000, description: 'Expected output tokens (default: routing rule).' },
+        localHealthy: { type: 'boolean', description: 'Assume the local Tier 1 AI is healthy (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verify_config_snapshot',
+    description:
+      'Verify an AgentRelay v1 config snapshot (from `agentrelay snapshot export` or GET /api/snapshot/export): schemaVersion, SHA-256 integrity digest, absence of secrets (API keys / passwords / bearer tokens), SSRF-safe local endpoints, and a dry-run validation of every setting. Read-only: never restores or writes anything.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        snapshot: { type: ['object', 'string'], description: 'The snapshot JSON object, or its JSON text.' },
+      },
+      required: ['snapshot'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'get_coordination_board',
     description:
       'Get the full live coordination snapshot: active agents, claimed scopes, work handoffs, attention items (pending reviews & missed items), and recent activity.',
@@ -860,6 +897,14 @@ export function handleMcpRequest(hub, req) {
             break;
           case 'configure_workspace_policy':
             result = runConfigureWorkspacePolicy(hub, args);
+            break;
+          // v1.0.0
+          case 'simulate_routing':
+            result = hub.simulateRouting(args);
+            break;
+          case 'verify_config_snapshot':
+            result = verifyConfigSnapshot(args.snapshot, { hub });
+            isError = !result.ok;
             break;
           default:
             return fail(-32601, `Unknown tool: ${name}`);

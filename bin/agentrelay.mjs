@@ -12,6 +12,8 @@ import { initProjectRules } from '../src/init.mjs';
 import { startMcpServer } from '../src/mcp.mjs';
 import { DEFAULT_OVERFLOW_BASE_URL, runRoutineCompletion } from '../src/providers.mjs';
 import { startServer } from '../src/server.mjs';
+import { formatSimulationText } from '../src/simulator.mjs';
+import { exportConfigSnapshot, restoreConfigSnapshot, verifyConfigSnapshot } from '../src/snapshot.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -116,6 +118,12 @@ Usage:
                     (read-only health & security diagnostics; exit code 2 on any failed check)
   agentrelay workspace [list | report | set | reset] [--workspace <w>] [--prefer-local true|false]
                     [--require-zdr true|false] [--cap <usd|none>] [--notes <text>] [--json]
+  agentrelay simulate [--workspace W] [--type bulk|review|coding|long_context|auto] [--chars N]
+                    [--output-tokens N] [--title <text>] [--local-down] [--json]
+                    (dry-run routing explanation: tier, model, ZDR, workspace & budget rules; writes nothing)
+  agentrelay snapshot export [--out file.json]       (secret-free, SHA-256 checksummed config snapshot)
+  agentrelay snapshot verify <file.json> [--json]    (digest, secrets & SSRF checks; exit 2 if invalid)
+  agentrelay snapshot restore <file.json> [--dry-run] [--json]
 `);
 }
 
@@ -772,6 +780,67 @@ async function main() {
           for (const a of out.alerts) console.log(`  ! ${a}`);
         }
         break;
+      }
+
+      // v1.0.0 — Routing Policy Simulator (read-only dry run)
+      case 'simulate': {
+        const input = {};
+        if (typeof flags.workspace === 'string') input.workspace = flags.workspace;
+        if (typeof flags.type === 'string') input.taskType = flags.type;
+        if (flags.chars !== undefined) input.inputChars = flags.chars === true ? '' : Number(flags.chars);
+        if (flags['output-tokens'] !== undefined) input.estimatedOutputTokens = Number(flags['output-tokens']);
+        if (typeof flags.title === 'string') input.title = flags.title;
+        if (flags['local-down']) input.localHealthy = false;
+        else if (flags['local-healthy'] !== undefined) input.localHealthy = flags['local-healthy'] === true ? true : String(flags['local-healthy']);
+        const sim = hub.simulateRouting(input);
+        process.stdout.write(flags.json ? `${JSON.stringify(sim, null, 2)}\n` : formatSimulationText(sim));
+        break;
+      }
+
+      // v1.0.0 — checksummed, secret-free config snapshots
+      case 'snapshot': {
+        const sub = String(positional[0] || '').toLowerCase();
+        if (sub === 'export') {
+          const snap = exportConfigSnapshot(hub);
+          const json = `${JSON.stringify(snap, null, 2)}\n`;
+          if (typeof flags.out === 'string' && flags.out.trim()) {
+            const outPath = path.resolve(flags.out.trim());
+            fs.writeFileSync(outPath, json, { encoding: 'utf8', mode: 0o600 });
+            console.log(`Wrote ${outPath} (sha256 ${snap.integrity.digest}; ${snap.strippedSecrets} secret value(s) stripped)`);
+            for (const w of snap.warnings) console.log(`  ! ${w}`);
+          } else {
+            process.stdout.write(json);
+          }
+          break;
+        }
+        if (sub === 'verify' || sub === 'restore') {
+          const dryFlag = flags['dry-run'];
+          const file = positional[1] || (typeof dryFlag === 'string' ? dryFlag : undefined) || (typeof flags.file === 'string' ? flags.file : undefined);
+          if (!file) throw new Error(`Usage: agentrelay snapshot ${sub} <file.json>${sub === 'restore' ? ' [--dry-run]' : ''}`);
+          const inPath = path.resolve(file);
+          const raw = fs.readFileSync(inPath, 'utf8');
+          const result =
+            sub === 'verify'
+              ? verifyConfigSnapshot(raw, { hub })
+              : restoreConfigSnapshot(hub, raw, { dryRun: dryFlag !== undefined && dryFlag !== 'false' });
+          if (flags.json) {
+            console.log(JSON.stringify(result, null, 2));
+          } else if (sub === 'verify') {
+            console.log(`${result.ok ? 'VALID' : 'INVALID'}: ${inPath}`);
+            if (result.digest) console.log(`  sha256 ${result.digest.match ? 'matches' : 'does NOT match'}: ${result.digest.actual || 'n/a'}`);
+            if (result.summary) console.log(`  schemaVersion ${result.schemaVersion}, appVersion ${result.appVersion}, sections: ${result.summary.sections.join(', ')}`);
+          } else {
+            console.log(`${result.dryRun ? (result.ok ? 'Dry run OK' : 'Dry run failed') : result.applied ? 'Restored' : 'Restore failed'}: ${inPath}`);
+            if (result.dryRun && result.ok) console.log('No changes written. Re-run without --dry-run to apply.');
+          }
+          if (!flags.json) {
+            for (const w of result.warnings) console.log(`  ! ${w}`);
+            for (const e of result.errors) console.error(`  x ${e}`);
+          }
+          if (!result.ok) process.exitCode = 2;
+          break;
+        }
+        throw new Error('Usage: agentrelay snapshot <export|verify|restore> [file.json] [--out file] [--dry-run] [--json]');
       }
 
       case 'complete': {

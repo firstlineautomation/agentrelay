@@ -1,0 +1,89 @@
+# Changelog
+
+All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
+
+## [1.0.0] — 2026-12-25 — Production milestone
+
+### Added
+- **Routing policy simulator**: `simulateRouting()` (`src/simulator.mjs`, `hub.simulateRouting()`). It is a dry run of the real `recommendTier()` decision for a task that doesn't exist yet (`workspace`, `taskType` bulk/review/coding/auto, `inputChars`, `estimatedOutputTokens`, `localHealthy`). It returns:
+  - the tier (1 local / 2 OpenRouter overflow / 3 primary cloud) and the model
+  - the ZDR `data_collection` decision
+  - any workspace override that applies
+  - the budget and auto-downgrade rule
+  - estimated cost against the cloud baseline, plus savings
+  - `rulesTriggered[]` and human-readable `reasons[]`
+
+  It only reads data: no `sweepExpired`, ledger rows, settings, events or network calls.
+- **Checksummed, secret-free config snapshots**: `src/snapshot.mjs`, with `schemaVersion: 1` and `appVersion`. A snapshot holds the ZDR policy, the cold-start policy, budget caps / threshold / auto-downgrade, routing rules, workspace policies, and local endpoints that pass `isAllowedLocalUrl()`.
+  - The SHA-256 integrity digest covers the canonical JSON and is compared in constant time.
+  - API keys, passwords, bearer tokens and URL credentials are stripped on export and rejected on verify / restore.
+  - A tampered digest or a non-local (SSRF) endpoint is rejected before anything is written.
+- CLI: `agentrelay simulate`, `agentrelay snapshot export|verify|restore`.
+- MCP tools: `simulate_routing`, `verify_config_snapshot` (strict schemas, read-only).
+- REST: `POST /api/route/simulate`, `GET /api/snapshot/export`, `POST /api/snapshot/verify`. They use the existing auth and the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards.
+- Dashboard **Routing simulator** card. It uses delegated `data-action` / `data-change-action` listeners only, and all output is HTML-escaped.
+- `CHANGELOG.md`, and `test/v100-release.test.mjs` (the suite now has 100+ tests).
+
+## [0.9.0] — 2026-12-25
+### Added
+- Per-workspace routing / budget policies: `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes`, stored in SQLite and applied by workspace-aware routing.
+- The month-to-date workspace report, the MCP tools `get_workspace_report` / `configure_workspace_policy`, and `/api/workspaces/*`.
+- `agentrelay doctor` and `GET /api/doctor`: read-only diagnostics covering the runtime, SQLite integrity, auth, ZDR, the SSRF guard self-test, budget and an optional local probe. Output is redacted when not logged in.
+- Dashboard **Workspace spend & policy** card.
+
+## [0.8.0] — 2026-12-25
+### Added
+- Budget guardrails: daily / monthly Tier 2 caps, the `alertThresholdPct` soft alert, and `autoDowngradeToLocal`. `getBudgetStatus()` reports `ok` / `warning` / `exceeded`.
+- MCP tools `get_budget_status` / `configure_budget`.
+- Formula-safe RFC 4180 CSV ledger export: `GET /api/ledger/export.csv`.
+- Dashboard **Budget guardrails & CSV export** card.
+
+## [0.7.1] — 2026-12-25 — Security hardening
+### Security
+- Removed stored XSS: every inline `onclick` / `onchange` interpolation was replaced with escaped `data-*` attributes and delegated listeners.
+- Localhost CSRF and DNS-rebinding guards: Host allow-list, `Origin` / `Sec-Fetch-Site` checks, and `415` for simple-CORS Content-Types.
+- Baseline security headers and CSP. Unauthenticated `/api/health` responses are redacted.
+- SSRF guard for local AI URLs (`isAllowedLocalUrl`: loopback, RFC 1918 and `*.local` only).
+- Removed the Git hook shell-injection risk.
+
+## [0.7.0] — 2026-12-25
+### Added
+- MCP tools `get_savings_report`, `configure_zdr` and `configure_cold_start`, with strict argument validation.
+- Dashboard **Privacy (ZDR), cold-start & savings** card.
+
+## [0.6.0] — 2026-12-25
+### Added
+- OpenRouter Zero Data Retention guard: `provider.data_collection: "deny"` by default, with per-AI and per-request overrides.
+- LM Studio HTTP 400 cold-start handling: at most one wake-up and one retry, then failover to ZDR-guarded overflow.
+- Per-tier cost and savings analytics report (JSON / Markdown), and `agentrelay complete`.
+
+## [0.5.0] — 2026-12-22
+### Added
+- 3-tier AI router: local → overflow → cloud, with budget-cap fallback.
+- `savings_ledger` table.
+- Secret-redacting config export / import with dry run.
+
+## [0.4.0] — 2026-12-13
+### Added
+- 1-click **Run now (free)** on a local AI.
+- Edit / Remove for AIs and tasks.
+- Self-healing reset timers and desktop alerts.
+- Animated README walkthrough.
+
+## [0.3.0] — 2026-12-13
+### Added
+- Web-AI copy / paste workflow, 1-click MCP auto-connect, local AI port scanner, everyday templates, savings strip, desktop launcher.
+- Plain-English Simple Home with a Setup AIs wizard and optional password auth.
+- 3-round review cap with human escalation and `review.md` export.
+
+## [0.2.0] — 2026-12-11
+### Added
+- Persistent agent inbox with `@mentions`.
+- `agentrelay init` rule files.
+- Git pre-commit scope guard.
+- HTTP 429 auto-rebalance, local AI probe, Git-diff reviews, task dependencies (baton-passing).
+- CI badges.
+
+## [0.1.0] — 2026-12-10
+### Added
+- Initial release: agent check-in, scope locks with overlap prevention, handoffs and cross-agent peer review on a zero-dependency SQLite hub with an MCP server and dashboard.

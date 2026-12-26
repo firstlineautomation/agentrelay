@@ -12,6 +12,7 @@ import {
 import { DEFAULT_HOST, DEFAULT_PORT } from './config.mjs';
 import { redactDoctorReport, runDoctor } from './doctor.mjs';
 import { APP_VERSION } from './hub.mjs';
+import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
 import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watchers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -804,6 +805,39 @@ export async function startServer({
       if (method === 'POST' && pathname === '/api/route/recommend') {
         const body = await readJsonBody(req);
         sendJson(res, 200, hub.recommendRoute(body));
+        return;
+      }
+
+      // v1.0.0 — Routing Policy Simulator: pure dry run, never touches the DB or ledger
+      if (method === 'POST' && pathname === '/api/route/simulate') {
+        const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(res, 400, { error: 'simulation input must be a JSON object' });
+          return;
+        }
+        sendJson(res, 200, hub.simulateRouting(body));
+        return;
+      }
+
+      // v1.0.0 — Checksummed, secret-free config snapshot (behind auth when a password is set)
+      if (method === 'GET' && pathname === '/api/snapshot/export') {
+        const snapshot = exportConfigSnapshot(hub);
+        const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (url.searchParams.get('download')) {
+          const day = String(snapshot.createdAt || '').slice(0, 10) || 'snapshot';
+          headers['Content-Disposition'] = `attachment; filename="agentrelay-snapshot-${day}.json"`;
+        }
+        res.writeHead(200, headers);
+        res.end(JSON.stringify(snapshot, null, 2));
+        return;
+      }
+
+      // v1.0.0 — Verify a snapshot (digest, secrets, SSRF, dry-run validation). Read-only.
+      if (method === 'POST' && pathname === '/api/snapshot/verify') {
+        const body = await readJsonBody(req);
+        const snapshot = body && typeof body === 'object' && !Array.isArray(body) && body.snapshot !== undefined ? body.snapshot : body;
+        const result = verifyConfigSnapshot(snapshot, { hub });
+        sendJson(res, result.ok ? 200 : 400, result);
         return;
       }
 

@@ -31,6 +31,7 @@ import {
 } from './router.mjs';
 import { normalizeScope, scopesOverlap } from './scope.mjs';
 import { buildTierReport, formatTierReportMarkdown } from './analytics.mjs';
+import { simulateRouting as simulateRoutingPure } from './simulator.mjs';
 import {
   DEFAULT_COLD_START_POLICY,
   DEFAULT_PRIVACY_POLICY,
@@ -39,7 +40,7 @@ import {
   resolveDenyDataCollection,
 } from './providers.mjs';
 
-export const APP_VERSION = '0.9.0';
+export const APP_VERSION = '1.0.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -63,6 +64,18 @@ const SECRET_KEY_SUFFIXES = [
 const SECRET_QUERY_PARAMS = new Set(['key', 'apikey', 'api_key', 'access_token', 'token', 'auth', 'secret', 'password']);
 const SECRET_VALUE_RE =
   /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})/g;
+
+const SECRET_VALUE_TEST_RE = new RegExp(SECRET_VALUE_RE.source);
+
+/** v1.0.0 — true when a string contains an API key / bearer token pattern. */
+export function containsSecretValue(value) {
+  return typeof value === 'string' && SECRET_VALUE_TEST_RE.test(value);
+}
+
+/** v1.0.0 — replace API key / bearer token patterns in a string with [REDACTED]. */
+export function redactSecretValues(value, counter = { count: 0 }) {
+  return redactSecretString(value, counter);
+}
 
 export function isSecretKey(key) {
   const k = String(key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -2912,6 +2925,49 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     });
   }
 
+  /**
+   * v1.0.0 — Routing Policy Simulator. Strictly read-only: SELECTs only (no sweepExpired,
+   * no ledger rows, no settings, no events). Agents whose TTL lapsed count as offline
+   * without being marked offline in the database.
+   */
+  function simulateRouting(input = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('simulation input must be an object');
+    const rules = getRoutingRules();
+    const currentMs = now();
+    const wsName = typeof input.workspace === 'string' && input.workspace.trim() && input.workspace.trim().toLowerCase() !== 'all'
+      ? input.workspace.trim()
+      : null;
+    const rows = wsName
+      ? db.prepare("SELECT * FROM agents WHERE workspace = ? AND status != 'offline'").all(wsName)
+      : db.prepare("SELECT * FROM agents WHERE status != 'offline'").all();
+    const agents = rows
+      .map(formatAgent)
+      .filter((a) => {
+        const lastSeenMs = Date.parse(a.lastSeenAt);
+        const ttlMs = (a.ttlSeconds || DEFAULT_AGENT_TTL_SECONDS) * 1000;
+        return !Number.isFinite(lastSeenMs) || currentMs - lastSeenMs < ttlMs;
+      });
+    const { spentTodayUsd, spentMonthUsd } = getOverflowSpend();
+    let workspacePolicy = null;
+    if (wsName) {
+      const stored = db.prepare('SELECT * FROM workspace_policies WHERE workspace = ?').get(wsName);
+      if (stored) {
+        const p = formatWorkspacePolicyRow(stored);
+        workspacePolicy = { ...p, configured: true, spentMonthUsd: getWorkspaceOverflowSpend(p.workspace) };
+      }
+    }
+    return simulateRoutingPure({
+      scenario: input,
+      agents,
+      budget: getBudget(),
+      spentTodayUsd,
+      spentMonthUsd,
+      rules,
+      privacy: getPrivacyPolicy(),
+      workspacePolicy,
+    });
+  }
+
   function formatLedgerRow(row) {
     return {
       id: row.id,
@@ -3911,6 +3967,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getRoutingRules,
     setRoutingRules,
     recommendRoute,
+    // v1.0.0
+    simulateRouting,
     logSavings,
     getSavingsSummary,
     exportConfig,
