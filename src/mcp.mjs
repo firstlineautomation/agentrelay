@@ -9,6 +9,8 @@ const STRICT_TOOL_NAMES = new Set([
   'configure_cold_start',
   'get_budget_status',
   'configure_budget',
+  'get_workspace_report',
+  'configure_workspace_policy',
 ]);
 
 export const MCP_TOOLS = [
@@ -467,6 +469,35 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'get_workspace_report',
+    description:
+      'Month-to-date per-workspace spend & policy report from the savings ledger: call count, Tier 1/2/3 split, paid Tier 2 overflow USD, estimated savings USD vs. Tier 3 cloud, and whether the workspace hit its own monthlyCapUsd. Omit workspace to list every workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', minLength: 1, maxLength: 120, description: 'Only report this workspace (default: all).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'configure_workspace_policy',
+    description:
+      'Inspect or set a per-workspace routing / budget policy override: preferLocal (keep heavy self-contained work on free local Tier 1), requireZdr (paid Tier 2 calls must send provider.data_collection = "deny"; default true), monthlyCapUsd (workspace Tier 2 cap in USD; null = no cap, 0 = no paid overflow) and a short plain-text notes label. Call with no arguments to list all policies, with only workspace to inspect one, or with reset: true to remove an override.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', minLength: 1, maxLength: 120, description: 'Workspace name the policy applies to.' },
+        preferLocal: { type: 'boolean', description: 'Prefer free local Tier 1 for long-context / deep-review work in this workspace.' },
+        requireZdr: { type: 'boolean', description: 'Require Zero Data Retention (data_collection: "deny") on paid Tier 2 calls (default true).' },
+        monthlyCapUsd: { type: ['number', 'null'], minimum: 0, maximum: 1000000, description: 'Workspace monthly Tier 2 cap in USD (null = no cap, 0 = no paid overflow).' },
+        notes: { type: 'string', maxLength: 200, description: 'Short plain-text label, e.g. "Client A — billable".' },
+        reset: { type: 'boolean', description: 'Remove this workspace override and return to defaults.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'get_coordination_board',
     description:
       'Get the full live coordination snapshot: active agents, claimed scopes, work handoffs, attention items (pending reviews & missed items), and recent activity.',
@@ -660,6 +691,8 @@ function summarizeBudget(status) {
     'overflowConfigured',
     'alerts',
     'message',
+    'workspaceAlerts',
+    'workspacesOverCap',
   ];
   return Object.fromEntries(keys.map((k) => [k, status[k]]));
 }
@@ -669,6 +702,24 @@ function runConfigureBudget(hub, args) {
   const changes = Object.keys(patch);
   if (changes.length) hub.setBudget(patch);
   return { action: changes.length ? 'updated' : 'inspect', changes, budget: summarizeBudget(hub.getBudgetStatus()) };
+}
+
+/* ------------------------------------------------------------------------- */
+/* v0.9.0 — per-workspace policy tool handlers                                */
+/* ------------------------------------------------------------------------- */
+
+function runConfigureWorkspacePolicy(hub, args) {
+  const patch = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
+  const { workspace, ...changes } = patch;
+  if (workspace === undefined) {
+    if (Object.keys(changes).length) throw new Error('configure_workspace_policy: workspace is required to change a policy');
+    return { action: 'list', policies: hub.listWorkspacePolicies() };
+  }
+  if (!Object.keys(changes).length) {
+    return { action: 'inspect', policy: hub.getWorkspacePolicy(workspace), report: hub.getWorkspaceReport(workspace).workspaces[0] };
+  }
+  const result = hub.setWorkspacePolicy({ workspace, ...changes });
+  return { ...result, changes: Object.keys(changes) };
 }
 
 export function handleMcpRequest(hub, req) {
@@ -803,6 +854,12 @@ export function handleMcpRequest(hub, req) {
             break;
           case 'configure_budget':
             result = runConfigureBudget(hub, args);
+            break;
+          case 'get_workspace_report':
+            result = hub.getWorkspaceReport(args.workspace);
+            break;
+          case 'configure_workspace_policy':
+            result = runConfigureWorkspacePolicy(hub, args);
             break;
           default:
             return fail(-32601, `Unknown tool: ${name}`);

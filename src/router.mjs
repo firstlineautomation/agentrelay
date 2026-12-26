@@ -330,7 +330,7 @@ export function classifyTaskForTier(task = {}, rules = DEFAULT_ROUTING_RULES) {
   const inputChars =
     Number(task.inputChars) > 0
       ? Number(task.inputChars)
-      : String(task.text || '').length + String(task.description || '').length;
+      : String(task.text || task.inputText || '').length + String(task.description || '').length;
 
   if (VALID_TASK_TYPES.has(explicit)) {
     return { taskType: explicit, inputChars, reason: `task type set to "${explicit}"` };
@@ -425,6 +425,37 @@ export function evaluateBudget({ budget = {}, spentTodayUsd = 0, spentMonthUsd =
   };
 }
 
+/**
+ * v0.9.0 — Evaluate one workspace's paid Tier 2 spend this month against its own
+ * optional `monthlyCapUsd`. `null` = no workspace cap; `0` = no paid overflow at all.
+ * capStatus: 'none' | 'ok' | 'warning' | 'exceeded'. `estimatedCostUsd` lets routing
+ * block a task that would push the workspace over its cap.
+ */
+export function evaluateWorkspaceCap({ monthlyCapUsd = null, spentMonthUsd = 0, estimatedCostUsd = 0, alertThresholdPct } = {}) {
+  const spent = round6(Math.max(0, Number(spentMonthUsd) || 0));
+  const rawThreshold = Number(alertThresholdPct);
+  const thresholdPct =
+    Number.isFinite(rawThreshold) && rawThreshold > 0 ? Math.min(100, rawThreshold) : DEFAULT_BUDGET.alertThresholdPct;
+  if (monthlyCapUsd === null || monthlyCapUsd === undefined || !Number.isFinite(Number(monthlyCapUsd))) {
+    return { capped: false, monthlyCapUsd: null, spentMonthUsd: spent, remainingUsd: null, pctUsed: null, capStatus: 'none', capExceeded: false, blocksTask: false };
+  }
+  const cap = Math.max(0, Number(monthlyCapUsd));
+  const est = Math.max(0, Number(estimatedCostUsd) || 0);
+  const capExceeded = spent >= cap;
+  const pctUsed = cap > 0 ? round2((spent / cap) * 100) : 100;
+  const capStatus = capExceeded ? 'exceeded' : pctUsed >= thresholdPct ? 'warning' : 'ok';
+  return {
+    capped: true,
+    monthlyCapUsd: cap,
+    spentMonthUsd: spent,
+    remainingUsd: round6(Math.max(0, cap - spent)),
+    pctUsed,
+    capStatus,
+    capExceeded,
+    blocksTask: capExceeded || spent + est > cap,
+  };
+}
+
 function isAvailableAgent(agent) {
   if (agent.status !== 'active' && agent.status !== 'idle') return false;
   return agent.quotaHealth !== 'critical';
@@ -451,6 +482,8 @@ export function recommendTier({
   spentTodayUsd = 0,
   spentMonthUsd = 0,
   rules = DEFAULT_ROUTING_RULES,
+  // v0.9.0 — optional per-workspace policy: { workspace, preferLocal, requireZdr, monthlyCapUsd, spentMonthUsd, zdrExcluded }
+  workspacePolicy = null,
 } = {}) {
   const effectiveBudget = { ...DEFAULT_BUDGET, ...(budget || {}) };
   const effectiveRules = { ...DEFAULT_ROUTING_RULES, ...(rules || {}) };
@@ -492,16 +525,36 @@ export function recommendTier({
     spentMonthUsd,
     estimatedCostUsd: overflowCostUsd,
   });
-  const overflowUsable = Boolean(overflowAgent) && budgetCheck.withinBudget;
+  // v0.9.0 — the workspace's own monthly cap blocks paid overflow exactly like the global caps
+  const wsPolicy = workspacePolicy && typeof workspacePolicy === 'object' ? workspacePolicy : null;
+  const wsName = wsPolicy ? String(wsPolicy.workspace || 'default') : '';
+  const wsCap = evaluateWorkspaceCap({
+    monthlyCapUsd: wsPolicy ? wsPolicy.monthlyCapUsd : null,
+    spentMonthUsd: wsPolicy?.spentMonthUsd,
+    estimatedCostUsd: overflowCostUsd,
+    alertThresholdPct: effectiveBudget.alertThresholdPct,
+  });
+  const wsBlocked = Boolean(wsPolicy) && wsCap.blocksTask;
+  const wsReason = wsBlocked
+    ? wsCap.monthlyCapUsd === 0
+      ? `workspace "${wsName}" does not allow paid Tier 2 overflow (monthly cap $0.00)`
+      : `workspace "${wsName}" monthly cap reached ($${wsCap.spentMonthUsd.toFixed(4)} of $${wsCap.monthlyCapUsd.toFixed(2)} spent this month)`
+    : '';
+  const preferLocal = wsPolicy?.preferLocal === true;
+  const zdrExcluded = Array.isArray(wsPolicy?.zdrExcluded) ? wsPolicy.zdrExcluded : [];
+
+  const overflowUsable = Boolean(overflowAgent) && budgetCheck.withinBudget && !wsBlocked;
   // v0.8.0 — when the Tier 2 cap is hit and the policy says so, send overflow work to free local Tier 1
-  const budgetBlocked = Boolean(overflowAgent) && !budgetCheck.withinBudget;
-  const autoDowngradeToLocal = effectiveBudget.autoDowngradeToLocal === true;
+  const budgetBlocked = Boolean(overflowAgent) && (!budgetCheck.withinBudget || wsBlocked);
+  const blockReason = !budgetCheck.withinBudget ? budgetCheck.reason : wsReason;
+  // v0.9.0 — a workspace that prefers local also downgrades to Tier 1 when its budget is blocked
+  const autoDowngradeToLocal = effectiveBudget.autoDowngradeToLocal === true || (preferLocal && wsBlocked);
   const budgetEval = evaluateBudget({ budget: effectiveBudget, spentTodayUsd, spentMonthUsd });
   const overflowBlockedReason = !overflowAgent
-    ? 'no Tier 2 overflow provider is configured'
-    : !budgetCheck.withinBudget
-      ? budgetCheck.reason
-      : '';
+    ? zdrExcluded.length
+      ? `workspace "${wsName}" requires Zero Data Retention and no ZDR-capable Tier 2 provider is online (excluded: ${zdrExcluded.join(', ')})`
+      : 'no Tier 2 overflow provider is configured'
+    : blockReason;
 
   const result = (tier, agent, reason, fallbackReason = '', { downgraded = false } = {}) => ({
     tier,
@@ -532,19 +585,42 @@ export function recommendTier({
       autoDowngradeToLocal,
     },
     downgradedToLocal: downgraded,
+    workspacePolicy: wsPolicy
+      ? {
+          workspace: wsName,
+          preferLocal,
+          requireZdr: wsPolicy.requireZdr !== false,
+          monthlyCapUsd: wsCap.monthlyCapUsd,
+          spentMonthUsd: wsCap.spentMonthUsd,
+          remainingUsd: wsCap.remainingUsd,
+          pctUsed: wsCap.pctUsed,
+          capStatus: wsCap.capStatus,
+          capExceeded: wsCap.capExceeded,
+          blockedOverflow: wsBlocked,
+          zdrExcluded,
+        }
+      : null,
+    // v0.9.0 — paid Tier 2 calls for a ZDR-required workspace must send provider.data_collection = "deny"
+    zdr:
+      tier === 'overflow' && wsPolicy && wsPolicy.requireZdr !== false
+        ? { required: true, denyDataCollection: true, source: 'workspace' }
+        : null,
     budgetAlert:
-      budgetBlocked || budgetEval.status !== 'ok'
+      budgetBlocked || budgetEval.status !== 'ok' || (wsPolicy && wsCap.capStatus === 'warning')
         ? {
-            status: budgetBlocked ? 'exceeded' : budgetEval.status,
+            status: budgetBlocked ? 'exceeded' : budgetEval.status !== 'ok' ? budgetEval.status : 'warning',
+            scope: budgetBlocked ? (!budgetCheck.withinBudget ? 'global' : 'workspace') : budgetEval.status !== 'ok' ? 'global' : 'workspace',
             message: budgetBlocked
-              ? `${budgetCheck.reason}. ${
+              ? `${blockReason}. ${
                   downgraded
                     ? 'Auto-downgrade is ON: routed to free local Tier 1 instead.'
                     : autoDowngradeToLocal
                       ? 'Auto-downgrade is ON but no healthy local AI could take this task.'
                       : 'Tier 2 is paused until the cap resets.'
                 }`
-              : budgetEval.alerts.join(' '),
+              : budgetEval.status !== 'ok'
+                ? budgetEval.alerts.join(' ')
+                : `Workspace "${wsName}" Tier 2 spend at ${wsCap.pctUsed}% of its $${wsCap.monthlyCapUsd.toFixed(2)} monthly cap.`,
             autoDowngradeToLocal,
             downgradedToLocal: downgraded,
           }
@@ -568,6 +644,10 @@ export function recommendTier({
   if (taskType === 'long_context' || taskType === 'deep_review') {
     const localUnsuitable =
       taskType === 'long_context' ? 'too large for the local model context' : 'deep reviews need a stronger model than Tier 1';
+    // v0.9.0 — workspace preferLocal: keep self-contained heavy work on free Tier 1 (in chunks) when a local AI is healthy
+    if (preferLocal && best.local && !budgetBlocked) {
+      return result('local', best.local, `${classReason} → workspace "${wsName}" prefers free local AI (split the input into chunks)`);
+    }
     if (overflowUsable) {
       return result('overflow', overflowAgent, `${classReason} (${localUnsuitable}) → low-cost overflow within budget`);
     }

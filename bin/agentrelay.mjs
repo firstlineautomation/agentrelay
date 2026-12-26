@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { saveDesktopLauncher } from '../src/autoconnect.mjs';
 import { DEFAULT_HOST, DEFAULT_PORT } from '../src/config.mjs';
 import { checkStagedConflicts, installPreCommitHook, uninstallPreCommitHook } from '../src/hooks.mjs';
-import { createHub } from '../src/hub.mjs';
+import { formatDoctorText, runDoctor } from '../src/doctor.mjs';
+import { APP_VERSION, createHub } from '../src/hub.mjs';
 import { initProjectRules } from '../src/init.mjs';
 import { startMcpServer } from '../src/mcp.mjs';
 import { DEFAULT_OVERFLOW_BASE_URL, runRoutineCompletion } from '../src/providers.mjs';
@@ -111,6 +112,10 @@ Usage:
                       [--overflow-model <m>] [--overflow-url ${DEFAULT_OVERFLOW_BASE_URL}] [--overflow-agent <id>]
                       [--zdr | --no-zdr] [--max-tokens 250] [--json]   (API key read from OPENROUTER_API_KEY)
   agentrelay checkin ... [--zdr true|false|clear]    (per-AI ZDR override)
+  agentrelay doctor [--json] [--probe-local [--url http://127.0.0.1:1234]] [--host <h>] [--db <path>]
+                    (read-only health & security diagnostics; exit code 2 on any failed check)
+  agentrelay workspace [list | report | set | reset] [--workspace <w>] [--prefer-local true|false]
+                    [--require-zdr true|false] [--cap <usd|none>] [--notes <text>] [--json]
 `);
 }
 
@@ -197,6 +202,35 @@ async function main() {
   }
 
   const dbPath = typeof flags.db === 'string' ? flags.db : undefined;
+
+  // v0.9.0 — read-only diagnostics; opens the DB itself so a corrupt ledger is reported, not thrown
+  if (command === 'doctor') {
+    let doctorHub = null;
+    let hubError = null;
+    try {
+      doctorHub = createHub({ dbPath });
+    } catch (err) {
+      hubError = err;
+    }
+    try {
+      const report = await runDoctor({
+        hub: doctorHub,
+        hubError,
+        appVersion: APP_VERSION,
+        dbPath: doctorHub?.dbPath ?? dbPath,
+        passwordEnabled: Boolean(typeof flags.password === 'string' ? flags.password : process.env.AGENTRELAY_PASSWORD),
+        host: typeof flags.host === 'string' ? flags.host : DEFAULT_HOST,
+        probeLocal: Boolean(flags['probe-local']),
+        localUrl: typeof flags.url === 'string' ? flags.url : undefined,
+      });
+      process.stdout.write(flags.json ? `${JSON.stringify(report, null, 2)}\n` : formatDoctorText(report));
+      if (!report.ok) process.exitCode = 2;
+    } finally {
+      doctorHub?.close();
+    }
+    return;
+  }
+
   const hub = createHub({ dbPath });
 
   if (command === 'mcp') {
@@ -698,6 +732,44 @@ async function main() {
           console.log(`Local cold-start wake-up: ${coldStart.enabled ? 'ON' : 'OFF'} (max 1 wake-up + 1 retry per request)`);
           console.log(`  Triggers on HTTP ${coldStart.statuses.join('/')}${coldStart.matchEmptyBody ? ' with an empty body or' : ' matching'} ${coldStart.patterns.length} pattern(s)`);
           console.log(`  Wake-up: POST ${coldStart.wakeEndpoint} ${JSON.stringify(coldStart.wakePayload)} (timeout ${coldStart.wakeTimeoutMs} ms)`);
+        }
+        break;
+      }
+
+      case 'workspace':
+      case 'workspaces': {
+        const sub = String(positional[0] || 'report').toLowerCase();
+        const ws = typeof flags.workspace === 'string' ? flags.workspace : positional[1];
+        let out;
+        if (sub === 'list') {
+          out = { policies: hub.listWorkspacePolicies() };
+        } else if (sub === 'report') {
+          out = hub.getWorkspaceReport(ws);
+        } else if (sub === 'set' || sub === 'reset') {
+          if (!ws) throw new Error(`workspace ${sub} requires --workspace <name>`);
+          const patch = { workspace: ws };
+          if (sub === 'reset') patch.reset = true;
+          if (flags['prefer-local'] !== undefined) patch.preferLocal = flags['prefer-local'] === true ? true : String(flags['prefer-local']);
+          if (flags['require-zdr'] !== undefined) patch.requireZdr = flags['require-zdr'] === true ? true : String(flags['require-zdr']);
+          if (flags.cap !== undefined) {
+            patch.monthlyCapUsd = ['none', 'null', ''].includes(String(flags.cap).toLowerCase()) ? null : String(flags.cap);
+          }
+          if (typeof flags.notes === 'string') patch.notes = flags.notes;
+          out = hub.setWorkspacePolicy(patch);
+        } else {
+          throw new Error(`Unknown workspace subcommand "${sub}". Use list, report, set, or reset.`);
+        }
+        if (flags.json || sub !== 'report') {
+          console.log(JSON.stringify(out, null, 2));
+        } else {
+          console.log(`Workspace spend & policy — ${out.period.label} since ${out.period.start.slice(0, 10)}`);
+          for (const w of out.workspaces) {
+            const cap = w.monthlyCapUsd === null ? 'no cap' : `cap $${w.monthlyCapUsd.toFixed(2)} (${w.capStatus})`;
+            console.log(
+              `  ${w.workspace}: ${w.calls} call(s) | T1 ${w.tierSplitPct.local}% / T2 ${w.tierSplitPct.overflow}% / T3 ${w.tierSplitPct.cloud}% | overflow $${w.overflowSpendUsd.toFixed(4)} | saved $${w.estimatedSavingsUsd.toFixed(4)} | ${cap}${w.policy.preferLocal ? ' | prefers local' : ''}${w.policy.requireZdr ? '' : ' | ZDR not required'}`
+            );
+          }
+          for (const a of out.alerts) console.log(`  ! ${a}`);
         }
         break;
       }

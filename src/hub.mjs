@@ -19,6 +19,7 @@ import {
   checkOverflowBudget,
   computeQuotaRemainingPct,
   evaluateBudget,
+  evaluateWorkspaceCap,
   computeRecommendedEffort,
   estimateCostUsd,
   estimateTokensFromChars,
@@ -38,7 +39,7 @@ import {
   resolveDenyDataCollection,
 } from './providers.mjs';
 
-export const APP_VERSION = '0.8.0';
+export const APP_VERSION = '0.9.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -2858,6 +2859,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       overflowProviders: overflowAgents.map((a) => ({ id: a.id, name: a.name, provider: a.provider, modelId: a.modelId })),
       lowBudgetWarning: evaluation.status === 'warning',
       message,
+      // v0.9.0 — per-workspace cap alerts (do not change the global status)
+      ...(() => {
+        const ws = getWorkspaceReport();
+        return { workspaceAlerts: ws.alerts, workspacesOverCap: ws.workspacesOverCap };
+      })(),
     };
   }
 
@@ -2869,13 +2875,40 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       : db.prepare("SELECT * FROM agents WHERE status != 'offline'").all()
     ).map(formatAgent);
     const { spentTodayUsd, spentMonthUsd } = getOverflowSpend();
+    // v0.9.0 — apply the workspace's policy override when a workspace is named explicitly
+    let workspacePolicy = null;
+    let routable = agents;
+    const storedPolicy = wsFilter ? getWorkspacePolicy(wsFilter) : null;
+    if (storedPolicy?.configured) {
+      const policy = storedPolicy;
+      const zdrExcluded = [];
+      if (policy.requireZdr) {
+        // A ZDR-required workspace may only use Tier 2 providers on a ZDR route (deny can be enforced)
+        const privacy = getPrivacyPolicy();
+        routable = agents.filter((a) => {
+          if (a.tier !== 'overflow') return true;
+          const keep = resolveDenyDataCollection({ agent: a, policy: { ...privacy, agentOverrides: {} } }).zdrRoute;
+          if (!keep) zdrExcluded.push(a.id);
+          return keep;
+        });
+      }
+      workspacePolicy = {
+        workspace: policy.workspace,
+        preferLocal: policy.preferLocal,
+        requireZdr: policy.requireZdr,
+        monthlyCapUsd: policy.monthlyCapUsd,
+        spentMonthUsd: getWorkspaceOverflowSpend(policy.workspace),
+        zdrExcluded,
+      };
+    }
     return recommendTier({
       task: input,
-      agents,
+      agents: routable,
       budget: getBudget(),
       spentTodayUsd,
       spentMonthUsd,
       rules: getRoutingRules(),
+      workspacePolicy,
     });
   }
 
@@ -3171,6 +3204,306 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return { coldStart: next };
   }
 
+  /* ======================================================================= */
+  /* v0.9.0 — per-workspace routing / budget policy overrides                 */
+  /* ======================================================================= */
+
+  const WORKSPACE_POLICY_KEYS = ['preferLocal', 'requireZdr', 'monthlyCapUsd', 'notes'];
+  const MAX_WORKSPACE_NAME = 120;
+  const MAX_WORKSPACE_NOTES = 200;
+  const MAX_WORKSPACE_CAP_USD = 1000000;
+  // eslint-disable-next-line no-control-regex
+  const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+  function defaultWorkspacePolicy(workspace) {
+    return { workspace, preferLocal: false, requireZdr: true, monthlyCapUsd: null, notes: '', configured: false, createdAt: null, updatedAt: null };
+  }
+
+  /** Validates a workspace name used as a policy key (plain text, no control characters). */
+  function normalizePolicyWorkspace(raw, label = 'workspace') {
+    if (typeof raw !== 'string' || !raw.trim()) throw new Error(`${label} is required`);
+    const ws = raw.trim();
+    if (ws.length > MAX_WORKSPACE_NAME) throw new Error(`${label} must be ${MAX_WORKSPACE_NAME} characters or fewer`);
+    if (CONTROL_CHARS_RE.test(ws)) throw new Error(`${label} must not contain control characters`);
+    if (ws.toLowerCase() === 'all') throw new Error(`${label} "all" is reserved (it means every workspace)`);
+    return ws;
+  }
+
+  /**
+   * v0.9.0 — Validate a workspace policy patch. preferLocal / requireZdr are booleans,
+   * monthlyCapUsd is a number >= 0 or null (null / "" = no workspace cap, 0 = no paid overflow),
+   * notes is a short plain-text label. Unknown keys are reported, never stored.
+   */
+  function normalizeWorkspacePolicyPatch(patch, label = 'workspacePolicy') {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error(`${label} must be an object`);
+    const clean = {};
+    const ignored = [];
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) continue;
+      if (k === 'preferLocal' || k === 'requireZdr') {
+        clean[k] = parseBooleanSetting(v, `${label}.${k}`);
+      } else if (k === 'monthlyCapUsd') {
+        if (v === null || v === '') {
+          clean.monthlyCapUsd = null;
+        } else {
+          const n = typeof v === 'string' ? Number(v.trim()) : v;
+          if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > MAX_WORKSPACE_CAP_USD) {
+            throw new Error(`${label}.monthlyCapUsd must be null or a number between 0 and ${MAX_WORKSPACE_CAP_USD}`);
+          }
+          clean.monthlyCapUsd = round6(n);
+        }
+      } else if (k === 'notes') {
+        if (v === null) {
+          clean.notes = '';
+          continue;
+        }
+        if (typeof v !== 'string') throw new Error(`${label}.notes must be a string`);
+        const notes = v.trim();
+        if (notes.length > MAX_WORKSPACE_NOTES) throw new Error(`${label}.notes must be ${MAX_WORKSPACE_NOTES} characters or fewer`);
+        if (CONTROL_CHARS_RE.test(notes)) throw new Error(`${label}.notes must be plain text without control characters`);
+        clean.notes = notes;
+      } else {
+        ignored.push(k);
+      }
+    }
+    return { clean, ignored };
+  }
+
+  function formatWorkspacePolicyRow(row) {
+    return {
+      workspace: row.workspace,
+      preferLocal: row.prefer_local === 1,
+      requireZdr: row.require_zdr !== 0,
+      monthlyCapUsd: row.monthly_cap_usd === null || row.monthly_cap_usd === undefined ? null : round6(row.monthly_cap_usd),
+      notes: row.notes || '',
+      configured: true,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function listWorkspacePolicies() {
+    return db.prepare('SELECT * FROM workspace_policies ORDER BY workspace ASC').all().map(formatWorkspacePolicyRow);
+  }
+
+  /** Effective policy for a workspace (stored override, or the safe defaults with configured: false). */
+  function getWorkspacePolicy(workspace) {
+    const ws = normalizeWorkspace(workspace);
+    const row = db.prepare('SELECT * FROM workspace_policies WHERE workspace = ?').get(ws);
+    return row ? formatWorkspacePolicyRow(row) : defaultWorkspacePolicy(ws);
+  }
+
+  function upsertWorkspacePolicy(policy, ts) {
+    db.prepare(
+      `INSERT INTO workspace_policies (workspace, prefer_local, require_zdr, monthly_cap_usd, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(workspace) DO UPDATE SET
+         prefer_local = excluded.prefer_local,
+         require_zdr = excluded.require_zdr,
+         monthly_cap_usd = excluded.monthly_cap_usd,
+         notes = excluded.notes,
+         updated_at = excluded.updated_at`
+    ).run(
+      policy.workspace,
+      policy.preferLocal ? 1 : 0,
+      policy.requireZdr === false ? 0 : 1,
+      policy.monthlyCapUsd === null || policy.monthlyCapUsd === undefined ? null : policy.monthlyCapUsd,
+      policy.notes || '',
+      ts,
+      ts
+    );
+  }
+
+  /**
+   * v0.9.0 — Create / update (or `reset: true` to remove) a workspace policy override.
+   * Returns the effective policy, ignored keys, and the workspace's spend report.
+   */
+  function setWorkspacePolicy({ workspace, reset = false, ...patch } = {}) {
+    const ws = normalizePolicyWorkspace(workspace);
+    if (reset === true || reset === 'true') {
+      const info = db.prepare('DELETE FROM workspace_policies WHERE workspace = ?').run(ws);
+      logEvent('workspace_policy_reset', 'user', ws, `Workspace "${ws}" policy reset to defaults`, { workspace: ws });
+      return { action: info.changes ? 'reset' : 'unchanged', policy: getWorkspacePolicy(ws), ignoredKeys: [], report: getWorkspaceReport(ws).workspaces[0] };
+    }
+    const { clean, ignored } = normalizeWorkspacePolicyPatch(patch);
+    const current = getWorkspacePolicy(ws);
+    const next = {
+      workspace: ws,
+      preferLocal: clean.preferLocal ?? current.preferLocal,
+      requireZdr: clean.requireZdr ?? current.requireZdr,
+      monthlyCapUsd: clean.monthlyCapUsd !== undefined ? clean.monthlyCapUsd : current.monthlyCapUsd,
+      notes: clean.notes ?? current.notes,
+    };
+    upsertWorkspacePolicy(next, nowIso(now()));
+    logEvent(
+      'workspace_policy_updated',
+      'user',
+      ws,
+      `Workspace "${ws}" policy: prefer local ${next.preferLocal ? 'ON' : 'OFF'}, ZDR ${next.requireZdr ? 'required' : 'not required'}, monthly cap ${
+        next.monthlyCapUsd === null ? 'none' : `$${next.monthlyCapUsd.toFixed(2)}`
+      }`,
+      next
+    );
+    return {
+      action: current.configured ? 'updated' : 'created',
+      policy: getWorkspacePolicy(ws),
+      ignoredKeys: ignored,
+      report: getWorkspaceReport(ws).workspaces[0],
+    };
+  }
+
+  function monthWindow() {
+    const d = new Date(now());
+    const start = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)).toISOString();
+    const end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString();
+    return { start, end };
+  }
+
+  /** Month-to-date paid Tier 2 spend for one workspace. */
+  function getWorkspaceOverflowSpend(workspace) {
+    const { start } = monthWindow();
+    const row = db
+      .prepare(
+        `SELECT COALESCE(SUM(actual_cost_usd), 0) AS spent FROM savings_ledger
+         WHERE tier = 'overflow' AND workspace = ? AND created_at >= ?`
+      )
+      .get(normalizeWorkspace(workspace), start);
+    return round6(row?.spent);
+  }
+
+  /**
+   * v0.9.0 — Month-to-date (UTC calendar month) per-workspace report: call count, Tier 1/2/3 split,
+   * paid overflow USD, estimated savings USD vs. Tier 3 cloud, and the workspace's own cap state.
+   * Pass a workspace to get exactly that one; omit it for every workspace with ledger rows or a policy.
+   */
+  function getWorkspaceReport(workspace) {
+    const { start, end } = monthWindow();
+    const budget = getBudget();
+    const only = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
+    const rows = db
+      .prepare(
+        `SELECT workspace, tier, COUNT(*) AS calls,
+                COALESCE(SUM(actual_cost_usd), 0) AS cost,
+                COALESCE(SUM(saved_usd), 0) AS saved
+         FROM savings_ledger
+         WHERE created_at >= ? AND created_at < ? ${only ? 'AND workspace = ?' : ''}
+         GROUP BY workspace, tier`
+      )
+      .all(...(only ? [start, end, only] : [start, end]));
+    const policies = new Map(listWorkspacePolicies().map((p) => [p.workspace, p]));
+    const names = new Set(only ? [only] : [...policies.keys(), ...rows.map((r) => r.workspace)]);
+    const emptyTier = () => ({ calls: 0, costUsd: 0, savedUsd: 0 });
+    const byWs = new Map([...names].map((n) => [n, { local: emptyTier(), overflow: emptyTier(), cloud: emptyTier() }]));
+    for (const r of rows) {
+      const tiers = byWs.get(r.workspace);
+      if (!tiers || !tiers[r.tier]) continue;
+      tiers[r.tier] = { calls: Number(r.calls) || 0, costUsd: round6(r.cost), savedUsd: round6(r.saved) };
+    }
+    const pct = (n, total) => (total ? Math.round((n / total) * 10000) / 100 : 0);
+    const alerts = [];
+    const workspaces = [...byWs.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, tiers]) => {
+        const policy = policies.get(name) || defaultWorkspacePolicy(name);
+        const calls = tiers.local.calls + tiers.overflow.calls + tiers.cloud.calls;
+        const overflowSpendUsd = tiers.overflow.costUsd;
+        const cap = evaluateWorkspaceCap({
+          monthlyCapUsd: policy.monthlyCapUsd,
+          spentMonthUsd: overflowSpendUsd,
+          alertThresholdPct: budget.alertThresholdPct,
+        });
+        let alert = null;
+        if (cap.capStatus === 'exceeded') {
+          alert =
+            cap.monthlyCapUsd === 0
+              ? `Workspace "${name}" does not allow paid Tier 2 overflow (cap $0.00); overflow work is routed elsewhere.`
+              : `Workspace "${name}" monthly cap reached: $${cap.spentMonthUsd.toFixed(4)} of $${cap.monthlyCapUsd.toFixed(2)} spent (${cap.pctUsed}%). Paid overflow is paused for this workspace.`;
+        } else if (cap.capStatus === 'warning') {
+          alert = `Workspace "${name}" Tier 2 spend at ${cap.pctUsed}% of its $${cap.monthlyCapUsd.toFixed(2)} monthly cap.`;
+        }
+        if (alert) alerts.push(alert);
+        return {
+          workspace: name,
+          policy,
+          calls,
+          tiers,
+          tierSplitPct: {
+            local: pct(tiers.local.calls, calls),
+            overflow: pct(tiers.overflow.calls, calls),
+            cloud: pct(tiers.cloud.calls, calls),
+          },
+          overflowSpendUsd,
+          totalSpendUsd: round6(tiers.local.costUsd + tiers.overflow.costUsd + tiers.cloud.costUsd),
+          estimatedSavingsUsd: round6(tiers.local.savedUsd + tiers.overflow.savedUsd + tiers.cloud.savedUsd),
+          monthlyCapUsd: cap.monthlyCapUsd,
+          remainingUsd: cap.remainingUsd,
+          pctUsed: cap.pctUsed,
+          capStatus: cap.capStatus,
+          capExceeded: cap.capExceeded,
+          alert,
+        };
+      });
+    const totals = workspaces.reduce(
+      (acc, w) => ({
+        calls: acc.calls + w.calls,
+        overflowSpendUsd: round6(acc.overflowSpendUsd + w.overflowSpendUsd),
+        estimatedSavingsUsd: round6(acc.estimatedSavingsUsd + w.estimatedSavingsUsd),
+      }),
+      { calls: 0, overflowSpendUsd: 0, estimatedSavingsUsd: 0 }
+    );
+    return {
+      period: { label: 'month-to-date (UTC)', start, end },
+      alertThresholdPct: budget.alertThresholdPct,
+      workspaces,
+      totals,
+      workspacesOverCap: workspaces.filter((w) => w.capExceeded).map((w) => w.workspace),
+      alerts,
+    };
+  }
+
+  /** v0.9.0 — Runtime guard used by runRoutineCompletion before any paid Tier 2 call. */
+  function checkWorkspaceOverflow({ workspace, estimatedCostUsd = 0 } = {}) {
+    const policy = getWorkspacePolicy(workspace);
+    const cap = evaluateWorkspaceCap({
+      monthlyCapUsd: policy.monthlyCapUsd,
+      spentMonthUsd: getWorkspaceOverflowSpend(policy.workspace),
+      estimatedCostUsd,
+      alertThresholdPct: getBudget().alertThresholdPct,
+    });
+    return {
+      workspace: policy.workspace,
+      policy,
+      ...cap,
+      allowed: !cap.blocksTask,
+      reason: cap.blocksTask
+        ? `workspace "${policy.workspace}" monthly cap reached ($${cap.spentMonthUsd.toFixed(4)} of $${cap.monthlyCapUsd.toFixed(2)})`
+        : '',
+    };
+  }
+
+  /** v0.9.0 — Read-only agent listing (no expiry sweep / writes), used by `agentrelay doctor`. */
+  function listAgents() {
+    return db.prepare('SELECT * FROM agents ORDER BY workspace ASC, id ASC').all().map(formatAgent);
+  }
+
+  /** v0.9.0 — Read-only SQLite health check for `agentrelay doctor`. */
+  function checkDatabaseIntegrity() {
+    const results = db.prepare('PRAGMA integrity_check').all().map((r) => String(Object.values(r)[0]));
+    const journal = db.prepare('PRAGMA journal_mode').get();
+    const count = (table) => Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n || 0);
+    return {
+      ok: results.length === 1 && results[0] === 'ok',
+      result: results.slice(0, 20),
+      journalMode: journal ? String(Object.values(journal)[0]) : '',
+      counts: {
+        agents: count('agents'),
+        ledgerRows: count('savings_ledger'),
+        settings: count('settings'),
+        workspacePolicies: count('workspace_policies'),
+      },
+    };
+  }
+
   function exportConfig() {
     const counter = { count: 0 };
     const agents = db
@@ -3208,6 +3541,14 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         // v0.6.0
         privacy: getPrivacyPolicy(),
         coldStart: getColdStartPolicy(),
+        // v0.9.0
+        workspacePolicies: listWorkspacePolicies().map(({ workspace, preferLocal, requireZdr, monthlyCapUsd, notes }) => ({
+          workspace,
+          preferLocal,
+          requireZdr,
+          monthlyCapUsd,
+          notes,
+        })),
       },
       counter
     );
@@ -3259,7 +3600,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const hasRules = snapshot.routingRules !== undefined;
     const hasPrivacy = snapshot.privacy !== undefined;
     const hasColdStart = snapshot.coldStart !== undefined;
-    if (!hasAgents && !hasBudgets && !hasRules && !hasPrivacy && !hasColdStart) {
+    const hasWorkspacePolicies = snapshot.workspacePolicies !== undefined;
+    if (!hasAgents && !hasBudgets && !hasRules && !hasPrivacy && !hasColdStart && !hasWorkspacePolicies) {
       errors.push('Snapshot has nothing to import (expected agents, budgets, or routingRules)');
     }
     if (hasAgents && !Array.isArray(snapshot.agents)) {
@@ -3393,12 +3735,54 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       }
     }
 
+    // v0.9.0 — per-workspace policy overrides
+    const workspacePolicyPlan = [];
+    if (hasWorkspacePolicies) {
+      if (!Array.isArray(snapshot.workspacePolicies)) {
+        errors.push('workspacePolicies must be an array');
+      } else {
+        const seenWs = new Set();
+        for (const [idx, raw] of snapshot.workspacePolicies.entries()) {
+          const where = `workspacePolicies[${idx}]`;
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            errors.push(`${where} must be an object`);
+            continue;
+          }
+          try {
+            const { workspace: rawWs, ...rest } = raw;
+            const ws = normalizePolicyWorkspace(rawWs, `${where}.workspace`);
+            if (seenWs.has(ws)) {
+              errors.push(`${where}.workspace "${ws}" is duplicated`);
+              continue;
+            }
+            seenWs.add(ws);
+            const { clean, ignored } = normalizeWorkspacePolicyPatch(rest, where);
+            for (const k of ignored) warnings.push(`${where}.${k} ignored (unknown field)`);
+            const base = getWorkspacePolicy(ws);
+            workspacePolicyPlan.push({
+              action: base.configured ? 'update' : 'create',
+              policy: {
+                workspace: ws,
+                preferLocal: clean.preferLocal ?? base.preferLocal,
+                requireZdr: clean.requireZdr ?? base.requireZdr,
+                monthlyCapUsd: clean.monthlyCapUsd !== undefined ? clean.monthlyCapUsd : base.monthlyCapUsd,
+                notes: clean.notes ?? base.notes,
+              },
+            });
+          } catch (err) {
+            errors.push(err.message);
+          }
+        }
+      }
+    }
+
     const plan = {
       agents: agentPlan.map((p) => ({ id: p.agent.id, action: p.action, tier: p.agent.routingTier ?? null })),
       budgets: budgetPlan,
       routingRules: rulesPlan,
       privacy: privacyPlan,
       coldStart: coldStartPlan,
+      workspacePolicies: workspacePolicyPlan.map((p) => ({ ...p.policy, action: p.action })),
       summary: {
         create: agentPlan.filter((p) => p.action === 'create').length,
         update: agentPlan.filter((p) => p.action === 'update').length,
@@ -3467,11 +3851,14 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       if (rulesPlan) putSetting('routing_rules', rulesPlan);
       if (privacyPlan) putSetting('privacy', privacyPlan);
       if (coldStartPlan) putSetting('cold_start', coldStartPlan);
+      for (const { policy } of workspacePolicyPlan) upsertWorkspacePolicy(policy, ts);
       logEvent(
         'config_imported',
         'user',
         DEFAULT_WORKSPACE,
-        `Restored settings backup: ${plan.summary.create} new AI(s), ${plan.summary.update} updated${budgetPlan ? ', budget' : ''}${rulesPlan ? ', routing rules' : ''}`,
+        `Restored settings backup: ${plan.summary.create} new AI(s), ${plan.summary.update} updated${budgetPlan ? ', budget' : ''}${rulesPlan ? ', routing rules' : ''}${
+          workspacePolicyPlan.length ? `, ${workspacePolicyPlan.length} workspace polic${workspacePolicyPlan.length === 1 ? 'y' : 'ies'}` : ''
+        }`,
         plan.summary
       );
       db.exec('COMMIT');
@@ -3537,5 +3924,13 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     resolveAgentZdr,
     getColdStartPolicy,
     setColdStartPolicy,
+    // v0.9.0
+    listWorkspacePolicies,
+    getWorkspacePolicy,
+    setWorkspacePolicy,
+    getWorkspaceReport,
+    checkWorkspaceOverflow,
+    checkDatabaseIntegrity,
+    listAgents,
   };
 }

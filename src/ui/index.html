@@ -1189,6 +1189,11 @@
         .v080-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
         .v080-list { margin: 0; padding-left: 1.1rem; font-size: var(--text-sm); }
         .v080-error { color: var(--red); background: var(--red-soft); border-radius: 4px; padding: 0.4rem 0.6rem; font-size: var(--text-sm); }
+        /* v0.9.0 — workspace spend & policy */
+        .v090-table-wrap { overflow-x: auto; margin-top: 0.5rem; }
+        .v090-tags { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+        .v090-notes { color: var(--ink-secondary); font-size: var(--text-sm); }
+        .v090-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
       </style>
       <section class="sheet" id="v080BudgetSection" aria-labelledby="v080BudgetHeading">
         <div class="sheet-bar">
@@ -1242,6 +1247,70 @@
             </label>
             <div class="v080-row">
               <a class="btn-subtle" id="v080ExportLink" href="/api/ledger/export.csv" download="agentrelay-ledger.csv">Download ledger (.csv)</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- v0.9.0 — Workspace spend & policy (delegated data-action / data-change-action listeners only) -->
+      <section class="sheet" id="v090WorkspaceSection" aria-labelledby="v090WorkspaceHeading">
+        <div class="sheet-bar">
+          <h2 id="v090WorkspaceHeading">Workspace spend &amp; policy</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link" data-action="workspace-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Month-to-date calls, Tier 1/2/3 split, paid overflow spend and savings for each workspace. A workspace can have its own monthly overflow limit, prefer your free local AI, and require Zero Data Retention.
+        </div>
+        <div class="v080-error hidden" id="v090WorkspaceError" role="alert"></div>
+        <p class="v080-meta" id="v090WorkspaceStatus" aria-live="polite">Loading workspaces...</p>
+        <ul class="v080-list" id="v090WorkspaceAlerts"></ul>
+        <div class="v090-table-wrap">
+          <table class="v070-table" id="v090WorkspaceTable">
+            <thead>
+              <tr>
+                <th scope="col">Workspace</th>
+                <th scope="col">Calls</th>
+                <th scope="col">Tier 1 / 2 / 3</th>
+                <th scope="col">Overflow spend</th>
+                <th scope="col">Saved</th>
+                <th scope="col">Monthly limit</th>
+                <th scope="col">Policy</th>
+                <th scope="col"><span class="v090-sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="v090WorkspaceRows"></tbody>
+          </table>
+        </div>
+        <div class="v080-grid">
+          <div class="v080-box">
+            <h3>Edit workspace policy</h3>
+            <label class="v080-field" for="v090WorkspaceSelect">Workspace
+              <select id="v090WorkspaceSelect" data-change-action="workspace-select">
+                <option value="">New workspace...</option>
+              </select>
+            </label>
+            <label class="v080-field" for="v090WorkspaceName">Name
+              <input type="text" id="v090WorkspaceName" maxlength="120" autocomplete="off" placeholder="e.g. client-a" />
+            </label>
+            <label class="v080-field" for="v090CapInput">Monthly overflow limit (USD, blank = no limit, 0 = no paid overflow)
+              <input type="number" id="v090CapInput" min="0" step="0.01" inputmode="decimal" />
+            </label>
+            <label class="v080-field" for="v090NotesInput">Notes (plain text)
+              <input type="text" id="v090NotesInput" maxlength="200" autocomplete="off" />
+            </label>
+            <label class="v080-row" for="v090PreferLocal">
+              <input type="checkbox" id="v090PreferLocal" />
+              <span>Prefer free local AI for big documents and reviews</span>
+            </label>
+            <label class="v080-row" for="v090RequireZdr">
+              <input type="checkbox" id="v090RequireZdr" checked />
+              <span>Require Zero Data Retention on paid overflow</span>
+            </label>
+            <div class="v080-row">
+              <button type="button" class="btn-subtle" data-action="workspace-policy-save">Save policy</button>
+              <button type="button" class="btn-link" data-action="workspace-policy-reset">Reset to defaults</button>
             </div>
           </div>
         </div>
@@ -4479,6 +4548,180 @@
           const days = String(el.value || '').replace(/[^0-9]/g, '');
           $('v080ExportLink').setAttribute('href', days ? `/api/ledger/export.csv?days=${days}` : '/api/ledger/export.csv');
         }
+      });
+
+      refresh();
+      setInterval(() => {
+        if (document.visibilityState === 'visible' && section.offsetParent !== null) refresh();
+      }, 15000);
+    })();
+  </script>
+
+  <script id="v090WorkspacePanelScript">
+    (() => {
+      const section = document.getElementById('v090WorkspaceSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const usd = (n) => `$${(Number(n) || 0).toFixed(4)}`;
+      const CAP_LABELS = { none: 'No limit', ok: 'OK', warning: 'Warning', exceeded: 'Limit reached' };
+      let workspaces = [];
+      let busy = false;
+
+      async function api(path, options = {}) {
+        const res = await fetch(path, {
+          credentials: 'same-origin',
+          ...options,
+          headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        });
+        const text = await res.text();
+        let data = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok) {
+          const err = new Error(data.error || `HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      }
+
+      function showError(message) {
+        const box = $('v090WorkspaceError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function capCell(w) {
+        if (w.monthlyCapUsd === null || w.monthlyCapUsd === undefined) return `<span class="v090-notes">${esc(CAP_LABELS.none)}</span>`;
+        const cls = w.capStatus === 'exceeded' || w.capStatus === 'warning' ? w.capStatus : 'ok';
+        return (
+          `${esc(usd(w.monthlyCapUsd))} <span class="v080-pill ${cls}">${esc(CAP_LABELS[cls])}</span>` +
+          (w.pctUsed !== null ? ` <span class="v090-notes">${esc(w.pctUsed)}% used</span>` : '')
+        );
+      }
+
+      function policyCell(p) {
+        const tags = [];
+        if (!p.configured) tags.push('<span class="v090-notes">Defaults</span>');
+        if (p.preferLocal) tags.push('<span class="v080-pill ok">Local first</span>');
+        tags.push(p.requireZdr ? '<span class="v080-pill ok">ZDR</span>' : '<span class="v080-pill warning">ZDR off</span>');
+        const notes = p.notes ? `<div class="v090-notes">${esc(p.notes)}</div>` : '';
+        return `<div class="v090-tags">${tags.join('')}</div>${notes}`;
+      }
+
+      function render(report) {
+        workspaces = Array.isArray(report.workspaces) ? report.workspaces : [];
+        const t = report.totals || {};
+        $('v090WorkspaceStatus').textContent = workspaces.length
+          ? `${workspaces.length} workspace(s), ${t.calls || 0} call(s) this month · ${usd(t.overflowSpendUsd)} paid overflow · ${usd(t.estimatedSavingsUsd)} saved`
+          : 'No routed calls or workspace policies yet this month.';
+        const alerts = Array.isArray(report.alerts) ? report.alerts : [];
+        $('v090WorkspaceAlerts').innerHTML = alerts.map((a) => `<li>${esc(a)}</li>`).join('');
+        $('v090WorkspaceRows').innerHTML = workspaces
+          .map((w) => {
+            const s = w.tierSplitPct || {};
+            return (
+              `<tr><th scope="row">${esc(w.workspace)}</th>` +
+              `<td>${esc(w.calls)}</td>` +
+              `<td>${esc(s.local)}% / ${esc(s.overflow)}% / ${esc(s.cloud)}%</td>` +
+              `<td>${esc(usd(w.overflowSpendUsd))}</td>` +
+              `<td>${esc(usd(w.estimatedSavingsUsd))}</td>` +
+              `<td>${capCell(w)}</td>` +
+              `<td>${policyCell(w.policy || {})}</td>` +
+              `<td><button type="button" class="btn-link" data-action="workspace-edit" data-workspace="${esc(w.workspace)}">Edit</button></td></tr>`
+            );
+          })
+          .join('');
+        const select = $('v090WorkspaceSelect');
+        const current = select.value;
+        select.innerHTML =
+          '<option value="">New workspace...</option>' +
+          workspaces.map((w) => `<option value="${esc(w.workspace)}">${esc(w.workspace)}</option>`).join('');
+        if (workspaces.some((w) => w.workspace === current)) select.value = current;
+      }
+
+      function fillForm(name) {
+        const w = workspaces.find((x) => x.workspace === name);
+        const p = w ? w.policy : { preferLocal: false, requireZdr: true, monthlyCapUsd: null, notes: '' };
+        $('v090WorkspaceSelect').value = w ? name : '';
+        $('v090WorkspaceName').value = name || '';
+        $('v090CapInput').value = p.monthlyCapUsd === null || p.monthlyCapUsd === undefined ? '' : p.monthlyCapUsd;
+        $('v090NotesInput').value = p.notes || '';
+        $('v090PreferLocal').checked = p.preferLocal === true;
+        $('v090RequireZdr').checked = p.requireZdr !== false;
+      }
+
+      async function refresh() {
+        try {
+          const res = await api('/api/workspaces/policies');
+          render(res.report || {});
+          showError('');
+        } catch (err) {
+          if (err.status !== 401) showError(`Could not load workspaces: ${err.message}`);
+        }
+      }
+
+      async function save(body) {
+        if (busy) return;
+        busy = true;
+        try {
+          await api('/api/workspaces/policy', { method: 'POST', body: JSON.stringify(body) });
+          showError('');
+          await refresh();
+          fillForm(body.workspace);
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          busy = false;
+        }
+      }
+
+      function readForm() {
+        const workspace = $('v090WorkspaceName').value.trim();
+        if (!workspace) throw new Error('Enter a workspace name.');
+        const rawCap = $('v090CapInput').value.trim();
+        let monthlyCapUsd = null;
+        if (rawCap !== '') {
+          monthlyCapUsd = Number(rawCap);
+          if (!Number.isFinite(monthlyCapUsd) || monthlyCapUsd < 0) throw new Error('Monthly limit must be blank or a number of 0 or more.');
+        }
+        return {
+          workspace,
+          monthlyCapUsd,
+          notes: $('v090NotesInput').value.trim(),
+          preferLocal: $('v090PreferLocal').checked,
+          requireZdr: $('v090RequireZdr').checked,
+        };
+      }
+
+      document.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-action]');
+        if (!btn || !section.contains(btn)) return;
+        const action = btn.dataset.action;
+        if (action === 'workspace-refresh') refresh();
+        else if (action === 'workspace-edit') fillForm(btn.dataset.workspace || '');
+        else if (action === 'workspace-policy-save') {
+          try {
+            save(readForm());
+          } catch (err) {
+            showError(err.message);
+          }
+        } else if (action === 'workspace-policy-reset') {
+          const workspace = $('v090WorkspaceName').value.trim();
+          if (!workspace) showError('Pick a workspace to reset.');
+          else save({ workspace, reset: true });
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.changeAction === 'workspace-select') fillForm(el.value);
       });
 
       refresh();

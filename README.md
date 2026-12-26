@@ -22,6 +22,21 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v0.9.0
+
+Per-workspace routing/budget policies and a one-command health check. Still **zero runtime dependencies**, all v0.7.1 XSS / CSRF / Host / SSRF protections and v0.8.0 budget and CSV-export protections are kept, and every v0.8.x CLI command, REST route, MCP tool and database still works.
+
+- **Per-workspace policies** — Each workspace (for example one per client) can override the global routing settings: `preferLocal` (keep large-document and deep-review work on a healthy free local Tier 1 AI, in chunks; interactive coding always stays on Tier 3), `requireZdr` (default `true`: paid Tier 2 calls must use a Zero Data Retention route with `provider.data_collection: "deny"`, and Tier 2 providers that can't do that are left out), `monthlyCapUsd` (the workspace's own monthly Tier 2 limit; `null` = no workspace limit, `0` = never pay for overflow in this workspace), and a short `notes` label. Policies are stored in SQLite; `reset: true` removes an override.
+- **Workspace-aware routing** — When a route recommendation names a workspace, its policy is applied on top of the global budget. A workspace over its own limit stops using paid overflow (falls back to Tier 3 cloud, or to free local Tier 1 when `preferLocal` is on), while other workspaces keep Tier 2. Recommendations now include a `workspacePolicy` block (`capStatus`, `capExceeded`, `blockedOverflow`, `zdrExcluded`) and a `zdr` block for Tier 2 routes, and `budgetAlert.scope` says whether the `global` or `workspace` limit triggered the alert.
+- **Workspace report** — `hub.getWorkspaceReport()` returns month-to-date calls, Tier 1 / 2 / 3 split, paid overflow spend, estimated savings and limit status for each workspace, plus `alerts`.
+- **MCP tools** — `get_workspace_report` (optional `workspace`) and `configure_workspace_policy` (`workspace`, `preferLocal`, `requireZdr`, `monthlyCapUsd`, `notes`, `reset`; call it with no arguments to list all policies, or with only `workspace` to read one). Both use strict schemas: unknown or out-of-range arguments return `isError: true` and change nothing.
+- **REST** — `GET /api/workspaces/policies` (all policies plus the report), `GET /api/workspaces/report[?workspace=…]`, and `POST /api/workspaces/policy`. POST requires a password if one is set, and goes through the same localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type: application/json` CSRF guards as every other write. Invalid values return `400`.
+- **`agentrelay doctor`** — Read-only diagnostics: Node.js runtime version, SQLite ledger integrity, dashboard access (password / loopback binding), Zero Data Retention guard, SSRF local-URL guard self-test, Tier 2 budget status, and (with `--probe-local [--url …]`) whether the local Tier 1 server responds. Prints a plain-text report, or JSON with `--json`; exits with code `2` if any check fails.
+- **`GET /api/doctor`** — The same checks over HTTP, without network probing. Like `/api/health` it works while the dashboard is locked, but callers who are not logged in only get check ids and statuses (no paths, amounts, names or endpoints).
+- **Dashboard card: Workspace policies** — A per-workspace table (calls, tier split, spend, savings, limit status, policy tags) with an edit form. It uses only delegated `data-action` listeners, with **no inline event handlers**, and all dynamic values are HTML-escaped.
+
+---
+
 ## What's new in v0.8.0
 
 Budget guardrails, automatic downgrade to your free local AI, and a spreadsheet-safe ledger export. Still **zero runtime dependencies**, all v0.7.1 security hardening is kept, and every v0.7.x CLI command, REST route, MCP tool and database still works.
@@ -239,6 +254,8 @@ Open **http://127.0.0.1:4310** and click **Setup AIs → Next: Connect your AIs 
 - `configure_cold_start` — Inspect or update the LM Studio HTTP 400 single wake-up retry policy; non-local wake endpoints are rejected (v0.7.0).
 - `get_budget_status` — Real-time Tier 2 spend vs daily/monthly budgets: `ok` / `warning` / `exceeded`, USD spent & remaining, % used, paused/downgraded flags (v0.8.0).
 - `configure_budget` — Inspect or set `dailyCapUsd`, `monthlyCapUsd`, `alertThresholdPct`, and `autoDowngradeToLocal` (v0.8.0).
+- `get_workspace_report` — Month-to-date calls, tier split, Tier 2 spend, savings and limit status for each workspace (v0.9.0).
+- `configure_workspace_policy` — Inspect, set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0).
 - `get_coordination_board` — Read the full live board snapshot (also exposed as MCP resource `agentrelay://board`).
 
 ---
@@ -261,6 +278,10 @@ npm test
 node bin/agentrelay.mjs report --markdown
 node bin/agentrelay.mjs zdr status
 node bin/agentrelay.mjs cold-start status
+
+# v0.9.0: read-only health check (add --json, or --probe-local [--url http://127.0.0.1:1234])
+node bin/agentrelay.mjs doctor
+agentrelay doctor --probe-local --json
 
 # Auto-generate coordination rule files for Antigravity, Claude Code, Cursor & Codex
 node bin/agentrelay.mjs init --dir . --workspace myapp
@@ -303,6 +324,9 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET / POST /api/privacy` | Zero Data Retention guard and local cold-start wake-up policy (v0.6.0) |
 | `GET / POST /api/budget` | Budget guardrails: caps, alert threshold, `autoDowngradeToLocal`, and live `ok`/`warning`/`exceeded` status (v0.8.0) |
 | `GET /api/ledger/export.csv?days=&workspace=` | Formula-safe RFC 4180 CSV download of the savings & spend ledger (v0.8.0) |
+| `GET /api/workspaces/policies`, `GET /api/workspaces/report?workspace=` | Per-workspace policies and month-to-date spend / tier split / limit report (v0.9.0) |
+| `POST /api/workspaces/policy` | Set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0) |
+| `GET /api/doctor` | Read-only diagnostics; details hidden unless logged in (v0.9.0) |
 
 ---
 

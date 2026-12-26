@@ -10,6 +10,8 @@ import {
   saveDesktopLauncher,
 } from './autoconnect.mjs';
 import { DEFAULT_HOST, DEFAULT_PORT } from './config.mjs';
+import { redactDoctorReport, runDoctor } from './doctor.mjs';
+import { APP_VERSION } from './hub.mjs';
 import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watchers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -270,6 +272,24 @@ export async function startServer({
           payload.cliPath = CLI_PATH;
         }
         sendJson(res, 200, payload);
+        return;
+      }
+
+      // v0.9.0 — read-only diagnostics. Like /api/health it is reachable while locked, but an
+      // unauthenticated caller only gets check ids + statuses (no paths, amounts, names or endpoints).
+      // Never probes the network from the HTTP API.
+      if (method === 'GET' && pathname === '/api/doctor') {
+        const authenticated = isAuthorized(req);
+        const report = await runDoctor({
+          hub,
+          appVersion: APP_VERSION,
+          passwordEnabled: Boolean(authPassword),
+          host,
+          probeLocal: false,
+          redactPaths: !authenticated,
+        });
+        const payload = authenticated ? report : redactDoctorReport(report);
+        sendJson(res, 200, { ...payload, authRequired: Boolean(authPassword), authenticated });
         return;
       }
 
@@ -749,6 +769,34 @@ export async function startServer({
           routingRules: rulesResult ? rulesResult.routingRules : hub.getRoutingRules(),
           ignoredKeys: budgetResult.ignoredKeys,
         });
+        return;
+      }
+
+      // v0.9.0 — per-workspace routing / budget policy overrides + month-to-date spend breakdown
+      // (POST passes the global Host / Origin / Sec-Fetch-Site / Content-Type CSRF guards and auth above)
+      if (method === 'GET' && pathname === '/api/workspaces/policies') {
+        sendJson(res, 200, { policies: hub.listWorkspacePolicies(), report: hub.getWorkspaceReport() });
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/workspaces/report') {
+        sendJson(res, 200, hub.getWorkspaceReport(url.searchParams.get('workspace') || undefined));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/workspaces/policy') {
+        const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(res, 400, { error: 'Request body must be a JSON object' });
+          return;
+        }
+        let result;
+        try {
+          result = hub.setWorkspacePolicy(body);
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        broadcastBoard();
+        sendJson(res, 200, result);
         return;
       }
 

@@ -660,12 +660,26 @@ export async function runRoutineCompletion({
     localError = 'no local AI configured';
   }
 
+  // v0.9.0 — per-workspace policy: its own monthly cap blocks the paid call, and requireZdr forces "deny"
+  const wsGuard =
+    overflow?.model && typeof hub?.checkWorkspaceOverflow === 'function' ? hub.checkWorkspaceOverflow({ workspace }) : null;
+  if (wsGuard && !wsGuard.allowed) {
+    const err = new Error(`Routine completion failed: ${localError}, and Tier 2 overflow is blocked: ${wsGuard.reason}`);
+    err.coldStart = coldStart;
+    err.workspaceCapExceeded = true;
+    throw err;
+  }
+
   if (overflow?.model) {
-    const decision = resolveDenyDataCollection({
+    let decision = resolveDenyDataCollection({
       agent: overflow.agent || { id: overflow.agentId, tier: 'overflow', provider: overflow.provider || 'openrouter' },
       policy: pvPolicy,
       override: overflow.denyDataCollection,
     });
+    // Only a stored (configured) workspace policy overrides the global ZDR setting
+    if (wsGuard?.policy?.configured && wsGuard.policy.requireZdr && !decision.deny) {
+      decision = { deny: true, source: 'workspace', zdrRoute: true };
+    }
     const res = await callOverflowProvider({
       fetchImpl,
       baseUrl: overflow.baseUrl,
