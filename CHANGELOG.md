@@ -2,6 +2,19 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.2.0] — 2026-12-26 — Dashboard failover self-test & budget alert webhook cards
+
+### Added
+- **Failover Chain Self-Test card** (`src/ui/index.html`, `#v120FailoverSection`): a Run self-test button calls `GET /api/failover/verify` and renders `passed / total`, a PASS / FAIL badge per scenario, expected vs. actual tier, and failed checks with expected / actual values. Every value goes through `esc()`.
+- **Budget Alert Webhook card** (`#v120AlertWebhookSection`): reads `GET /api/alerts/webhook` and shows only the masked URL (`https://host/***`), the enabled toggle, the `warning` / `exceeded` events and the cooldown. Save / Clear call `POST /api/alerts/webhook` with `Content-Type: application/json`. A blank URL field keeps the saved URL; Clear sends `{ "url": "" }`. A typed URL is removed from the input as soon as the server accepts it.
+- Both cards live in a self-contained `#v120FailoverAlertsPanelScript` block wired only through delegated `data-action` (`failover-verify-run`, `alert-webhook-refresh`, `alert-webhook-save`, `alert-webhook-clear`) and `data-change-action` (`alert-webhook-toggle`) listeners.
+
+### Security
+- No changes to the server. The strict per-request CSP nonce, zero inline handlers, CSRF / Host / Origin checks and URL masking are all preserved. The new cards add no `<form>`, no inline handlers, and no new script sources.
+
+### Tests
+- Added `test/v120-dashboard-failover-alerts.test.mjs`. It covers static markup, handler wiring, escaping (run in a `vm` sandbox with hostile scenario text), the served nonce and CSP, and a headless Chrome run. The Chrome run clicks Run self-test (7/7 PASS), saves a webhook, checks that the dashboard shows only `https://host/***`, clears it, and requires zero CSP violations and zero console errors.
+
 ## [1.1.0] — 2026-12-26 — Failover chain verifier & SSRF-safe budget alert webhooks
 
 ### Added

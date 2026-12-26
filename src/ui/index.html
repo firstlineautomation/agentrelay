@@ -1189,6 +1189,12 @@
         .v080-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
         .v080-list { margin: 0; padding-left: 1.1rem; font-size: var(--text-sm); }
         .v080-error { color: var(--red); background: var(--red-soft); border-radius: 4px; padding: 0.4rem 0.6rem; font-size: var(--text-sm); }
+        .v120-table td { white-space: normal; vertical-align: top; text-align: left; }
+        .v120-table th { text-align: left; }
+        .v120-events { border: 1px solid var(--border); border-radius: 4px; padding: 0.4rem 0.6rem; margin: 0; display: flex; flex-direction: column; gap: 0.25rem; font-size: var(--text-sm); }
+        .v120-events legend { padding: 0 0.25rem; font-weight: 600; }
+        #v120AlertUrl, #v120AlertCooldown { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        .v120-check-list { margin: 0; padding-left: 1rem; }
         /* v0.9.0 — workspace spend & policy */
         .v090-table-wrap { overflow-x: auto; margin-top: 0.5rem; }
         .v090-tags { display: flex; gap: 0.25rem; flex-wrap: wrap; }
@@ -1363,6 +1369,92 @@
             <p class="v080-meta" id="v100SimSummary">Pick a scenario and press Run simulation.</p>
             <table class="v070-table" id="v100SimTable"><tbody id="v100SimRows"></tbody></table>
             <ul class="v080-list" id="v100SimReasons"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- v1.2.0 — Failover Chain Self-Test & Budget Alert Webhook (delegated data-action / data-change-action listeners only) -->
+      <section class="sheet" id="v120FailoverSection" aria-labelledby="v120FailoverHeading">
+        <div class="sheet-bar">
+          <h2 id="v120FailoverHeading">Failover Chain Self-Test</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link" id="v120FailoverRunLink" data-action="failover-verify-run">Run self-test</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Proves the 3-tier cascade (free local &rarr; low-cost overflow with Zero Data Retention &rarr; primary cloud) offline. Every scenario runs against an in-memory mock: zero network calls, zero database writes.
+        </div>
+        <div class="v080-error hidden" id="v120FailoverError" role="alert"></div>
+        <div class="v080-grid">
+          <div class="v080-box" aria-live="polite">
+            <h3>Result</h3>
+            <p class="v080-meta" id="v120FailoverSummary">Press Run self-test to verify every failover scenario.</p>
+            <div class="v080-row">
+              <button type="button" class="btn-subtle" id="v120FailoverRunBtn" data-action="failover-verify-run">Run self-test</button>
+            </div>
+          </div>
+        </div>
+        <div class="v070-table-wrap">
+          <table class="v070-table v120-table" id="v120FailoverTable">
+            <thead>
+              <tr>
+                <th scope="col">Scenario</th>
+                <th scope="col">Status</th>
+                <th scope="col">Expected</th>
+                <th scope="col">Actual</th>
+                <th scope="col">Checks</th>
+              </tr>
+            </thead>
+            <tbody id="v120FailoverRows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="sheet" id="v120AlertWebhookSection" aria-labelledby="v120AlertWebhookHeading">
+        <div class="sheet-bar">
+          <h2 id="v120AlertWebhookHeading">Budget Alert Webhook</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link" data-action="alert-webhook-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Post a small, secret-free JSON message (for example to Slack or n8n) when Tier 2 spend reaches your alert threshold or limit. The saved URL is treated as a secret and is only ever shown masked as <span class="mono">https://host/***</span>.
+        </div>
+        <div class="v080-error hidden" id="v120AlertError" role="alert"></div>
+        <div class="v080-grid">
+          <div class="v080-box" aria-live="polite">
+            <h3>Current webhook</h3>
+            <p class="v080-meta" id="v120AlertStatus">Loading webhook settings...</p>
+            <p class="v080-meta">Saved URL: <span class="mono" id="v120AlertMaskedUrl">not configured</span></p>
+            <p class="v080-meta" id="v120AlertResult"></p>
+          </div>
+          <div class="v080-box">
+            <h3>Settings</h3>
+            <label class="v080-field" for="v120AlertUrl">New webhook URL (leave blank to keep the saved one)
+              <input type="url" id="v120AlertUrl" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://hooks.example.com/..." />
+            </label>
+            <label class="v080-row" for="v120AlertEnabled">
+              <input type="checkbox" id="v120AlertEnabled" data-change-action="alert-webhook-toggle" />
+              <span>Send budget alerts</span>
+            </label>
+            <fieldset class="v120-events">
+              <legend>Events</legend>
+              <label class="v080-row" for="v120AlertEventWarning">
+                <input type="checkbox" id="v120AlertEventWarning" value="warning" checked />
+                <span>Warning (alert threshold reached)</span>
+              </label>
+              <label class="v080-row" for="v120AlertEventExceeded">
+                <input type="checkbox" id="v120AlertEventExceeded" value="exceeded" checked />
+                <span>Exceeded (limit reached)</span>
+              </label>
+            </fieldset>
+            <label class="v080-field" for="v120AlertCooldown">Cooldown between alerts (minutes)
+              <input type="number" id="v120AlertCooldown" min="0" max="10080" step="1" value="60" inputmode="numeric" />
+            </label>
+            <div class="v080-row">
+              <button type="button" class="btn-subtle" id="v120AlertSaveBtn" data-action="alert-webhook-save">Save webhook</button>
+              <button type="button" class="btn-link" id="v120AlertClearBtn" data-action="alert-webhook-clear">Clear webhook</button>
+            </div>
           </div>
         </div>
       </section>
@@ -4952,6 +5044,232 @@
         if (!el || !section.contains(el)) return;
         if (el.dataset.changeAction === 'simulate-type') run();
       });
+    })();
+  </script>
+  <!-- v1.2.0: Failover Chain Self-Test + Budget Alert Webhook panels (self-contained; every value rendered through esc()) -->
+  <script id="v120FailoverAlertsPanelScript">
+    (() => {
+      const failoverSection = document.getElementById('v120FailoverSection');
+      const alertSection = document.getElementById('v120AlertWebhookSection');
+      if (!failoverSection || !alertSection) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const TIER_TEXT = { local: 'Tier 1 · Free local', overflow: 'Tier 2 · Overflow (ZDR)', cloud: 'Tier 3 · Primary cloud' };
+      const MAX_COOLDOWN = 10080;
+      let verifyBusy = false;
+      let alertBusy = false;
+      let lastWebhook = null;
+
+      async function api(path, options = {}) {
+        const res = await fetch(path, {
+          credentials: 'same-origin',
+          ...options,
+          headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        });
+        const text = await res.text();
+        let data = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok) {
+          const err = new Error(data.error || `HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      }
+
+      function showError(id, message) {
+        const box = $(id);
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function setDisabled(selector, root, disabled) {
+        for (const el of root.querySelectorAll(selector)) el.disabled = disabled;
+      }
+
+      /* ---------------- Failover Chain Self-Test ---------------- */
+
+      function tierText(tier, number) {
+        if (!tier) return 'no tier';
+        return TIER_TEXT[tier] || `Tier ${number ?? '?'} · ${tier}`;
+      }
+
+      function checksCell(s) {
+        const checks = Array.isArray(s.checks) ? s.checks : [];
+        const ok = checks.filter((c) => c && c.passed).length;
+        const failed = checks.filter((c) => c && !c.passed);
+        let out = `${esc(ok)}/${esc(checks.length)} passed`;
+        if (s.error) out += `<div class="v080-meta">Error: ${esc(s.error)}</div>`;
+        if (failed.length) {
+          out += '<ul class="v120-check-list">' +
+            failed.map((c) => `<li>${esc(c.name)}: expected ${esc(JSON.stringify(c.expected))}, got ${esc(JSON.stringify(c.actual))}</li>`).join('') +
+            '</ul>';
+        }
+        return out;
+      }
+
+      function renderFailover(report) {
+        const scenarios = Array.isArray(report.scenarios) ? report.scenarios : [];
+        const cls = report.ok ? 'ok' : 'exceeded';
+        $('v120FailoverSummary').innerHTML =
+          `<span class="v080-pill ${cls}" data-v120-summary="${esc(report.ok ? 'pass' : 'fail')}">${esc(report.passed)} / ${esc(report.total)} passed</span> ` +
+          esc(report.ok
+            ? 'Every failover scenario routed to the expected tier. Zero network calls, zero database writes.'
+            : `${report.failed} scenario(s) did not route as expected.`);
+        $('v120FailoverRows').innerHTML = scenarios.map((s) => {
+          const badge = s.passed ? 'ok' : 'exceeded';
+          return `<tr data-scenario-id="${esc(s.id)}">` +
+            `<td><strong>${esc(s.name || s.id)}</strong><div class="v080-meta">${esc(s.description)}</div></td>` +
+            `<td><span class="v080-pill ${badge}">${esc(s.passed ? 'PASS' : 'FAIL')}</span></td>` +
+            `<td>${esc(tierText(s.expectedTier, s.expectedTierNumber))}</td>` +
+            `<td>${esc(tierText(s.actualTier, s.actualTierNumber))}</td>` +
+            `<td>${checksCell(s)}</td>` +
+            '</tr>';
+        }).join('');
+      }
+
+      async function runFailoverVerify() {
+        if (verifyBusy) return;
+        verifyBusy = true;
+        setDisabled('[data-action="failover-verify-run"]', failoverSection, true);
+        $('v120FailoverSummary').textContent = 'Running failover self-test...';
+        try {
+          const report = await api('/api/failover/verify');
+          renderFailover(report);
+          showError('v120FailoverError', '');
+        } catch (err) {
+          $('v120FailoverSummary').textContent = 'Self-test did not run.';
+          showError('v120FailoverError', `Failover self-test failed: ${err.message}`);
+        } finally {
+          verifyBusy = false;
+          setDisabled('[data-action="failover-verify-run"]', failoverSection, false);
+        }
+      }
+
+      /* ---------------- Budget Alert Webhook ---------------- */
+
+      function renderAlert(status) {
+        const w = status.webhook || {};
+        lastWebhook = w;
+        const state = !w.configured ? 'Not configured' : w.enabled ? 'Enabled' : 'Disabled';
+        const cls = !w.configured ? 'warning' : w.enabled ? 'ok' : 'warning';
+        const budget = status.budgetStatus ? ` Budget status: ${status.budgetStatus}.` : '';
+        $('v120AlertStatus').innerHTML = `<span class="v080-pill ${cls}">${esc(state)}</span>${esc(budget)}`;
+        // Only the server-masked form (https://host/***) is ever displayed; the raw URL never reaches the browser.
+        $('v120AlertMaskedUrl').textContent = w.configured ? String(w.url || '') : 'not configured';
+        const last = status.lastResult;
+        $('v120AlertResult').textContent = last && typeof last === 'object'
+          ? `Last alert: ${last.sent ? 'sent' : 'not sent'}${last.event ? ` (${last.event})` : ''}${last.status ? `, HTTP ${last.status}` : ''}${last.error ? ` — ${last.error}` : ''}`
+          : '';
+        $('v120AlertEnabled').checked = w.enabled === true;
+        const events = Array.isArray(w.events) ? w.events : [];
+        $('v120AlertEventWarning').checked = events.includes('warning');
+        $('v120AlertEventExceeded').checked = events.includes('exceeded');
+        const cooldown = $('v120AlertCooldown');
+        if (document.activeElement !== cooldown && Number.isInteger(w.cooldownMinutes)) cooldown.value = String(w.cooldownMinutes);
+        $('v120AlertClearBtn').disabled = !w.configured;
+      }
+
+      async function refreshAlert() {
+        try {
+          renderAlert(await api('/api/alerts/webhook'));
+          showError('v120AlertError', '');
+        } catch (err) {
+          // Locked board: stay quiet until the user unlocks it
+          if (err.status !== 401) showError('v120AlertError', `Could not load webhook settings: ${err.message}`);
+        }
+      }
+
+      function readAlertForm() {
+        const body = { enabled: $('v120AlertEnabled').checked };
+        const events = [];
+        if ($('v120AlertEventWarning').checked) events.push('warning');
+        if ($('v120AlertEventExceeded').checked) events.push('exceeded');
+        if (!events.length) throw new Error('Pick at least one event (warning or exceeded).');
+        body.events = events;
+        const raw = $('v120AlertCooldown').value.trim();
+        const n = Number(raw);
+        if (raw === '' || !Number.isInteger(n) || n < 0 || n > MAX_COOLDOWN) {
+          throw new Error(`Cooldown must be a whole number of minutes between 0 and ${MAX_COOLDOWN}.`);
+        }
+        body.cooldownMinutes = n;
+        const url = $('v120AlertUrl').value.trim();
+        if (url) body.url = url;
+        return body;
+      }
+
+      async function postAlert(body, successText) {
+        if (alertBusy) return;
+        alertBusy = true;
+        setDisabled('button', alertSection, true);
+        try {
+          const res = await api('/api/alerts/webhook', { method: 'POST', body: JSON.stringify(body) });
+          // Drop the typed secret from the DOM as soon as the server has it.
+          $('v120AlertUrl').value = '';
+          renderAlert(res.status || { webhook: res.webhook });
+          showError('v120AlertError', '');
+          $('v120AlertResult').textContent = successText;
+        } catch (err) {
+          showError('v120AlertError', err.message);
+        } finally {
+          alertBusy = false;
+          setDisabled('button', alertSection, false);
+          $('v120AlertClearBtn').disabled = !(lastWebhook && lastWebhook.configured);
+        }
+      }
+
+      function saveAlert() {
+        let body;
+        try {
+          body = readAlertForm();
+        } catch (err) {
+          showError('v120AlertError', err.message);
+          return;
+        }
+        postAlert(body, 'Webhook settings saved.');
+      }
+
+      function clearAlert() {
+        $('v120AlertUrl').value = '';
+        postAlert({ url: '' }, 'Webhook cleared.');
+      }
+
+      function toggleAlert(el) {
+        // Apply immediately only when a webhook is already saved and no new URL is waiting to be saved.
+        if (lastWebhook && lastWebhook.configured && !$('v120AlertUrl').value.trim()) {
+          postAlert({ enabled: el.checked === true }, el.checked ? 'Budget alerts enabled.' : 'Budget alerts disabled.');
+        } else {
+          $('v120AlertResult').textContent = 'Enter a webhook URL and press Save webhook to apply.';
+        }
+      }
+
+      /* ---------------- Delegated listeners (no inline handlers) ---------------- */
+
+      document.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-action]');
+        if (!btn) return;
+        const action = btn.dataset.action;
+        if (failoverSection.contains(btn)) {
+          if (action === 'failover-verify-run') runFailoverVerify();
+        } else if (alertSection.contains(btn)) {
+          if (action === 'alert-webhook-refresh') refreshAlert();
+          else if (action === 'alert-webhook-save') saveAlert();
+          else if (action === 'alert-webhook-clear') clearAlert();
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !alertSection.contains(el)) return;
+        if (el.dataset.changeAction === 'alert-webhook-toggle') toggleAlert(el);
+      });
+
+      refreshAlert();
     })();
   </script>
 </body>

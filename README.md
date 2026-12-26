@@ -22,6 +22,15 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.2.0
+
+A dashboard release with **zero runtime dependencies** that keeps every v1.0.2–v1.1.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, and masked webhook URLs.
+
+- **Failover Chain Self-Test card** — one click calls `GET /api/failover/verify` and shows `passed / total`, a PASS / FAIL badge for each of the 7 built-in scenarios, the expected vs. actual tier, and any failed checks with their expected and actual values. All output is HTML-escaped.
+- **Budget Alert Webhook card** — reads `GET /api/alerts/webhook` and shows only the server-masked URL (`https://host/***`). It has an enable toggle, `warning` / `exceeded` event checkboxes, a cooldown in minutes, and Save / Clear buttons that call `POST /api/alerts/webhook` with `Content-Type: application/json`. Leaving the URL field blank keeps the saved URL, and a typed URL is removed from the page as soon as it is saved.
+- Every new control goes through the delegated `data-action` / `data-change-action` listeners. There are still zero `on*=` attributes in `src/ui/index.html`.
+- New `test/v120-dashboard-failover-alerts.test.mjs` checks the new cards and their escaping, then drives them in headless Chrome: it clicks the self-test button, then saves and clears a masked webhook, and requires zero console errors and zero CSP violations.
+
 ## What's new in v1.1.0
 
 A feature release with **zero runtime dependencies** that keeps every v1.0.2 protection: the strict per-request CSP nonce, zero inline HTML handlers, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, the SSRF local-URL guard, Zero Data Retention and secret-free snapshots.
