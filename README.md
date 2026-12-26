@@ -22,6 +22,12 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.0.2
+
+A security-hardening patch with no behaviour changes. The dashboard `Content-Security-Policy` no longer allows `'unsafe-inline'` scripts. Each `GET /` now gets a fresh 128-bit cryptographic nonce (`crypto.randomBytes(16)`, base64), and the server adds `nonce="…"` to every `<script>` tag as it serves the page. The CSP becomes `script-src 'nonce-<nonce>' 'self' https://unpkg.com` (unpkg is only for the popover polyfill). An injected `<script>` without the current nonce will not run, even if it gets into the page. `src/ui/index.html` on disk stays readable and nonce-free. The HTML response is sent with `Cache-Control: no-store`, so a nonce is never cached or reused. Inline CSS still works (`style-src 'self' 'unsafe-inline'`). There are still **zero runtime dependencies**.
+
+- New `test/v102-strict-csp-nonce.test.mjs` checks that nonces differ between requests and are at least 16 bytes. It checks that `script-src` has the nonce and no `'unsafe-inline'`, that every `<script>` tag carries the matching nonce, and that the response has `no-store`. It also loads the dashboard in headless Chrome, when Chrome is installed, and checks that there are zero CSP violations.
+
 ## What's new in v1.0.1
 
 A security-hardening patch with no behaviour changes. The dashboard (`src/ui/index.html`) now has **zero inline HTML event-handler attributes** — every `onclick` / `onchange` / `oninput` / `onsubmit` is gone. All 88 remaining static handlers (modal open/close, form submits, mode switching, copy buttons, setup wizard, usage presets and slider, import picker, local-AI provider select) now use `data-action` / `data-change-action` / `data-input-action` / `data-submit-action` attributes. A single set of delegated lookup tables (`CLICK_ACTIONS`, `CHANGE_ACTIONS`, `INPUT_ACTIONS`, `SUBMIT_ACTIONS`) in the main script handles them. This prepares the way for dropping `'unsafe-inline'` from the dashboard CSP later. There are still **zero runtime dependencies**, and every v1.0.0 CLI command, REST route, MCP tool and keyboard shortcut works as before.

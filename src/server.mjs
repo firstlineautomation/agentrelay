@@ -27,18 +27,34 @@ const BASE_SECURITY_HEADERS = Object.freeze({
   'Referrer-Policy': 'no-referrer',
 });
 const API_CSP = "default-src 'none'; frame-ancestors 'none'";
-const HTML_CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://unpkg.com",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com",
-  "img-src 'self' data:",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join('; ');
+/**
+ * Dashboard CSP with a strict per-request nonce: no 'unsafe-inline' in script-src.
+ * https://unpkg.com stays allowed only for the popover polyfill loaded by the nonced module script.
+ */
+function buildHtmlCsp(nonce) {
+  return [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}' 'self' https://unpkg.com`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+/** Fresh 128-bit cryptographic nonce for each dashboard response. */
+function createCspNonce() {
+  return crypto.randomBytes(16).toString('base64');
+}
+
+/** Add nonce="..." to every <script> opening tag (the on-disk index.html stays nonce-free). */
+export function injectScriptNonce(html, nonce) {
+  return html.replace(/<script\b/gi, `<script nonce="${nonce}"`);
+}
 
 function isLoopbackHost(hostValue) {
   const h = String(hostValue || '').trim().toLowerCase();
@@ -247,10 +263,11 @@ export async function startServer({
 
       // Dashboard HTML
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-        const html = fs.readFileSync(DASHBOARD_PATH, 'utf8');
+        const nonce = createCspNonce();
+        const html = injectScriptNonce(fs.readFileSync(DASHBOARD_PATH, 'utf8'), nonce);
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
-          'Content-Security-Policy': HTML_CSP,
+          'Content-Security-Policy': buildHtmlCsp(nonce),
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
         });

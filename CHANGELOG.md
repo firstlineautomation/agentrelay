@@ -2,6 +2,17 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.0.2] — 2026-12-25 — Strict per-request CSP nonce
+
+### Security
+- Removed `'unsafe-inline'` from the dashboard `script-src`. Every `GET /` (and `/index.html`) creates a fresh nonce with `crypto.randomBytes(16).toString('base64')`. The CSP is now `script-src 'nonce-<nonce>' 'self' https://unpkg.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; …`. `style-src 'self' 'unsafe-inline'` is unchanged so inline CSS keeps working.
+- At serve time, `nonce="<nonce>"` is added to every `<script>` opening tag (`injectScriptNonce()` in `src/server.mjs`). `src/ui/index.html` on disk is unchanged.
+- The dashboard HTML is served with `Cache-Control: no-store`, so nonces are never cached or reused across requests.
+
+### Tests
+- Added `test/v102-strict-csp-nonce.test.mjs`. It checks nonce uniqueness and entropy, the CSP `script-src` (nonce present, no `'unsafe-inline'`), that every `<script>` tag has the matching nonce, and `no-store`. It also runs a headless Chrome smoke test over the DevTools protocol that requires zero `securitypolicyviolation` events and no console CSP errors. Without Chrome it falls back to an HTTP/DOM check.
+- `test/v071-security.test.mjs` now expects a nonce-based `script-src` with no `'unsafe-inline'`.
+
 ## [1.0.1] — 2026-12-25 — Zero inline event handlers
 
 ### Security

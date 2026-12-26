@@ -117,7 +117,9 @@ test('v0.7.1 CSRF & DNS rebinding: loopback server rejects hostile Host, cross-s
     assert.equal(htmlRes.headers.get('referrer-policy'), 'no-referrer');
     const htmlCsp = htmlRes.headers.get('content-security-policy') || '';
     assert.match(htmlCsp, /default-src 'self'/);
-    assert.match(htmlCsp, /script-src[^;]*'unsafe-inline'/);
+    // v1.0.2+: script-src uses a per-request nonce instead of 'unsafe-inline'.
+    assert.match(htmlCsp, /script-src[^;]*'nonce-[A-Za-z0-9+/=]+'/);
+    assert.doesNotMatch(htmlCsp, /script-src[^;]*'unsafe-inline'/);
     assert.match(htmlCsp, /frame-ancestors 'none'/);
 
     const healthRes = await fetch(`${srv.url}/api/health`);
