@@ -22,6 +22,20 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v0.8.0
+
+Budget guardrails, automatic downgrade to your free local AI, and a spreadsheet-safe ledger export. Still **zero runtime dependencies**, all v0.7.1 security hardening is kept, and every v0.7.x CLI command, REST route, MCP tool and database still works.
+
+- **Budget guardrails & spend alerts** — The Tier 2 overflow budget (stored in the SQLite `settings` table) now has a **daily USD limit** (`dailyCapUsd`), a **monthly USD limit** (`monthlyCapUsd`), a **soft alert threshold** (`alertThresholdPct`, default `80`), and an **`autoDowngradeToLocal`** policy (default `false`). A limit of `0` means no limit. `dailyLimitUsd` / `monthlyLimitUsd` are accepted as aliases.
+- **`getBudgetStatus()`** — Reads the existing savings ledger and returns `status: "ok" | "warning" | "exceeded"`, exact USD spent, remaining USD and % used for each limit (`daily`, `monthly`, `pctUsedToday`, `pctUsedMonth`), any `alerts`, and whether paid overflow is paused (`overflowPaused`) or downgraded (`downgradedToLocal`, `fallbackTier`).
+- **Auto-downgrade in routing** — When a limit is reached (or this task would go over it) and `autoDowngradeToLocal` is on, large-document and deep-review work goes to a healthy **free local Tier 1** AI, in chunks, instead of Tier 3 cloud. Every routing recommendation now includes `budget.status`, `downgradedToLocal`, and a `budgetAlert` (`null` when spend is under the threshold).
+- **MCP tools** — `get_budget_status` (no arguments) and `configure_budget` (`dailyCapUsd`, `monthlyCapUsd`, `alertThresholdPct`, `autoDowngradeToLocal`; call it with no arguments to read the current settings). Both use strict schemas: unknown or out-of-range arguments return `isError: true` and change nothing.
+- **REST** — `GET /api/budget` and `POST /api/budget` accept the new fields. POST requires a password if one is set, and goes through the same localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type: application/json` CSRF guards as every other write. Invalid values return `400`.
+- **Formula-safe CSV ledger export** — `GET /api/ledger/export.csv[?days=30&workspace=…]` (`hub.exportLedgerCsv()`) returns RFC 4180 CSV (every text cell quoted, embedded `"` doubled, CRLF line endings) with `Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="agentrelay-ledger.csv"`, and `X-Content-Type-Options: nosniff`. Text cells that start with a formula trigger (`=`, `+`, `-`, `@`, TAB, CR, including after leading whitespace and the full-width forms) get a `'` prefix, so the file can't run formulas in Excel, LibreOffice or Google Sheets. A password is required if one is set.
+- **Dashboard card: Budget guardrails & CSV export** — Shows status, spend meters for today and this month, alerts, inputs for the limits and alert threshold, an auto-downgrade toggle, and a **Download ledger (.csv)** link with a time-range picker. It uses only delegated `data-action` / `data-change-action` listeners, with **no inline `onclick` / `onchange`**, and all dynamic values are HTML-escaped.
+
+---
+
 ## What's new in v0.7.1
 
 Security hardening release — still **zero runtime dependencies** and 100% backwards compatible with existing v0.7.0 CLI commands, REST routes, MCP tools, and SQLite databases.
@@ -223,6 +237,8 @@ Open **http://127.0.0.1:4310** and click **Setup AIs → Next: Connect your AIs 
 - `get_savings_report` — Per-tier cost & savings report as JSON or Markdown (v0.7.0).
 - `configure_zdr` — Inspect or toggle the OpenRouter Zero Data Retention guard globally or per AI (v0.7.0).
 - `configure_cold_start` — Inspect or update the LM Studio HTTP 400 single wake-up retry policy; non-local wake endpoints are rejected (v0.7.0).
+- `get_budget_status` — Real-time Tier 2 spend vs daily/monthly budgets: `ok` / `warning` / `exceeded`, USD spent & remaining, % used, paused/downgraded flags (v0.8.0).
+- `configure_budget` — Inspect or set `dailyCapUsd`, `monthlyCapUsd`, `alertThresholdPct`, and `autoDowngradeToLocal` (v0.8.0).
 - `get_coordination_board` — Read the full live board snapshot (also exposed as MCP resource `agentrelay://board`).
 
 ---
@@ -285,6 +301,8 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `POST /api/demo` / `POST /api/demo/clear` | Load (`everyday` or `coding`) or clear sample data cleanly |
 | `GET / POST /api/ledger`, `GET /api/ledger/report?format=json\|markdown` | Savings ledger and per-tier cost & savings report (v0.6.0) |
 | `GET / POST /api/privacy` | Zero Data Retention guard and local cold-start wake-up policy (v0.6.0) |
+| `GET / POST /api/budget` | Budget guardrails: caps, alert threshold, `autoDowngradeToLocal`, and live `ok`/`warning`/`exceeded` status (v0.8.0) |
+| `GET /api/ledger/export.csv?days=&workspace=` | Formula-safe RFC 4180 CSV download of the savings & spend ledger (v0.8.0) |
 
 ---
 

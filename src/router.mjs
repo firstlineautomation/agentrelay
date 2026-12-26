@@ -280,7 +280,13 @@ export const DEFAULT_BUDGET = Object.freeze({
   overflowOutputPerM: 0.144,
   cloudInputPerM: 3,
   cloudOutputPerM: 15,
+  // v0.8.0 — soft alert threshold (% of a cap) and hard-cap policy
+  alertThresholdPct: 80,
+  autoDowngradeToLocal: false,
 });
+
+/** v0.8.0 — budget keys that hold a boolean policy instead of a number. */
+export const BUDGET_BOOLEAN_KEYS = Object.freeze(['autoDowngradeToLocal']);
 
 const DEEP_REVIEW_RE = /\b(review|audit|compliance|second opinion|evaluate|evaluation|trade-?offs?|assess|critique|dfars)/i;
 const INTERACTIVE_CODING_RE =
@@ -364,6 +370,61 @@ export function checkOverflowBudget({ budget = {}, spentTodayUsd = 0, spentMonth
   return { withinBudget: !overDaily && !overMonthly, overDaily, overMonthly, reason };
 }
 
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function evaluateCap(limitUsd, spentUsd, thresholdPct) {
+  const limit = Math.max(0, Number(limitUsd) || 0);
+  const spent = round6(Math.max(0, Number(spentUsd) || 0));
+  if (!limit) {
+    return { limitUsd: 0, spentUsd: spent, remainingUsd: null, pctUsed: null, status: 'ok', capped: false };
+  }
+  const pctUsed = round2((spent / limit) * 100);
+  const status = spent >= limit ? 'exceeded' : pctUsed >= thresholdPct ? 'warning' : 'ok';
+  return { limitUsd: limit, spentUsd: spent, remainingUsd: round6(Math.max(0, limit - spent)), pctUsed, status, capped: true };
+}
+
+/**
+ * v0.8.0 — Evaluate Tier 2 spend against the daily & monthly caps.
+ * status: 'exceeded' when any cap is reached, 'warning' when any cap is at or
+ * above `alertThresholdPct`, otherwise 'ok'. A cap of 0 means "no cap".
+ */
+export function evaluateBudget({ budget = {}, spentTodayUsd = 0, spentMonthUsd = 0 } = {}) {
+  const b = { ...DEFAULT_BUDGET, ...(budget || {}) };
+  const rawThreshold = Number(b.alertThresholdPct);
+  const thresholdPct =
+    Number.isFinite(rawThreshold) && rawThreshold > 0 ? Math.min(100, rawThreshold) : DEFAULT_BUDGET.alertThresholdPct;
+  const daily = evaluateCap(b.dailyCapUsd, spentTodayUsd, thresholdPct);
+  const monthly = evaluateCap(b.monthlyCapUsd, spentMonthUsd, thresholdPct);
+  const rank = { ok: 0, warning: 1, exceeded: 2 };
+  const status = rank[daily.status] >= rank[monthly.status] ? daily.status : monthly.status;
+  const autoDowngradeToLocal = b.autoDowngradeToLocal === true;
+  const exceeded = status === 'exceeded';
+  const alerts = [];
+  for (const [label, cap] of [
+    ['daily', daily],
+    ['monthly', monthly],
+  ]) {
+    if (cap.status === 'exceeded') {
+      alerts.push(`Tier 2 ${label} cap reached: $${cap.spentUsd.toFixed(4)} of $${cap.limitUsd.toFixed(2)} spent (${cap.pctUsed}%).`);
+    } else if (cap.status === 'warning') {
+      alerts.push(`Tier 2 ${label} spend at ${cap.pctUsed}% of the $${cap.limitUsd.toFixed(2)} cap (alert threshold ${thresholdPct}%).`);
+    }
+  }
+  return {
+    status,
+    alertThresholdPct: thresholdPct,
+    autoDowngradeToLocal,
+    daily,
+    monthly,
+    overflowPaused: exceeded,
+    downgradedToLocal: exceeded && autoDowngradeToLocal,
+    fallbackTier: exceeded ? (autoDowngradeToLocal ? 'local' : 'cloud') : null,
+    alerts,
+  };
+}
+
 function isAvailableAgent(agent) {
   if (agent.status !== 'active' && agent.status !== 'idle') return false;
   return agent.quotaHealth !== 'critical';
@@ -432,13 +493,17 @@ export function recommendTier({
     estimatedCostUsd: overflowCostUsd,
   });
   const overflowUsable = Boolean(overflowAgent) && budgetCheck.withinBudget;
+  // v0.8.0 — when the Tier 2 cap is hit and the policy says so, send overflow work to free local Tier 1
+  const budgetBlocked = Boolean(overflowAgent) && !budgetCheck.withinBudget;
+  const autoDowngradeToLocal = effectiveBudget.autoDowngradeToLocal === true;
+  const budgetEval = evaluateBudget({ budget: effectiveBudget, spentTodayUsd, spentMonthUsd });
   const overflowBlockedReason = !overflowAgent
     ? 'no Tier 2 overflow provider is configured'
     : !budgetCheck.withinBudget
       ? budgetCheck.reason
       : '';
 
-  const result = (tier, agent, reason, fallbackReason = '') => ({
+  const result = (tier, agent, reason, fallbackReason = '', { downgraded = false } = {}) => ({
     tier,
     tierLabel: TIER_LABELS[tier],
     agent: agent || null,
@@ -462,7 +527,28 @@ export function recommendTier({
       spentMonthUsd: round6(spentMonthUsd),
       dailyCapUsd: Number(effectiveBudget.dailyCapUsd) || 0,
       monthlyCapUsd: Number(effectiveBudget.monthlyCapUsd) || 0,
+      status: budgetBlocked ? 'exceeded' : budgetEval.status,
+      alertThresholdPct: budgetEval.alertThresholdPct,
+      autoDowngradeToLocal,
     },
+    downgradedToLocal: downgraded,
+    budgetAlert:
+      budgetBlocked || budgetEval.status !== 'ok'
+        ? {
+            status: budgetBlocked ? 'exceeded' : budgetEval.status,
+            message: budgetBlocked
+              ? `${budgetCheck.reason}. ${
+                  downgraded
+                    ? 'Auto-downgrade is ON: routed to free local Tier 1 instead.'
+                    : autoDowngradeToLocal
+                      ? 'Auto-downgrade is ON but no healthy local AI could take this task.'
+                      : 'Tier 2 is paused until the cap resets.'
+                }`
+              : budgetEval.alerts.join(' '),
+            autoDowngradeToLocal,
+            downgradedToLocal: downgraded,
+          }
+        : null,
     available: {
       local: byTier.local.map((a) => a.id),
       overflow: byTier.overflow.map((a) => a.id),
@@ -484,6 +570,15 @@ export function recommendTier({
       taskType === 'long_context' ? 'too large for the local model context' : 'deep reviews need a stronger model than Tier 1';
     if (overflowUsable) {
       return result('overflow', overflowAgent, `${classReason} (${localUnsuitable}) → low-cost overflow within budget`);
+    }
+    if (budgetBlocked && autoDowngradeToLocal && best.local) {
+      return result(
+        'local',
+        best.local,
+        `${classReason} → budget auto-downgrade to free local AI (split the input into chunks)`,
+        `Tier 2 unavailable: ${overflowBlockedReason}. autoDowngradeToLocal is ON, so this runs on free local Tier 1 instead of paid cloud.`,
+        { downgraded: true }
+      );
     }
     if (best.cloud) {
       return result(

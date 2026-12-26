@@ -1168,6 +1168,85 @@
         </div>
       </section>
 
+      <!-- v0.8.0: Budget Guardrails & CSV Export card (self-contained; delegated data-action / data-change-action only) -->
+      <style>
+        .v080-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; margin-top: 0.75rem; }
+        .v080-box { border: 1px solid var(--border); border-radius: 6px; background: var(--surface-subtle); padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }
+        .v080-box h3 { margin: 0; font-size: var(--text-body); font-weight: 600; }
+        .v080-pill { display: inline-block; padding: 0 0.5rem; border-radius: 999px; font-size: var(--text-sm); font-weight: 600; border: 1px solid var(--border); }
+        .v080-pill.ok { background: var(--green-soft); color: var(--green); border-color: var(--green-bar); }
+        .v080-pill.warning { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-bar); }
+        .v080-pill.exceeded { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+        .v080-meta { color: var(--ink-secondary); font-size: var(--text-sm); margin: 0; }
+        .v080-cap { display: flex; flex-direction: column; gap: 0.25rem; font-size: var(--text-sm); }
+        .v080-cap-row { display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+        .v080-meter { height: 8px; background: var(--surface-tint); border-radius: 1px; overflow: hidden; }
+        .v080-meter span { display: block; height: 100%; width: 0; background: var(--green-bar); }
+        .v080-meter span.warning { background: var(--amber-bar); }
+        .v080-meter span.exceeded { background: var(--accent); }
+        .v080-field { display: flex; flex-direction: column; gap: 0.2rem; font-size: var(--text-sm); }
+        .v080-field input[type="number"], .v080-field select { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        .v080-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v080-list { margin: 0; padding-left: 1.1rem; font-size: var(--text-sm); }
+        .v080-error { color: var(--red); background: var(--red-soft); border-radius: 4px; padding: 0.4rem 0.6rem; font-size: var(--text-sm); }
+      </style>
+      <section class="sheet" id="v080BudgetSection" aria-labelledby="v080BudgetHeading">
+        <div class="sheet-bar">
+          <h2 id="v080BudgetHeading">Budget guardrails &amp; CSV export</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link" data-action="budget-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Paid Tier 2 overflow spend is tracked against your daily and monthly limits. You get a warning at your alert threshold, and when a limit is hit, overflow work can be moved automatically to your free local AI.
+        </div>
+        <div class="v080-error hidden" id="v080BudgetError" role="alert"></div>
+        <div class="v080-grid">
+          <div class="v080-box" aria-live="polite">
+            <h3>Spend vs. budget</h3>
+            <p class="v080-meta" id="v080BudgetStatus">Loading budget status...</p>
+            <div class="v080-cap" id="v080DailyCap"></div>
+            <div class="v080-cap" id="v080MonthlyCap"></div>
+            <ul class="v080-list" id="v080BudgetAlerts"></ul>
+          </div>
+          <div class="v080-box">
+            <h3>Limits &amp; policy</h3>
+            <label class="v080-field" for="v080DailyCapInput">Daily limit (USD, 0 = no limit)
+              <input type="number" id="v080DailyCapInput" min="0" step="0.01" inputmode="decimal" />
+            </label>
+            <label class="v080-field" for="v080MonthlyCapInput">Monthly limit (USD, 0 = no limit)
+              <input type="number" id="v080MonthlyCapInput" min="0" step="0.01" inputmode="decimal" />
+            </label>
+            <label class="v080-field" for="v080ThresholdInput">Alert threshold (% of a limit)
+              <input type="number" id="v080ThresholdInput" min="1" max="100" step="1" inputmode="numeric" />
+            </label>
+            <label class="v080-row" for="v080AutoDowngrade">
+              <input type="checkbox" id="v080AutoDowngrade" data-change-action="budget-toggle-downgrade" />
+              <span>Auto-downgrade to free local AI when a limit is hit</span>
+            </label>
+            <div class="v080-row">
+              <button type="button" class="btn-subtle" data-action="budget-save">Save limits</button>
+            </div>
+          </div>
+          <div class="v080-box">
+            <h3>Ledger CSV export</h3>
+            <p class="v080-meta">Formula-safe spreadsheet export: cells that start with <span class="mono">= + - @</span> are neutralized, so the file can't run formulas in Excel or Sheets.</p>
+            <label class="v080-field" for="v080ExportRange">Time range
+              <select id="v080ExportRange" data-change-action="budget-export-range">
+                <option value="">All time</option>
+                <option value="1">Last 24 hours</option>
+                <option value="7">Last 7 days</option>
+                <option value="30">Last 30 days</option>
+                <option value="90">Last 90 days</option>
+              </select>
+            </label>
+            <div class="v080-row">
+              <a class="btn-subtle" id="v080ExportLink" href="/api/ledger/export.csv" download="agentrelay-ledger.csv">Download ledger (.csv)</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -4244,6 +4323,162 @@
           return;
         }
         update({ coldStart: { wakeEndpoint } });
+      });
+
+      refresh();
+      setInterval(() => {
+        if (document.visibilityState === 'visible' && section.offsetParent !== null) refresh();
+      }, 15000);
+    })();
+  </script>
+  <!-- v0.8.0: Budget Guardrails & CSV Export panel (self-contained; delegated listeners, zero inline handlers) -->
+  <script id="v080BudgetPanelScript">
+    (() => {
+      const section = document.getElementById('v080BudgetSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const usd = (n) => `$${(Number(n) || 0).toFixed(4)}`;
+      const STATUS_LABELS = { ok: 'OK', warning: 'Warning', exceeded: 'Limit reached' };
+      let busy = false;
+
+      async function api(path, options = {}) {
+        const res = await fetch(path, {
+          credentials: 'same-origin',
+          ...options,
+          headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        });
+        const text = await res.text();
+        let data = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok) {
+          const err = new Error(data.error || `HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      }
+
+      function showError(message) {
+        const box = $('v080BudgetError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function statusClass(status) {
+        return status === 'exceeded' || status === 'warning' ? status : 'ok';
+      }
+
+      function renderCap(el, label, cap) {
+        if (!cap || !cap.capped) {
+          el.innerHTML = `<div class="v080-cap-row"><span>${esc(label)}</span><span>${esc(usd(cap?.spentUsd))} spent &middot; no limit</span></div>`;
+          return;
+        }
+        const pct = Math.max(0, Math.min(100, Number(cap.pctUsed) || 0));
+        const cls = statusClass(cap.status);
+        el.innerHTML =
+          `<div class="v080-cap-row"><span>${esc(label)}: <strong>${esc(usd(cap.spentUsd))}</strong> of ${esc(usd(cap.limitUsd))}</span>` +
+          `<span>${esc(cap.pctUsed)}% used &middot; ${esc(usd(cap.remainingUsd))} left</span></div>` +
+          `<div class="v080-meter" role="img" aria-label="${esc(label)} ${esc(cap.pctUsed)}% of limit used"><span class="${cls}"></span></div>`;
+        // Width set via CSSOM (no inline style interpolation)
+        const bar = el.querySelector('.v080-meter span');
+        if (bar) bar.style.width = `${pct}%`;
+      }
+
+      function render(b) {
+        const cls = statusClass(b.status);
+        const fallback = b.overflowPaused
+          ? b.autoDowngradeToLocal
+            ? 'Paid overflow is paused; work is going to your free local AI.'
+            : 'Paid overflow is paused; work falls back to your main cloud AI.'
+          : 'Paid overflow is available.';
+        $('v080BudgetStatus').innerHTML =
+          `<span class="v080-pill ${cls}">${esc(STATUS_LABELS[cls])}</span> ${esc(fallback)}`;
+        renderCap($('v080DailyCap'), 'Today', b.daily);
+        renderCap($('v080MonthlyCap'), 'This month', b.monthly);
+        const alerts = Array.isArray(b.alerts) ? b.alerts : [];
+        $('v080BudgetAlerts').innerHTML = alerts.map((a) => `<li>${esc(a)}</li>`).join('');
+        const fields = [
+          ['v080DailyCapInput', b.dailyCapUsd],
+          ['v080MonthlyCapInput', b.monthlyCapUsd],
+          ['v080ThresholdInput', b.alertThresholdPct],
+        ];
+        for (const [id, value] of fields) {
+          const input = $(id);
+          if (document.activeElement !== input) input.value = value ?? '';
+        }
+        $('v080AutoDowngrade').checked = b.autoDowngradeToLocal === true;
+      }
+
+      async function refresh() {
+        try {
+          const res = await api('/api/budget');
+          render(res.budget || {});
+          showError('');
+        } catch (err) {
+          // Locked board: stay quiet until the user unlocks it
+          if (err.status !== 401) showError(`Could not load budget: ${err.message}`);
+        }
+      }
+
+      async function save(body) {
+        if (busy) return;
+        busy = true;
+        try {
+          const res = await api('/api/budget', { method: 'POST', body: JSON.stringify(body) });
+          render(res.budget || {});
+          showError('');
+        } catch (err) {
+          showError(err.message);
+          refresh();
+        } finally {
+          busy = false;
+        }
+      }
+
+      function readNumber(id, label, { min = 0, max = Infinity } = {}) {
+        const raw = $(id).value.trim();
+        const n = Number(raw);
+        if (raw === '' || !Number.isFinite(n) || n < min || n > max) {
+          throw new Error(`${label} must be a number between ${min} and ${max === Infinity ? 'any amount' : max}.`);
+        }
+        return n;
+      }
+
+      document.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-action]');
+        if (!btn || !section.contains(btn)) return;
+        const action = btn.dataset.action;
+        if (action === 'budget-refresh') refresh();
+        else if (action === 'budget-save') {
+          try {
+            save({
+              dailyCapUsd: readNumber('v080DailyCapInput', 'Daily limit'),
+              monthlyCapUsd: readNumber('v080MonthlyCapInput', 'Monthly limit'),
+              alertThresholdPct: readNumber('v080ThresholdInput', 'Alert threshold', { min: 1, max: 100 }),
+              autoDowngradeToLocal: $('v080AutoDowngrade').checked,
+            });
+          } catch (err) {
+            showError(err.message);
+          }
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'budget-toggle-downgrade') {
+          save({ autoDowngradeToLocal: el.checked === true });
+        } else if (action === 'budget-export-range') {
+          const days = String(el.value || '').replace(/[^0-9]/g, '');
+          $('v080ExportLink').setAttribute('href', days ? `/api/ledger/export.csv?days=${days}` : '/api/ledger/export.csv');
+        }
       });
 
       refresh();

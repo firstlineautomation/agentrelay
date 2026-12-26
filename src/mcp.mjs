@@ -3,7 +3,13 @@ import { APP_VERSION } from './hub.mjs';
 import { MAX_WAKE_ATTEMPTS } from './providers.mjs';
 
 /** v0.7.0 tools whose arguments are strictly validated against their inputSchema. */
-const STRICT_TOOL_NAMES = new Set(['get_savings_report', 'configure_zdr', 'configure_cold_start']);
+const STRICT_TOOL_NAMES = new Set([
+  'get_savings_report',
+  'configure_zdr',
+  'configure_cold_start',
+  'get_budget_status',
+  'configure_budget',
+]);
 
 export const MCP_TOOLS = [
   {
@@ -436,6 +442,31 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'get_budget_status',
+    description:
+      'Get real-time Tier 2 overflow spend versus the daily and monthly USD budgets from the savings ledger: status ("ok" | "warning" | "exceeded"), exact USD spent, remaining USD and % used per cap, the soft alert threshold, and whether paid overflow is paused or auto-downgraded to free local Tier 1.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'configure_budget',
+    description:
+      'Inspect or update the Tier 2 budget guardrails: daily / monthly USD caps (0 = no cap), the soft alert threshold %, and autoDowngradeToLocal (when a cap is hit, route overflow work to free local Tier 1 instead of paid cloud). Call with no arguments to read the current settings. Returns the resulting budget status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dailyCapUsd: { type: 'number', minimum: 0, maximum: 100000, description: 'Daily Tier 2 spend cap in USD (0 = no daily cap).' },
+        monthlyCapUsd: { type: 'number', minimum: 0, maximum: 1000000, description: 'Monthly Tier 2 spend cap in USD (0 = no monthly cap).' },
+        alertThresholdPct: { type: 'number', minimum: 1, maximum: 100, description: 'Soft alert threshold: status becomes "warning" at this % of a cap (default 80).' },
+        autoDowngradeToLocal: { type: 'boolean', description: 'When a cap is exceeded, route overflow work to free local Tier 1 instead of Tier 3 cloud.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'get_coordination_board',
     description:
       'Get the full live coordination snapshot: active agents, claimed scopes, work handoffs, attention items (pending reviews & missed items), and recent activity.',
@@ -604,6 +635,42 @@ function runConfigureColdStart(hub, args) {
   };
 }
 
+/* ------------------------------------------------------------------------- */
+/* v0.8.0 — budget guardrail tool handlers                                    */
+/* ------------------------------------------------------------------------- */
+
+function summarizeBudget(status) {
+  const keys = [
+    'status',
+    'dailyCapUsd',
+    'monthlyCapUsd',
+    'alertThresholdPct',
+    'autoDowngradeToLocal',
+    'spentTodayUsd',
+    'spentMonthUsd',
+    'remainingTodayUsd',
+    'remainingMonthUsd',
+    'pctUsedToday',
+    'pctUsedMonth',
+    'daily',
+    'monthly',
+    'overflowPaused',
+    'downgradedToLocal',
+    'fallbackTier',
+    'overflowConfigured',
+    'alerts',
+    'message',
+  ];
+  return Object.fromEntries(keys.map((k) => [k, status[k]]));
+}
+
+function runConfigureBudget(hub, args) {
+  const patch = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
+  const changes = Object.keys(patch);
+  if (changes.length) hub.setBudget(patch);
+  return { action: changes.length ? 'updated' : 'inspect', changes, budget: summarizeBudget(hub.getBudgetStatus()) };
+}
+
 export function handleMcpRequest(hub, req) {
   const { id, method, params = {} } = req;
 
@@ -730,6 +797,12 @@ export function handleMcpRequest(hub, req) {
             break;
           case 'configure_cold_start':
             result = runConfigureColdStart(hub, args);
+            break;
+          case 'get_budget_status':
+            result = summarizeBudget(hub.getBudgetStatus());
+            break;
+          case 'configure_budget':
+            result = runConfigureBudget(hub, args);
             break;
           default:
             return fail(-32601, `Unknown tool: ${name}`);

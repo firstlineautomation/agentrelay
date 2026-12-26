@@ -6,7 +6,9 @@ import {
 } from './config.mjs';
 import { openDatabase } from './db.mjs';
 import { captureGitEvidence } from './git.mjs';
+import { exportLedgerRowsToCsv } from './csv.mjs';
 import {
+  BUDGET_BOOLEAN_KEYS,
   DEFAULT_BUDGET,
   DEFAULT_ROUTING_RULES,
   TIER_LABELS,
@@ -16,6 +18,7 @@ import {
   VALID_ROUTING_TIERS,
   checkOverflowBudget,
   computeQuotaRemainingPct,
+  evaluateBudget,
   computeRecommendedEffort,
   estimateCostUsd,
   estimateTokensFromChars,
@@ -35,7 +38,7 @@ import {
   resolveDenyDataCollection,
 } from './providers.mjs';
 
-export const APP_VERSION = '0.7.1';
+export const APP_VERSION = '0.8.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -2701,23 +2704,69 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
   }
 
   const BUDGET_KEYS = Object.keys(DEFAULT_BUDGET);
+  const BUDGET_NUMERIC_KEYS = BUDGET_KEYS.filter((k) => !BUDGET_BOOLEAN_KEYS.includes(k));
   const ROUTING_RULE_KEYS = Object.keys(DEFAULT_ROUTING_RULES);
+  // v0.8.0 — friendly aliases accepted by setBudget / configure_budget / POST /api/budget
+  const BUDGET_ALIASES = { dailyLimitUsd: 'dailyCapUsd', monthlyLimitUsd: 'monthlyCapUsd' };
+
+  function parseBooleanSetting(value, label) {
+    if (value === true || value === false) return value;
+    if (value === 1 || value === 'true' || value === '1') return true;
+    if (value === 0 || value === 'false' || value === '0') return false;
+    throw new Error(`${label} must be true or false`);
+  }
+
+  /**
+   * v0.8.0 — Validate a budget patch: numeric caps/rates (>= 0), alertThresholdPct (1..100),
+   * and the boolean autoDowngradeToLocal policy. Unknown keys are reported, never stored.
+   */
+  function normalizeBudgetPatch(patch, label = 'budget') {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error(`${label} must be an object`);
+    const numeric = {};
+    const clean = {};
+    const ignored = [];
+    for (const [rawKey, v] of Object.entries(patch)) {
+      const k = BUDGET_ALIASES[rawKey] || rawKey;
+      if (BUDGET_BOOLEAN_KEYS.includes(k)) clean[k] = parseBooleanSetting(v, `${label}.${k}`);
+      else if (BUDGET_NUMERIC_KEYS.includes(k)) numeric[k] = v;
+      else ignored.push(rawKey);
+    }
+    const { clean: nums } = sanitizeNumericPatch(numeric, BUDGET_NUMERIC_KEYS, { label });
+    if (nums.alertThresholdPct !== undefined && (nums.alertThresholdPct < 1 || nums.alertThresholdPct > 100)) {
+      throw new Error(`${label}.alertThresholdPct must be between 1 and 100`);
+    }
+    return { clean: { ...nums, ...clean }, ignored };
+  }
 
   function getBudget() {
     const stored = getSetting('budget', {});
-    const { clean } = sanitizeNumericPatch(
-      Object.fromEntries(Object.entries(stored).filter(([k]) => BUDGET_KEYS.includes(k))),
-      BUDGET_KEYS,
-      { label: 'budget' }
-    );
-    return { ...DEFAULT_BUDGET, ...clean };
+    const known = Object.fromEntries(Object.entries(stored || {}).filter(([k]) => BUDGET_KEYS.includes(k)));
+    try {
+      return { ...DEFAULT_BUDGET, ...normalizeBudgetPatch(known).clean };
+    } catch {
+      // Corrupt stored value: keep the numeric fields that still validate, fall back to defaults otherwise
+      const { clean } = sanitizeNumericPatch(
+        Object.fromEntries(
+          Object.entries(known).filter(([k, v]) => BUDGET_NUMERIC_KEYS.includes(k) && Number.isFinite(Number(v)) && Number(v) >= 0)
+        ),
+        BUDGET_NUMERIC_KEYS,
+        { label: 'budget' }
+      );
+      return { ...DEFAULT_BUDGET, ...clean };
+    }
   }
 
   function setBudget(patch = {}) {
-    const { clean, ignored } = sanitizeNumericPatch(patch, BUDGET_KEYS, { label: 'budget' });
+    const { clean, ignored } = normalizeBudgetPatch(patch);
     const next = { ...getBudget(), ...clean };
     putSetting('budget', next);
-    logEvent('budget_updated', 'user', DEFAULT_WORKSPACE, `Tier 2 overflow budget set: $${next.dailyCapUsd}/day, $${next.monthlyCapUsd}/month`, next);
+    logEvent(
+      'budget_updated',
+      'user',
+      DEFAULT_WORKSPACE,
+      `Tier 2 overflow budget set: $${next.dailyCapUsd}/day, $${next.monthlyCapUsd}/month, alert at ${next.alertThresholdPct}%, auto-downgrade to local ${next.autoDowngradeToLocal ? 'ON' : 'OFF'}`,
+      next
+    );
     return { budget: next, ignoredKeys: ignored, status: getBudgetStatus() };
   }
 
@@ -2770,16 +2819,34 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const daily = Number(budget.dailyCapUsd) || 0;
     const monthly = Number(budget.monthlyCapUsd) || 0;
     const overflowConfigured = overflowAgents.length > 0;
+    // v0.8.0 — ok / warning / exceeded against both caps with a configurable soft-alert threshold
+    const evaluation = evaluateBudget({ budget, spentTodayUsd, spentMonthUsd });
+    const fallbackText = budget.autoDowngradeToLocal
+      ? 'overflow work is auto-downgraded to free local Tier 1'
+      : 'work falls back to Tier 3 cloud';
     let message;
     if (!overflowConfigured) {
       message = 'No Tier 2 overflow provider configured. Large documents and deep reviews fall back to your primary cloud AI.';
     } else if (!check.withinBudget) {
-      message = `${check.reason}. Tier 2 is paused; work falls back to Tier 3 cloud until the cap resets.`;
+      message = `${check.reason}. Tier 2 is paused; ${fallbackText} until the cap resets.`;
+    } else if (evaluation.status === 'warning') {
+      message = `Budget alert: ${evaluation.alerts.join(' ')}`;
     } else {
       message = `Tier 2 overflow ready: $${spentTodayUsd.toFixed(4)} spent today${daily ? ` of $${daily.toFixed(2)}` : ''}.`;
     }
     return {
       ...budget,
+      status: evaluation.status,
+      alertThresholdPct: evaluation.alertThresholdPct,
+      autoDowngradeToLocal: evaluation.autoDowngradeToLocal,
+      daily: evaluation.daily,
+      monthly: evaluation.monthly,
+      pctUsedToday: evaluation.daily.pctUsed,
+      pctUsedMonth: evaluation.monthly.pctUsed,
+      overflowPaused: evaluation.overflowPaused,
+      downgradedToLocal: evaluation.downgradedToLocal,
+      fallbackTier: evaluation.fallbackTier,
+      alerts: evaluation.alerts,
       spentTodayUsd,
       spentMonthUsd,
       remainingTodayUsd: daily ? round6(Math.max(0, daily - spentTodayUsd)) : null,
@@ -2789,7 +2856,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       withinBudget: check.withinBudget,
       overflowConfigured,
       overflowProviders: overflowAgents.map((a) => ({ id: a.id, name: a.name, provider: a.provider, modelId: a.modelId })),
-      lowBudgetWarning: daily > 0 && spentTodayUsd >= daily * 0.8,
+      lowBudgetWarning: evaluation.status === 'warning',
       message,
     };
   }
@@ -2925,8 +2992,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     let budgetWarning = null;
     if (resolvedTier === 'overflow' && !budgetStatus.withinBudget) {
       budgetWarning = budgetStatus.message;
-    } else if (resolvedTier === 'overflow' && budgetStatus.lowBudgetWarning) {
-      budgetWarning = `Tier 2 spend is at ${Math.round((budgetStatus.spentTodayUsd / budgetStatus.dailyCapUsd) * 100)}% of today's cap.`;
+    } else if (resolvedTier === 'overflow' && budgetStatus.status === 'warning') {
+      budgetWarning = budgetStatus.alerts.join(' ');
     }
     return { entry, budget: budgetStatus, budgetWarning };
   }
@@ -3001,6 +3068,31 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         generatedAt: nowIso(now()),
       }),
     };
+  }
+
+  /**
+   * v0.8.0 — Formula-safe RFC 4180 CSV export of the savings & spend ledger.
+   * `days` omitted / 0 = all time. Rows are oldest-first and capped at 100k.
+   */
+  function exportLedgerCsv({ days, workspace } = {}) {
+    const clauses = [];
+    const params = [];
+    const span = Math.floor(Number(days) || 0);
+    if (span > 0) {
+      clauses.push('created_at >= ?');
+      params.push(nowIso(now() - Math.min(3650, span) * 86400000));
+    }
+    const wsFilter = workspace && workspace !== 'all' ? normalizeWorkspace(workspace) : null;
+    if (wsFilter) {
+      clauses.push('workspace = ?');
+      params.push(wsFilter);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db
+      .prepare(`SELECT * FROM savings_ledger ${where} ORDER BY id ASC LIMIT 100000`)
+      .all(...params)
+      .map(formatLedgerRow);
+    return exportLedgerRowsToCsv(rows);
   }
 
   /* ======================================================================= */
@@ -3249,7 +3341,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     let budgetPlan = null;
     if (hasBudgets) {
       try {
-        const { clean, ignored } = sanitizeNumericPatch(snapshot.budgets, BUDGET_KEYS, { label: 'budgets' });
+        const { clean, ignored } = normalizeBudgetPatch(snapshot.budgets, 'budgets');
         for (const k of ignored) warnings.push(`budgets.${k} ignored (unknown or secret field)`);
         budgetPlan = { ...getBudget(), ...clean };
       } catch (err) {
@@ -3428,6 +3520,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getBudget,
     setBudget,
     getBudgetStatus,
+    exportLedgerCsv,
     getRoutingRules,
     setRoutingRules,
     recommendRoute,

@@ -689,6 +689,21 @@ export async function startServer({
         return;
       }
 
+      // v0.8.0 — Formula-safe RFC 4180 CSV export of the savings & spend ledger (auth-gated above)
+      if (method === 'GET' && pathname === '/api/ledger/export.csv') {
+        const days = url.searchParams.get('days') || undefined;
+        const workspace = url.searchParams.get('workspace') || undefined;
+        const csv = hub.exportLedgerCsv({ days, workspace });
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="agentrelay-ledger.csv"',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        res.end(csv);
+        return;
+      }
+
       // v0.6.0 — Zero Data Retention guard + local cold-start wake-up policy
       if (method === 'GET' && pathname === '/api/privacy') {
         sendJson(res, 200, { privacy: hub.getPrivacyPolicy(), coldStart: hub.getColdStartPolicy() });
@@ -717,7 +732,8 @@ export async function startServer({
         return;
       }
 
-      // v0.5.0 — Tier 2 overflow budget guardrail (daily/monthly caps + $/1M rates)
+      // v0.5.0 / v0.8.0 — Tier 2 budget guardrail: caps, $/1M rates, alert threshold %, autoDowngradeToLocal
+      // (POST passes the global Host / Origin / Sec-Fetch-Site / Content-Type CSRF guards and auth above)
       if (method === 'GET' && pathname === '/api/budget') {
         sendJson(res, 200, { budget: hub.getBudgetStatus(), routingRules: hub.getRoutingRules() });
         return;

@@ -457,15 +457,16 @@ test('v0.7.1 ReDoS: coldStart.patterns rejects catastrophic/nested-quantifier re
 
 test('v0.7.1 version is bumped consistently (package.json, APP_VERSION, MCP serverInfo, export, README)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.7.1');
-  assert.equal(APP_VERSION, '0.7.1');
+  const [major, minor, patch] = pkg.version.split('.').map(Number);
+  assert.ok(major > 0 || minor > 7 || (minor === 7 && patch >= 1), `version ${pkg.version} is at least 0.7.1`);
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {}, 'still zero runtime dependencies');
 
   const hub = createHub({ dbPath: ':memory:' });
   try {
     const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    assert.equal(init.result.serverInfo.version, '0.7.1');
-    assert.equal(hub.exportConfig().appVersion, '0.7.1');
+    assert.equal(init.result.serverInfo.version, pkg.version);
+    assert.equal(hub.exportConfig().appVersion, pkg.version);
   } finally {
     hub.close();
   }
