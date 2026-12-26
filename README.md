@@ -22,6 +22,12 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.0.1
+
+A security-hardening patch with no behaviour changes. The dashboard (`src/ui/index.html`) now has **zero inline HTML event-handler attributes** — every `onclick` / `onchange` / `oninput` / `onsubmit` is gone. All 88 remaining static handlers (modal open/close, form submits, mode switching, copy buttons, setup wizard, usage presets and slider, import picker, local-AI provider select) now use `data-action` / `data-change-action` / `data-input-action` / `data-submit-action` attributes. A single set of delegated lookup tables (`CLICK_ACTIONS`, `CHANGE_ACTIONS`, `INPUT_ACTIONS`, `SUBMIT_ACTIONS`) in the main script handles them. This prepares the way for dropping `'unsafe-inline'` from the dashboard CSP later. There are still **zero runtime dependencies**, and every v1.0.0 CLI command, REST route, MCP tool and keyboard shortcut works as before.
+
+- New `test/v101-csp-handlers.test.mjs` is a whole-file regression guard. It fails if any `on*=` attribute appears anywhere in `index.html`, or if any `data-*-action` in the HTML (static or rendered from a template) has no matching handler, which catches dead buttons and typos. It also checks that every `<script>` block parses with `vm.Script`.
+
 ## What's new in v1.0.0
 
 The first production release. It adds a routing policy simulator and checksummed, secret-free config snapshots, and starts a [`CHANGELOG.md`](CHANGELOG.md). AgentRelay still has **zero runtime dependencies** (only Node.js built-ins). All v0.7.1–v0.9.0 protections are kept: no inline `onclick` / `onchange`, localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, the SSRF local-URL guard, Zero Data Retention, and the budget and CSV protections. Every v0.9.x CLI command, REST route, MCP tool and database keeps working.

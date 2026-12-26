@@ -1000,7 +1000,7 @@
 <body>
   <!-- Optional Password Gate (only shown when server started with --password / AGENTRELAY_PASSWORD) -->
   <section id="authGate" class="auth-gate hidden">
-    <form class="auth-card" onsubmit="submitLogin(event)">
+    <form class="auth-card" data-submit-action="login">
       <div class="brand">
         <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
           <rect x="1" y="1" width="24" height="24" rx="4" stroke="#111418" stroke-width="2" />
@@ -1039,11 +1039,11 @@
 
         <div class="masthead-controls">
           <div class="segmented" role="group" aria-label="Choose view">
-            <button type="button" data-mode="simple" aria-pressed="true" onclick="setAppMode('simple')">Simple home</button>
-            <button type="button" data-mode="technical" aria-pressed="false" onclick="setAppMode('technical')">Technical details</button>
+            <button type="button" data-mode="simple" aria-pressed="true" data-action="set-app-mode">Simple home</button>
+            <button type="button" data-mode="technical" aria-pressed="false" data-action="set-app-mode">Technical details</button>
           </div>
-          <button type="button" class="btn-subtle" onclick="openSetupWizard()">Setup AIs</button>
-          <button type="button" class="btn-primary" onclick="openModal('taskDialog')">+ Add task</button>
+          <button type="button" class="btn-subtle" data-action="open-setup-wizard">Setup AIs</button>
+          <button type="button" class="btn-primary" data-action="open-modal" data-modal-id="taskDialog">+ Add task</button>
         </div>
       </div>
     </header>
@@ -1059,8 +1059,8 @@
         <section id="demoBanner" class="demo-strip hidden" aria-live="polite">
           <span id="demoBannerText">Viewing sample team so you can explore right away.</span>
           <span class="inline-actions">
-            <button type="button" class="btn-link" id="demoSwitchBtn" onclick="switchDemoPreset()">Switch to everyday sample</button>
-            <button type="button" class="btn-link accent" onclick="clearDemoData()">Start fresh (clear sample)</button>
+            <button type="button" class="btn-link" id="demoSwitchBtn" data-action="switch-demo-preset">Switch to everyday sample</button>
+            <button type="button" class="btn-link accent" data-action="clear-demo-data">Start fresh (clear sample)</button>
           </span>
         </section>
 
@@ -1079,10 +1079,10 @@
         <div class="sheet-bar">
           <h2 id="tierSavingsHeading">Savings &amp; overflow budget</h2>
           <div class="inline-actions">
-            <button type="button" class="btn-link" onclick="openBudgetModal()">Set budget</button>
+            <button type="button" class="btn-link" data-action="open-budget-modal">Set budget</button>
             <a href="/api/export?download=1" class="btn-link" download>Export settings</a>
-            <button type="button" class="btn-link" onclick="document.getElementById('importFileInput').click()">Import settings</button>
-            <input type="file" id="importFileInput" class="hidden" accept="application/json,.json" onchange="handleImportFile(this)" />
+            <button type="button" class="btn-link" data-action="open-import-picker" data-target="importFileInput">Import settings</button>
+            <input type="file" id="importFileInput" class="hidden" accept="application/json,.json" data-change-action="import-file" />
           </div>
         </div>
         <div class="sheet-helper" id="tierSavingsHelper">
@@ -1372,8 +1372,8 @@
         <div class="sheet-bar">
           <h2>Leftover usage</h2>
           <div class="inline-actions">
-            <button type="button" class="btn-link accent" onclick="openModal('probeDialog')">Connect a local AI</button>
-            <button type="button" class="btn-link" onclick="openSetupWizard()">Setup wizard</button>
+            <button type="button" class="btn-link accent" data-action="open-modal" data-modal-id="probeDialog">Connect a local AI</button>
+            <button type="button" class="btn-link" data-action="open-setup-wizard">Setup wizard</button>
           </div>
         </div>
         <div class="sheet-helper">
@@ -1390,8 +1390,8 @@
         <div class="sheet-bar">
           <h2>Tasks</h2>
           <div class="inline-actions">
-            <button type="button" class="btn-subtle" onclick="rebalanceLowQuota()">Move tasks off low AIs</button>
-            <button type="button" class="btn-primary" onclick="distributeWorkflow()">Assign tasks automatically</button>
+            <button type="button" class="btn-subtle" data-action="rebalance-low-quota">Move tasks off low AIs</button>
+            <button type="button" class="btn-primary" data-action="distribute-workflow">Assign tasks automatically</button>
           </div>
         </div>
         <div class="sheet-helper" id="simpleRoutingHelper">
@@ -1404,7 +1404,7 @@
       <section class="sheet" id="simpleReviewSection">
         <div class="sheet-bar">
           <h2>Finished work ready for a second look</h2>
-          <button type="button" class="btn-link" onclick="setAppMode('technical')">See Git diffs &amp; reports</button>
+          <button type="button" class="btn-link" data-action="set-app-mode" data-mode="technical">See Git diffs &amp; reports</button>
         </div>
         <div class="ledger" id="simpleReviewsList"></div>
       </section>
@@ -1420,14 +1420,14 @@
           </select>
           <button type="button" id="dispatchTrigger" class="btn-dark" popovertarget="dispatchPanel">+ Tools &amp; setup</button>
           <div id="dispatchPanel" popover="auto" class="action-popover">
-            <button type="button" onclick="closeDispatchPanel(); openSetupWizard();">First-run AI setup wizard</button>
-            <button type="button" onclick="triggerAction('connectDialog')">MCP &amp; CLI setup snippets</button>
-            <button type="button" onclick="triggerAction('probeDialog')">Probe local LM Studio / Ollama</button>
-            <button type="button" onclick="triggerAction('claimDialog')">Lock a file scope</button>
-            <button type="button" onclick="triggerAction('workDialog')">Submit work handoff</button>
-            <button type="button" onclick="triggerAction('messageDialog')">Post agent inbox note</button>
+            <button type="button" data-action="dispatch-open-setup-wizard">First-run AI setup wizard</button>
+            <button type="button" data-action="trigger-dialog" data-modal-id="connectDialog">MCP &amp; CLI setup snippets</button>
+            <button type="button" data-action="trigger-dialog" data-modal-id="probeDialog">Probe local LM Studio / Ollama</button>
+            <button type="button" data-action="trigger-dialog" data-modal-id="claimDialog">Lock a file scope</button>
+            <button type="button" data-action="trigger-dialog" data-modal-id="workDialog">Submit work handoff</button>
+            <button type="button" data-action="trigger-dialog" data-modal-id="messageDialog">Post agent inbox note</button>
             <hr />
-            <button type="button" onclick="closeDispatchPanel(); loadDemo();">Load sample workspace</button>
+            <button type="button" data-action="dispatch-load-demo" data-preset="coding">Load sample workspace</button>
           </div>
         </div>
       </section>
@@ -1435,14 +1435,14 @@
       <section class="filter-bar" aria-label="Search and view filters">
         <div class="search-group">
           <input type="search" id="searchInput" class="search-input" placeholder="Search handoffs, files in use, notes, or logs..." aria-label="Search technical details" />
-          <button type="button" id="clearSearchBtn" class="btn-link hidden" onclick="clearSearch()">Clear</button>
+          <button type="button" id="clearSearchBtn" class="btn-link hidden" data-action="clear-search">Clear</button>
         </div>
         <div class="toggle-group">
           <label class="toggle-label">
             <input type="checkbox" id="hideOfflineToggle" />
             Hide offline agents
           </label>
-          <button type="button" class="btn-link" onclick="openModal('connectDialog')">MCP &amp; CLI setup</button>
+          <button type="button" class="btn-link" data-action="open-modal" data-modal-id="connectDialog">MCP &amp; CLI setup</button>
         </div>
       </section>
 
@@ -1459,7 +1459,7 @@
           <section class="sheet">
             <div class="sheet-bar">
               <h2>Agent rate limits &amp; controls</h2>
-              <button type="button" class="btn-link" onclick="openModal('checkinDialog')">Add custom agent</button>
+              <button type="button" class="btn-link" data-action="open-modal" data-modal-id="checkinDialog">Add custom agent</button>
             </div>
             <div class="ledger" id="techAgentsList"></div>
           </section>
@@ -1471,7 +1471,7 @@
               <h2>Files currently in use (scope locks)</h2>
               <div class="inline-actions">
                 <span class="fuel-meta tabular" id="claimsCount">0 locks</span>
-                <button type="button" class="btn-link" onclick="openModal('claimDialog')">Lock file</button>
+                <button type="button" class="btn-link" data-action="open-modal" data-modal-id="claimDialog">Lock file</button>
               </div>
             </div>
             <div class="ledger" id="claimsList"></div>
@@ -1482,7 +1482,7 @@
               <h2>Agent inbox &amp; @mentions</h2>
               <div class="inline-actions">
                 <span class="fuel-meta tabular" id="messagesCount">0 notes</span>
-                <button type="button" class="btn-link" onclick="openModal('messageDialog')">Post note</button>
+                <button type="button" class="btn-link" data-action="open-modal" data-modal-id="messageDialog">Post note</button>
               </div>
             </div>
             <div class="ledger" id="messagesList"></div>
@@ -1503,15 +1503,15 @@
       <span class="inline-actions">
         <span>AgentRelay</span>
         <span>·</span>
-        <button type="button" class="btn-link" id="footerModeToggle" title="Git diffs, file locks, agent inbox & setup snippets" onclick="toggleAppMode()">Open Technical details</button>
+        <button type="button" class="btn-link" id="footerModeToggle" title="Git diffs, file locks, agent inbox & setup snippets" data-action="toggle-app-mode">Open Technical details</button>
         <span>·</span>
         <a href="/api/summary.md" class="btn-link" download>Daily summary</a>
         <span>·</span>
         <a href="/api/setup/launcher" class="btn-link" download>Desktop launcher</a>
       </span>
       <span class="inline-actions">
-        <button type="button" id="alertsToggleBtn" class="btn-link" onclick="toggleDesktopAlerts()">Alerts: Off</button>
-        <button type="button" id="logoutBtn" class="btn-link hidden" onclick="logoutAuth()">Lock board</button>
+        <button type="button" id="alertsToggleBtn" class="btn-link" data-action="toggle-desktop-alerts">Alerts: Off</button>
+        <button type="button" id="logoutBtn" class="btn-link hidden" data-action="logout">Lock board</button>
         <span id="connectionStatus" class="tabular">Connected</span>
       </span>
     </footer>
@@ -1534,7 +1534,7 @@
   <dialog id="setupDialog" class="wide-dialog" closedby="any" aria-labelledby="setupHeading">
     <div class="modal-head">
       <h1 id="setupHeading">Pick the AIs you use</h1>
-      <button type="button" class="btn-link" onclick="closeModal('setupDialog')">Close</button>
+      <button type="button" class="btn-link" data-action="close-modal" data-modal-id="setupDialog">Close</button>
     </div>
     <div class="modal-body" id="setupStep1">
       <p class="row-body">Pick every AI you use (desktop apps, local models, or normal browser tabs like ChatGPT.com, Claude.ai, and Gemini). Next, you can connect apps in 1 click or use them right away in your browser.</p>
@@ -1545,24 +1545,24 @@
       <div id="setupSnippetsList" style="display:flex; flex-direction:column; gap:0.75rem;"></div>
     </div>
     <div class="modal-foot" id="setupFoot1">
-      <button type="button" class="btn-link" onclick="closeModal('setupDialog'); loadDemo('everyday');">Try everyday sample</button>
-      <button type="button" class="btn-link" onclick="closeModal('setupDialog'); loadDemo('coding');">Try coding sample</button>
-      <button type="button" class="btn-primary" onclick="applySetupWizard()">Next: Connect your AIs</button>
+      <button type="button" class="btn-link" data-action="setup-load-demo" data-preset="everyday">Try everyday sample</button>
+      <button type="button" class="btn-link" data-action="setup-load-demo" data-preset="coding">Try coding sample</button>
+      <button type="button" class="btn-primary" data-action="apply-setup-wizard">Next: Connect your AIs</button>
     </div>
     <div class="modal-foot hidden" id="setupFoot2">
-      <button type="button" class="btn-link" onclick="saveDesktopShortcut()">Save Desktop shortcut</button>
+      <button type="button" class="btn-link" data-action="save-desktop-shortcut">Save Desktop shortcut</button>
       <a href="/api/setup/launcher" class="btn-link" download>Download launcher</a>
-      <button type="button" class="btn-subtle" onclick="showSetupStep(1)">Back</button>
-      <button type="button" class="btn-primary" onclick="closeModal('setupDialog')">Done</button>
+      <button type="button" class="btn-subtle" data-action="show-setup-step" data-step="1">Back</button>
+      <button type="button" class="btn-primary" data-action="close-modal" data-modal-id="setupDialog">Done</button>
     </div>
   </dialog>
 
   <!-- Simple Add Task Dialog (with 1-click Everyday Templates) -->
   <dialog id="taskDialog" closedby="any" aria-labelledby="taskHeading">
-    <form onsubmit="submitTask(event)">
+    <form data-submit-action="task">
       <div class="modal-head">
         <h1 id="taskHeading">Add a task</h1>
-        <button type="button" class="btn-link" onclick="closeModal('taskDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="taskDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="taskError"></div>
@@ -1635,7 +1635,7 @@
         </details>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('taskDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="taskDialog">Cancel</button>
         <button type="submit" class="btn-primary">Add task</button>
       </div>
     </form>
@@ -1643,10 +1643,10 @@
 
   <!-- Edit or Remove AI Assistant Dialog -->
   <dialog id="editAgentDialog" closedby="any" aria-labelledby="editAgentHeading">
-    <form onsubmit="submitEditAgent(event)">
+    <form data-submit-action="edit-agent">
       <div class="modal-head">
         <h1 id="editAgentHeading">Edit assistant</h1>
-        <button type="button" class="btn-link" onclick="closeModal('editAgentDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="editAgentDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="editAgentError"></div>
@@ -1687,9 +1687,9 @@
         </details>
       </div>
       <div class="modal-foot" style="justify-content: space-between;">
-        <button type="button" class="btn-link accent" onclick="removeCurrentAgent()">Remove from board</button>
+        <button type="button" class="btn-link accent" data-action="remove-current-agent">Remove from board</button>
         <span class="inline-actions">
-          <button type="button" class="btn-subtle" onclick="closeModal('editAgentDialog')">Cancel</button>
+          <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="editAgentDialog">Cancel</button>
           <button type="submit" class="btn-primary">Save changes</button>
         </span>
       </div>
@@ -1698,10 +1698,10 @@
 
   <!-- Finish Task & Paste Web AI Result Dialog -->
   <dialog id="finishTaskDialog" closedby="any" aria-labelledby="finishTaskHeading">
-    <form onsubmit="submitFinishTask(event)">
+    <form data-submit-action="finish-task">
       <div class="modal-head">
         <h1 id="finishTaskHeading">Finish task &amp; save result</h1>
-        <button type="button" class="btn-link" onclick="closeModal('finishTaskDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="finishTaskDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="finishTaskError"></div>
@@ -1717,7 +1717,7 @@
         </label>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('finishTaskDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="finishTaskDialog">Cancel</button>
         <button type="submit" class="btn-primary">Mark task done</button>
       </div>
     </form>
@@ -1725,10 +1725,10 @@
 
   <!-- Friendly Update Usage Modal (Plenty / Some / Almost out + optional slider) -->
   <dialog id="usageDialog" closedby="any" aria-labelledby="usageHeading">
-    <form onsubmit="submitUsage(event)">
+    <form data-submit-action="usage">
       <div class="modal-head">
         <h1 id="usageHeading">Update leftover usage</h1>
-        <button type="button" class="btn-link" onclick="closeModal('usageDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="usageDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="usageError"></div>
@@ -1736,19 +1736,19 @@
         <p class="row-body" id="usageTargetInfo"></p>
 
         <div class="preset-grid" role="group" aria-label="Quick usage level">
-          <button type="button" class="preset-btn" data-preset="plenty" aria-pressed="false" onclick="chooseUsagePreset('plenty')">
+          <button type="button" class="preset-btn" data-preset="plenty" aria-pressed="false" data-action="choose-usage-preset">
             Plenty
             <span>~85% left</span>
           </button>
-          <button type="button" class="preset-btn" data-preset="some" aria-pressed="false" onclick="chooseUsagePreset('some')">
+          <button type="button" class="preset-btn" data-preset="some" aria-pressed="false" data-action="choose-usage-preset">
             Some
             <span>~45% left</span>
           </button>
-          <button type="button" class="preset-btn" data-preset="low" aria-pressed="false" onclick="chooseUsagePreset('low')">
+          <button type="button" class="preset-btn" data-preset="low" aria-pressed="false" data-action="choose-usage-preset">
             Almost out
             <span>~10% left</span>
           </button>
-          <button type="button" class="preset-btn" data-preset="free" aria-pressed="false" onclick="chooseUsagePreset('free')">
+          <button type="button" class="preset-btn" data-preset="free" aria-pressed="false" data-action="choose-usage-preset">
             Free local
             <span>Unlimited</span>
           </button>
@@ -1758,7 +1758,7 @@
           <summary>Set exact percentage instead</summary>
           <div class="adv-fold-body">
             <div class="slider-row">
-              <input id="us-slider" type="range" min="0" max="100" step="1" value="85" oninput="syncSliderToNum(this.value)" />
+              <input id="us-slider" type="range" min="0" max="100" step="1" value="85" data-input-action="sync-usage-slider" />
               <span class="slider-val tabular" id="us-slider-label">85%</span>
             </div>
           </div>
@@ -1769,7 +1769,7 @@
         <input type="hidden" name="costTier" id="us-tier" value="medium" />
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('usageDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="usageDialog">Cancel</button>
         <button type="submit" class="btn-primary">Save</button>
       </div>
     </form>
@@ -1777,10 +1777,10 @@
 
   <!-- Add Custom Assistant Dialog -->
   <dialog id="checkinDialog" closedby="any" aria-labelledby="checkinHeading">
-    <form onsubmit="submitCheckin(event)">
+    <form data-submit-action="checkin">
       <div class="modal-head">
         <h1 id="checkinHeading">Add a custom AI assistant</h1>
-        <button type="button" class="btn-link" onclick="closeModal('checkinDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="checkinDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="checkinError"></div>
@@ -1821,7 +1821,7 @@
         <input type="hidden" name="workspace" value="default" />
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('checkinDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="checkinDialog">Cancel</button>
         <button type="submit" class="btn-primary">Add assistant</button>
       </div>
     </form>
@@ -1829,22 +1829,22 @@
 
   <!-- Connect a Local AI Dialog (LM Studio / Ollama) -->
   <dialog id="probeDialog" closedby="any" aria-labelledby="probeHeading">
-    <form onsubmit="submitProbeLocal(event)">
+    <form data-submit-action="probe-local">
       <div class="modal-head">
         <h1 id="probeHeading">Connect a free local AI</h1>
-        <button type="button" class="btn-link" onclick="closeModal('probeDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="probeDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="probeError"></div>
         <p class="row-body">Connect LM Studio or Ollama on this computer (or your home network) so simple tasks run for free.</p>
         <div class="scan-row">
           <span class="row-body" id="probeScanStatus">Not sure of the address? Scan common ports automatically.</span>
-          <button type="button" class="btn-subtle" onclick="runLocalScan('probeScanStatus')">Scan this computer</button>
+          <button type="button" class="btn-subtle" data-action="run-local-scan" data-status-el="probeScanStatus">Scan this computer</button>
         </div>
         <div class="field-row">
           <div class="field">
             <label for="pr-provider">Local app</label>
-            <select id="pr-provider" name="provider" onchange="updateLocalUrlPlaceholder(this.value)">
+            <select id="pr-provider" name="provider" data-change-action="update-local-url-placeholder">
               <option value="lm-studio" selected>LM Studio</option>
               <option value="ollama">Ollama</option>
             </select>
@@ -1863,7 +1863,7 @@
         <input type="hidden" name="workspace" value="default" />
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('probeDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="probeDialog">Cancel</button>
         <button type="submit" class="btn-primary">Test &amp; connect</button>
       </div>
     </form>
@@ -1871,10 +1871,10 @@
 
   <!-- Review Finished Work Dialog -->
   <dialog id="reviewDialog" closedby="any" aria-labelledby="reviewHeading">
-    <form onsubmit="submitReview(event)">
+    <form data-submit-action="review">
       <div class="modal-head">
         <h1 id="reviewHeading">Review finished work</h1>
-        <button type="button" class="btn-link" onclick="closeModal('reviewDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="reviewDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="reviewError"></div>
@@ -1908,7 +1908,7 @@
         </label>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('reviewDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="reviewDialog">Cancel</button>
         <button type="submit" class="btn-primary">Save review</button>
       </div>
     </form>
@@ -1918,35 +1918,35 @@
   <dialog id="connectDialog" closedby="any" aria-labelledby="connectHeading">
     <div class="modal-head">
       <h1 id="connectHeading">MCP &amp; CLI setup</h1>
-      <button type="button" class="btn-link" onclick="closeModal('connectDialog')">Close</button>
+      <button type="button" class="btn-link" data-action="close-modal" data-modal-id="connectDialog">Close</button>
     </div>
     <div class="modal-body">
       <p class="row-body">Add AgentRelay to your MCP client config so your AI tools check in and share status automatically.</p>
       <div class="field">
         <div class="snippet-head">
           <label for="mcpSnippet">MCP config JSON</label>
-          <button type="button" class="btn-link accent" onclick="copySnippet('mcpSnippet', this)">Copy JSON</button>
+          <button type="button" class="btn-link accent" data-action="copy-snippet" data-target="mcpSnippet">Copy JSON</button>
         </div>
         <pre id="mcpSnippet" class="code-snippet"></pre>
       </div>
       <div class="field">
         <div class="snippet-head">
           <label for="cliSnippet">Add project rules &amp; Git pre-commit guardrail</label>
-          <button type="button" class="btn-link accent" onclick="copySnippet('cliSnippet', this)">Copy CLI</button>
+          <button type="button" class="btn-link accent" data-action="copy-snippet" data-target="cliSnippet">Copy CLI</button>
         </div>
         <pre id="cliSnippet" class="code-snippet"></pre>
       </div>
     </div>
     <div class="modal-foot">
-      <button type="button" class="btn-primary" onclick="closeModal('connectDialog')">Done</button>
+      <button type="button" class="btn-primary" data-action="close-modal" data-modal-id="connectDialog">Done</button>
     </div>
   </dialog>
 
   <dialog id="claimDialog" closedby="any" aria-labelledby="claimHeading">
-    <form onsubmit="submitClaim(event)">
+    <form data-submit-action="claim">
       <div class="modal-head">
         <h1 id="claimHeading">Mark a file as in use</h1>
-        <button type="button" class="btn-link" onclick="closeModal('claimDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="claimDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="claimError"></div>
@@ -1970,17 +1970,17 @@
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('claimDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="claimDialog">Cancel</button>
         <button type="submit" class="btn-primary">Lock file</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="workDialog" closedby="any" aria-labelledby="workHeading">
-    <form onsubmit="submitWork(event)">
+    <form data-submit-action="work">
       <div class="modal-head">
         <h1 id="workHeading">Submit finished work</h1>
-        <button type="button" class="btn-link" onclick="closeModal('workDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="workDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="workError"></div>
@@ -2008,17 +2008,17 @@
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('workDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="workDialog">Cancel</button>
         <button type="submit" class="btn-primary">Submit for review</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="messageDialog" closedby="any" aria-labelledby="messageHeading">
-    <form onsubmit="submitMessage(event)">
+    <form data-submit-action="message">
       <div class="modal-head">
         <h1 id="messageHeading">Post agent inbox note</h1>
-        <button type="button" class="btn-link" onclick="closeModal('messageDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="messageDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="messageError"></div>
@@ -2043,7 +2043,7 @@
         <input type="hidden" name="workspace" value="default" />
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('messageDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="messageDialog">Cancel</button>
         <button type="submit" class="btn-primary">Send note</button>
       </div>
     </form>
@@ -2051,10 +2051,10 @@
 
   <!-- v0.5.0: Tier 2 Overflow Budget Dialog -->
   <dialog id="budgetDialog" closedby="any" aria-labelledby="budgetHeading">
-    <form onsubmit="submitBudget(event)">
+    <form data-submit-action="budget">
       <div class="modal-head">
         <h1 id="budgetHeading">Overflow budget &amp; prices</h1>
-        <button type="button" class="btn-link" onclick="closeModal('budgetDialog')">Close</button>
+        <button type="button" class="btn-link" data-action="close-modal" data-modal-id="budgetDialog">Close</button>
       </div>
       <div class="modal-body">
         <div class="error-banner" id="budgetError"></div>
@@ -2100,7 +2100,7 @@
         </details>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-subtle" onclick="closeModal('budgetDialog')">Cancel</button>
+        <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="budgetDialog">Cancel</button>
         <button type="submit" class="btn-primary">Save budget</button>
       </div>
     </form>
@@ -2110,7 +2110,7 @@
   <dialog id="importDialog" closedby="any" aria-labelledby="importHeading">
     <div class="modal-head">
       <h1 id="importHeading">Import settings</h1>
-      <button type="button" class="btn-link" onclick="closeModal('importDialog')">Close</button>
+      <button type="button" class="btn-link" data-action="close-modal" data-modal-id="importDialog">Close</button>
     </div>
     <div class="modal-body">
       <div class="error-banner" id="importError"></div>
@@ -2119,28 +2119,28 @@
       <p class="row-body">API keys and passwords are never stored in backups, so you may need to re-enter them in each AI app.</p>
     </div>
     <div class="modal-foot">
-      <button type="button" class="btn-subtle" onclick="closeModal('importDialog')">Cancel</button>
-      <button type="button" class="btn-primary" id="importApplyBtn" onclick="applyPendingImport()">Restore these settings</button>
+      <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="importDialog">Cancel</button>
+      <button type="button" class="btn-primary" id="importApplyBtn" data-action="apply-pending-import">Restore these settings</button>
     </div>
   </dialog>
 
   <dialog id="reviewExportDialog" closedby="any" aria-labelledby="reviewExportHeading">
     <div class="modal-head">
       <h1 id="reviewExportHeading">Export review.md</h1>
-      <button type="button" class="btn-link" onclick="closeModal('reviewExportDialog')">Close</button>
+      <button type="button" class="btn-link" data-action="close-modal" data-modal-id="reviewExportDialog">Close</button>
     </div>
     <div class="modal-body">
       <div class="snippet-head">
         <span class="fuel-meta mono" id="reviewExportFilename">review.md</span>
         <div class="inline-actions">
-          <button type="button" class="btn-link accent" onclick="copySnippet('reviewExportText', this)">Copy Markdown</button>
+          <button type="button" class="btn-link accent" data-action="copy-snippet" data-target="reviewExportText">Copy Markdown</button>
           <a id="reviewExportDownload" class="btn-link" download="review.md">Download file</a>
         </div>
       </div>
       <pre id="reviewExportText" class="code-snippet" style="max-height: 55vh;"></pre>
     </div>
     <div class="modal-foot">
-      <button type="button" class="btn-primary" onclick="closeModal('reviewExportDialog')">Done</button>
+      <button type="button" class="btn-primary" data-action="close-modal" data-modal-id="reviewExportDialog">Done</button>
     </div>
   </dialog>
 
@@ -4241,47 +4241,112 @@
       openModal('taskDialog');
     });
 
+    // v1.0.1: every dashboard interaction is wired through these delegated lookup tables.
+    // No inline on*= attributes exist anywhere in this file (enforced by test/v101-csp-handlers.test.mjs).
+    const CLICK_ACTIONS = {
+      'apply-task-template': (el) => applyTaskTemplate(el.dataset.tpl),
+      'run-local-scan': (el) => runLocalScan(el.dataset.statusEl),
+      'switch-modal': (el) => {
+        if (el.dataset.closeModal) closeModal(el.dataset.closeModal);
+        if (el.dataset.openModal) openModal(el.dataset.openModal);
+      },
+      'copy-snippet': (el) => copySnippet(el.dataset.target, el),
+      'auto-connect-single': (el) => autoConnectSingle(el.dataset.toolId, el),
+      'open-setup-wizard': () => openSetupWizard(),
+      'load-demo': (el) => loadDemo(el.dataset.preset || 'coding'),
+      'open-modal': (el) => openModal(el.dataset.modalId),
+      'close-modal': (el) => closeModal(el.dataset.modalId),
+      'trigger-dialog': (el) => triggerAction(el.dataset.modalId),
+      'select-agent': (el) => selectAgent(el.dataset.agentId),
+      'offload-agent': (el) => offloadAgent(el.dataset.agentId),
+      'open-edit-agent': (el) => openEditAgentModal(el.dataset.agentId),
+      'restore-agent': (el) => restoreAgent(el.dataset.agentId),
+      'checkout-agent': (el) => checkoutAgent(el.dataset.agentId),
+      'set-quick-usage': (el) => setQuickUsageLevel(el.dataset.agentId, el.dataset.level),
+      'open-usage-modal': (el) =>
+        openUsageModal(el.dataset.agentId, el.dataset.agentName, el.dataset.quotaPct, el.dataset.quotaUnit, el.dataset.costTier),
+      'run-task-local': (el) => runTaskLocalNow(el.dataset.taskId, el.dataset.agentId, el),
+      'copy-task-prompt': (el) => copyTaskPrompt(el.dataset.taskId),
+      'move-task-to-agent': (el) => moveTaskToAgent(el.dataset.taskId, el.dataset.targetAgentId, el.dataset.targetName),
+      'open-finish-task': (el) => openFinishTaskModal(el.dataset.taskId),
+      'set-task-status': (el) => setTaskStatus(el.dataset.taskId, el.dataset.status),
+      'delete-task': (el) => deleteTaskItem(el.dataset.taskId),
+      'open-review-modal': (el) =>
+        openReviewModal(el.dataset.workId, el.dataset.title, el.dataset.agentId, el.dataset.humanOverride === 'true'),
+      'open-review-export': (el) => openReviewExport(el.dataset.workId),
+      'trigger-rate-limit': (el) => triggerRateLimit(el.dataset.agentId),
+      'release-claim': (el) => releaseClaim(el.dataset.claimId),
+      // v1.0.1: migrated from former static inline click-handler attributes
+      'set-app-mode': (el) => setAppMode(el.dataset.mode),
+      'toggle-app-mode': () => toggleAppMode(),
+      'switch-demo-preset': () => switchDemoPreset(),
+      'clear-demo-data': () => clearDemoData(),
+      'open-budget-modal': () => openBudgetModal(),
+      'open-import-picker': (el) => document.getElementById(el.dataset.target || 'importFileInput')?.click(),
+      'rebalance-low-quota': () => rebalanceLowQuota(),
+      'distribute-workflow': () => distributeWorkflow(),
+      'dispatch-open-setup-wizard': () => { closeDispatchPanel(); openSetupWizard(); },
+      'dispatch-load-demo': (el) => { closeDispatchPanel(); loadDemo(el.dataset.preset || 'coding'); },
+      'clear-search': () => clearSearch(),
+      'toggle-desktop-alerts': () => toggleDesktopAlerts(),
+      'logout': () => logoutAuth(),
+      'setup-load-demo': (el) => { closeModal('setupDialog'); loadDemo(el.dataset.preset || 'coding'); },
+      'apply-setup-wizard': () => applySetupWizard(),
+      'save-desktop-shortcut': () => saveDesktopShortcut(),
+      'show-setup-step': (el) => showSetupStep(Number(el.dataset.step) || 1),
+      'remove-current-agent': () => removeCurrentAgent(),
+      'apply-pending-import': () => applyPendingImport(),
+      'choose-usage-preset': (el) => chooseUsagePreset(el.dataset.preset),
+    };
+
+    const CHANGE_ACTIONS = {
+      'reassign-task': (el) => reassignTask(el.dataset.taskId, el.value),
+      'update-local-url-placeholder': (el) => updateLocalUrlPlaceholder(el.value),
+      'import-file': (el) => handleImportFile(el),
+    };
+
+    const INPUT_ACTIONS = {
+      'sync-usage-slider': (el) => syncSliderToNum(el.value),
+    };
+
+    const SUBMIT_ACTIONS = {
+      'login': (e) => submitLogin(e),
+      'task': (e) => submitTask(e),
+      'edit-agent': (e) => submitEditAgent(e),
+      'finish-task': (e) => submitFinishTask(e),
+      'usage': (e) => submitUsage(e),
+      'checkin': (e) => submitCheckin(e),
+      'probe-local': (e) => submitProbeLocal(e),
+      'review': (e) => submitReview(e),
+      'claim': (e) => submitClaim(e),
+      'work': (e) => submitWork(e),
+      'message': (e) => submitMessage(e),
+      'budget': (e) => submitBudget(e),
+    };
+
+    const hasOwn = (table, key) => Object.prototype.hasOwnProperty.call(table, key);
+
     document.addEventListener('click', (e) => {
       const el = e.target.closest('[data-action]');
       if (!el) return;
-      const action = el.dataset.action;
-      if (action === 'apply-task-template') applyTaskTemplate(el.dataset.tpl);
-      else if (action === 'run-local-scan') runLocalScan(el.dataset.statusEl);
-      else if (action === 'switch-modal') {
-        if (el.dataset.closeModal) closeModal(el.dataset.closeModal);
-        if (el.dataset.openModal) openModal(el.dataset.openModal);
-      } else if (action === 'copy-snippet') copySnippet(el.dataset.target, el);
-      else if (action === 'auto-connect-single') autoConnectSingle(el.dataset.toolId, el);
-      else if (action === 'open-setup-wizard') openSetupWizard();
-      else if (action === 'load-demo') loadDemo(el.dataset.preset || 'coding');
-      else if (action === 'open-modal') openModal(el.dataset.modalId);
-      else if (action === 'select-agent') selectAgent(el.dataset.agentId);
-      else if (action === 'offload-agent') offloadAgent(el.dataset.agentId);
-      else if (action === 'open-edit-agent') openEditAgentModal(el.dataset.agentId);
-      else if (action === 'restore-agent') restoreAgent(el.dataset.agentId);
-      else if (action === 'checkout-agent') checkoutAgent(el.dataset.agentId);
-      else if (action === 'set-quick-usage') setQuickUsageLevel(el.dataset.agentId, el.dataset.level);
-      else if (action === 'open-usage-modal') {
-        openUsageModal(el.dataset.agentId, el.dataset.agentName, el.dataset.quotaPct, el.dataset.quotaUnit, el.dataset.costTier);
-      } else if (action === 'run-task-local') runTaskLocalNow(el.dataset.taskId, el.dataset.agentId, el);
-      else if (action === 'copy-task-prompt') copyTaskPrompt(el.dataset.taskId);
-      else if (action === 'move-task-to-agent') moveTaskToAgent(el.dataset.taskId, el.dataset.targetAgentId, el.dataset.targetName);
-      else if (action === 'open-finish-task') openFinishTaskModal(el.dataset.taskId);
-      else if (action === 'set-task-status') setTaskStatus(el.dataset.taskId, el.dataset.status);
-      else if (action === 'delete-task') deleteTaskItem(el.dataset.taskId);
-      else if (action === 'open-review-modal') {
-        openReviewModal(el.dataset.workId, el.dataset.title, el.dataset.agentId, el.dataset.humanOverride === 'true');
-      } else if (action === 'open-review-export') openReviewExport(el.dataset.workId);
-      else if (action === 'trigger-rate-limit') triggerRateLimit(el.dataset.agentId);
-      else if (action === 'release-claim') releaseClaim(el.dataset.claimId);
+      // Actions not in this table (e.g. budget-*, workspace-*, simulate-*) belong to the self-contained panel scripts below.
+      if (hasOwn(CLICK_ACTIONS, el.dataset.action)) CLICK_ACTIONS[el.dataset.action](el, e);
     });
 
     document.addEventListener('change', (e) => {
       const el = e.target.closest('[data-change-action]');
-      if (!el) return;
-      if (el.dataset.changeAction === 'reassign-task') {
-        reassignTask(el.dataset.taskId, el.value);
-      }
+      if (el && hasOwn(CHANGE_ACTIONS, el.dataset.changeAction)) CHANGE_ACTIONS[el.dataset.changeAction](el, e);
+    });
+
+    document.addEventListener('input', (e) => {
+      const el = e.target.closest('[data-input-action]');
+      if (el && hasOwn(INPUT_ACTIONS, el.dataset.inputAction)) INPUT_ACTIONS[el.dataset.inputAction](el, e);
+    });
+
+    document.addEventListener('submit', (e) => {
+      const form = e.target.closest('form[data-submit-action]');
+      if (!form || !hasOwn(SUBMIT_ACTIONS, form.dataset.submitAction)) return;
+      SUBMIT_ACTIONS[form.dataset.submitAction](e);
     });
 
     initDesktopAlerts();

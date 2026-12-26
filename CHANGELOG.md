@@ -2,6 +2,19 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.0.1] — 2026-12-25 — Zero inline event handlers
+
+### Security
+- Removed **every** inline HTML event-handler attribute from the dashboard (`src/ui/index.html`): 88 `onclick` / `onchange` / `oninput` / `onsubmit` attributes. They are now `data-action`, `data-change-action`, `data-input-action` and `data-submit-action` attributes (plus `data-modal-id`, `data-target`, `data-preset`, `data-mode`, `data-step`, `data-status-el`).
+- The main script's if/else click dispatcher is now a set of delegated lookup tables: `CLICK_ACTIONS`, `CHANGE_ACTIONS`, `INPUT_ACTIONS` and `SUBMIT_ACTIONS`. Actions that aren't in a table fall through to the self-contained budget / workspace / simulator panel listeners, as before.
+
+### Changed
+- No behaviour changes. Modals, form submits, Simple/Technical mode switching, copy buttons, setup wizard steps, sample-data loaders, usage presets and slider, settings import, and the `N` new-task shortcut all work exactly as in 1.0.0.
+- `test/v100-release.test.mjs` now compares the snapshot `appVersion` with `APP_VERSION`, so later releases still pass it.
+
+### Tests
+- Added `test/v101-csp-handlers.test.mjs`. It checks that there are zero `on*=` attributes anywhere in `index.html`, that every `data-*-action` in the HTML has a handler, that every `<script>` block parses with `vm.Script`, and that the version bump is consistent.
+
 ## [1.0.0] — 2026-12-25 — Production milestone
 
 ### Added

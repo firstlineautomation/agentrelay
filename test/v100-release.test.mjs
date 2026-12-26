@@ -423,7 +423,7 @@ test('v1.0.0 simulator: strict input validation, CLI aliases and text formatting
 /* 2. Checksummed, secret-safe config snapshots                               */
 /* ------------------------------------------------------------------------- */
 
-test('v1.0.0 snapshot: schemaVersion 1, appVersion 1.0.0 and a deterministic SHA-256 digest over canonical JSON', () => {
+test('v1.0.0 snapshot: schemaVersion 1, appVersion (>= 1.0.0) and a deterministic SHA-256 digest over canonical JSON', () => {
   const now = makeClock();
   const hub = createHub({ dbPath: ':memory:', now });
   try {
@@ -431,7 +431,7 @@ test('v1.0.0 snapshot: schemaVersion 1, appVersion 1.0.0 and a deterministic SHA
     const snap = exportConfigSnapshot(hub, { now });
     assert.equal(snap.format, SNAPSHOT_FORMAT);
     assert.equal(snap.schemaVersion, 1);
-    assert.equal(snap.appVersion, '1.0.0');
+    assert.equal(snap.appVersion, APP_VERSION);
     assert.equal(snap.secretFree, true);
     assert.equal(snap.createdAt, '2026-12-15T12:00:00.000Z');
     assert.deepEqual(Object.keys(snap.config).sort(), ['budget', 'coldStart', 'localEndpoints', 'privacy', 'routingRules', 'workspacePolicies']);
