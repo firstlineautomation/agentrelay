@@ -4,6 +4,7 @@ import { MAX_WAKE_ATTEMPTS } from './providers.mjs';
 import { verifyConfigSnapshot } from './snapshot.mjs';
 import { ALERT_EVENTS, configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './alerts.mjs';
 import { DEFAULT_FAILOVER_SCENARIOS, verifyFailoverChain } from './failover.mjs';
+import { REPORT_MAX_DAYS, REPORT_MIN_DAYS, buildExecutiveReport, formatReportCsv, formatReportText } from './report.mjs';
 
 /** v0.7.0 tools whose arguments are strictly validated against their inputSchema. */
 const STRICT_TOOL_NAMES = new Set([
@@ -19,6 +20,7 @@ const STRICT_TOOL_NAMES = new Set([
   'verify_failover_chain',
   'configure_alert_webhook',
   'get_alert_status',
+  'get_executive_report',
 ]);
 
 export const MCP_TOOLS = [
@@ -578,6 +580,20 @@ export const MCP_TOOLS = [
       'Show the budget alert webhook status: enabled, masked URL, subscribed events, cooldown, current budget status, whether an alert would fire, and the last delivery result (never the raw URL).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
+  // v1.3.0
+  {
+    name: 'get_executive_report',
+    description:
+      'Executive multi-workspace savings & routing summary for the last N days: total tasks routed, Tier 1 free local / Tier 2 low-cost overflow / Tier 3 cloud share (%), paid overflow USD, estimated cloud baseline USD, net USD saved, cost-reduction %, budget health, the alert webhook (masked: scheme://host/*** only) and a per-workspace breakdown sorted by net USD saved. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: REPORT_MIN_DAYS, maximum: REPORT_MAX_DAYS, description: 'Window in days (1-365, default 30).' },
+        format: { type: 'string', enum: ['json', 'text', 'csv'], description: 'json (default) | text (Markdown summary) | csv (formula-safe RFC 4180).' },
+      },
+      additionalProperties: false,
+    },
+  },
   {
     name: 'get_coordination_board',
     description:
@@ -969,6 +985,16 @@ export function handleMcpRequest(hub, req) {
           case 'get_alert_status':
             result = getAlertStatus(hub);
             break;
+          // v1.3.0
+          case 'get_executive_report': {
+            const report = buildExecutiveReport(hub, { days: args.days });
+            if (args.format === 'text' || args.format === 'csv') {
+              const text = args.format === 'csv' ? formatReportCsv(report) : formatReportText(report);
+              return ok({ content: [{ type: 'text', text }], isError: false });
+            }
+            result = report;
+            break;
+          }
           default:
             return fail(-32601, `Unknown tool: ${name}`);
         }

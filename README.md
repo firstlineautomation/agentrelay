@@ -22,6 +22,23 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.3.0
+
+A reporting release with **zero runtime dependencies** that keeps every v1.0.2–v1.2.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, and masked webhook URLs.
+
+- **Executive multi-workspace savings report** (`src/report.mjs`). `buildExecutiveReport(hub, { days })` summarizes the last 1–365 days (default 30):
+  - total tasks routed and the Tier 1 (free local) / Tier 2 (low-cost overflow) / Tier 3 (cloud) share
+  - paid overflow USD, estimated cloud baseline USD, net USD saved, and cost reduction %
+  - budget health (`ok` / `warning` / `exceeded`) and the active alert webhook, masked as `https://host/***`
+  - a per-workspace breakdown sorted by net USD saved, highest first
+
+  Net saved = cloud baseline − actual spend. The report core (`computeExecutiveReport()`) is pure and deterministic.
+- **Three formats:** a Markdown summary (`formatReportText()`), structured JSON, and a formula-safe RFC 4180 CSV (`formatReportCsv()`, built on `src/csv.mjs`). Workspace names that start with `=`, `+`, `-` or `@` are neutralized in the CSV.
+  - CLI: `agentrelay report --format text|json|csv [--days 30] [--out file]`. Without `--format`, `agentrelay report` still prints the v0.6.0 per-tier report.
+  - MCP: the `get_executive_report` tool (`days` must be an integer from 1 to 365; `format` is `json`, `text` or `csv`).
+  - REST: `GET /api/report?days=30` (JSON) and `GET /api/report/export.csv?days=30` (`Content-Disposition: attachment`). Both send `X-Content-Type-Options: nosniff`, sit behind the password and loopback Host checks, and return `400` for an out-of-range `days`.
+- **No more `/favicon.ico` 404.** `GET /favicon.ico` now serves a small static SVG (`image/svg+xml`, `nosniff`, `Cache-Control: public, max-age=86400`). The headless Chrome tests no longer make an exception for the favicon: they require zero network errors, zero console errors and zero CSP violations.
+
 ## What's new in v1.2.0
 
 A dashboard release with **zero runtime dependencies** that keeps every v1.0.2–v1.1.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, and masked webhook URLs.
@@ -397,6 +414,7 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET / POST /api/privacy` | Zero Data Retention guard and local cold-start wake-up policy (v0.6.0) |
 | `GET / POST /api/budget` | Budget guardrails: caps, alert threshold, `autoDowngradeToLocal`, and live `ok`/`warning`/`exceeded` status (v0.8.0) |
 | `GET /api/ledger/export.csv?days=&workspace=` | Formula-safe RFC 4180 CSV download of the savings & spend ledger (v0.8.0) |
+| `GET /api/report?days=30`, `GET /api/report/export.csv?days=30` | Executive multi-workspace savings report as JSON or a formula-safe CSV download; `days` 1–365 (v1.3.0) |
 | `GET /api/workspaces/policies`, `GET /api/workspaces/report?workspace=` | Per-workspace policies and month-to-date spend / tier split / limit report (v0.9.0) |
 | `POST /api/workspaces/policy` | Set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0) |
 | `GET /api/doctor` | Read-only diagnostics; details hidden unless logged in (v0.9.0) |

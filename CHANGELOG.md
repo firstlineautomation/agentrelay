@@ -2,6 +2,28 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.3.0] — 2026-12-26 — Executive multi-workspace savings report & zero-404 favicon
+
+### Added
+- **Executive savings & routing report** (`src/report.mjs`). `buildExecutiveReport(hub, { days = 30 })` checks that `days` is an integer from 1 to 365 and reads ledger totals through the new read-only `hub.getLedgerRollup()`. A raw `node:sqlite` handle also works, but then the report covers only the ledger. The pure `computeExecutiveReport()` returns:
+  - total tasks, plus Tier 1 / 2 / 3 counts and % (2 dp)
+  - paid overflow USD, actual spend USD, estimated cloud baseline USD
+  - net USD saved (baseline − actual) and cost reduction % (net / baseline)
+  - budget health and the alert webhook, re-masked with `publicAlertWebhookView()`
+  - per-workspace rows sorted by net USD saved (highest first), with ties broken by tasks, then name
+- Renderers: `formatReportText()` (Markdown; pipes and Markdown characters in workspace names are escaped), `formatReportJson()` and `formatReportCsv()`. The CSV is RFC 4180 with CRLF line endings: a `total` row followed by one `workspace` row per workspace, and every text cell neutralized for formulas with `src/csv.mjs`.
+- CLI `agentrelay report --format text|json|csv [--days 30] [--out file]`. Without `--format`, the legacy `report [--markdown | --json]` per-tier output is unchanged.
+- MCP tool `get_executive_report` (`days` integer 1–365, `format` `json` | `text` | `csv`), with strict argument validation.
+- REST `GET /api/report?days=30` and `GET /api/report/export.csv?days=30`. Both are read-only, sit behind the password and loopback Host checks, and send `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. The CSV is sent as `Content-Disposition: attachment; filename="agentrelay-executive-report-<days>d.csv"`. An invalid `days` returns `400`.
+- `GET` / `HEAD /favicon.ico` serves a tiny static SVG (`image/svg+xml`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=86400`), so browsers no longer log a 404. It needs no auth and holds no data, and it still goes through the loopback Host check and the default API CSP.
+
+### Security
+- The strict per-request CSP nonce, zero inline handlers, CSRF / Host / Origin checks and webhook URL masking are all unchanged. The report never contains the raw webhook URL.
+
+### Tests
+- `test/v120-dashboard-failover-alerts.test.mjs` no longer excludes the `/favicon.ico` 404. Its headless Chrome run now requires literally zero console errors.
+- Added `test/v130-executive-report.test.mjs` (19 tests). It covers favicon headers, HEAD and Host checks; exact 3-tier and per-workspace math and sorting; day-window boundaries and validation; raw-DB input; webhook masking in every format; the text and CSV renderers (including formula neutralization); CLI `report --format text|json|csv` and legacy compatibility; MCP `get_executive_report` validation; `/api/report` and `/api/report/export.csv` headers, auth and Host checks; the CSP nonce and zero inline handlers; and a headless Chrome run that requires zero console, CSP or network errors, with no exclusions.
+
 ## [1.2.0] — 2026-12-26 — Dashboard failover self-test & budget alert webhook cards
 
 ### Added

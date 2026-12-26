@@ -14,6 +14,7 @@ import { redactDoctorReport, runDoctor } from './doctor.mjs';
 import { configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './alerts.mjs';
 import { verifyFailoverChain } from './failover.mjs';
 import { APP_VERSION } from './hub.mjs';
+import { buildExecutiveReport, formatReportCsv } from './report.mjs';
 import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
 import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watchers.mjs';
 
@@ -29,6 +30,10 @@ const BASE_SECURITY_HEADERS = Object.freeze({
   'Referrer-Policy': 'no-referrer',
 });
 const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+/** v1.3.0 — tiny static SVG favicon (relay arrow on indigo) so browsers never log a /favicon.ico 404. */
+export const FAVICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#4f46e5"/>' +
+  '<path d="M8 16h13m-5-6 6 6-6 6" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 /**
  * Dashboard CSP with a strict per-request nonce: no 'unsafe-inline' in script-src.
  * https://unpkg.com stays allowed only for the popover polyfill loaded by the nonced module script.
@@ -288,6 +293,18 @@ export async function startServer({
           'Cache-Control': 'no-store',
         });
         res.end(html);
+        return;
+      }
+
+      // v1.3.0 — zero-404 favicon: static, public, cacheable, no user data
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/favicon.ico') {
+        res.writeHead(200, {
+          'Content-Type': 'image/svg+xml',
+          'Content-Length': Buffer.byteLength(FAVICON_SVG),
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(method === 'HEAD' ? undefined : FAVICON_SVG);
         return;
       }
 
@@ -755,6 +772,30 @@ export async function startServer({
           'Cache-Control': 'no-store',
         });
         res.end(csv);
+        return;
+      }
+
+      // v1.3.0 — Executive multi-workspace savings report (JSON) + formula-safe CSV (auth-gated above)
+      if (method === 'GET' && (pathname === '/api/report' || pathname === '/api/report/export.csv')) {
+        let report;
+        try {
+          report = buildExecutiveReport(hub, { days: url.searchParams.get('days') ?? undefined });
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        if (pathname === '/api/report') {
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          sendJson(res, 200, report);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="agentrelay-executive-report-${report.days}d.csv"`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        res.end(formatReportCsv(report));
         return;
       }
 

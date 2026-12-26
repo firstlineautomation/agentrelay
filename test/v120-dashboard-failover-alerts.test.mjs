@@ -304,9 +304,8 @@ async function withChromePage(chromePath, url, fn) {
         return;
       }
       if (msg.method === 'Page.loadEventFired') loaded = true;
-      // Chrome always requests /favicon.ico; AgentRelay serves none, so that single 404 is browser noise, not a dashboard error.
-      const isFavicon = msg.method === 'Log.entryAdded' && /\/favicon\.ico$/.test(msg.params.entry.url || '');
-      if (msg.method === 'Log.entryAdded' && !isFavicon && (msg.params.entry.level === 'error' || /Content Security Policy/i.test(msg.params.entry.text))) {
+      // v1.3.0 — AgentRelay serves /favicon.ico, so there are no exclusions: literally zero network / console errors.
+      if (msg.method === 'Log.entryAdded' && (msg.params.entry.level === 'error' || /Content Security Policy/i.test(msg.params.entry.text))) {
         errors.push(`log: ${msg.params.entry.text} ${msg.params.entry.url || ''}`);
       }
       if (msg.method === 'Runtime.consoleAPICalled' && (msg.params.type === 'error' || msg.params.type === 'assert')) {

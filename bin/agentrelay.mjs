@@ -15,6 +15,7 @@ import { startServer } from '../src/server.mjs';
 import { formatSimulationText } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
+import { buildExecutiveReport, normalizeReportFormat, renderExecutiveReport } from '../src/report.mjs';
 import { exportConfigSnapshot, restoreConfigSnapshot, verifyConfigSnapshot } from '../src/snapshot.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
@@ -108,7 +109,9 @@ Usage:
   agentrelay export [--out file.json]                (settings backup; API keys/secrets always redacted)
   agentrelay import <file.json> [--dry-run] [--json] (validate & restore a settings backup)
   agentrelay savings [--days 30] [--workspace <w>] [--json | --markdown]
-  agentrelay report [--days 30] [--workspace <w>] [--markdown | --json] [--out file]   (per-tier cost & savings)
+  agentrelay report --format text|json|csv [--days 30] [--out file]
+                    (executive multi-workspace savings report; days 1-365; CSV is formula-safe)
+  agentrelay report [--days 30] [--workspace <w>] [--markdown | --json] [--out file]   (legacy per-tier cost & savings)
   agentrelay zdr [status | on | off | clear] [--agent <id>] [--tiers overflow,cloud]     (OpenRouter Zero Data Retention guard)
   agentrelay cold-start [status | on | off | reset] [--endpoint /v1/responses] [--payload '{"input":"ping"}']
                         [--statuses 400] [--patterns "re1;re2"] [--empty-body true|false] [--timeout <ms>]
@@ -677,6 +680,20 @@ async function main() {
       }
 
       case 'report': {
+        // v1.3.0 — executive multi-workspace report when --format is given; legacy per-tier report otherwise
+        if (flags.format !== undefined) {
+          if (typeof flags.format !== 'string') throw new Error('Usage: agentrelay report --format text|json|csv [--days 30] [--out file]');
+          const format = normalizeReportFormat(flags.format);
+          const output = renderExecutiveReport(buildExecutiveReport(hub, { days: flags.days === true ? '' : flags.days }), format);
+          if (typeof flags.out === 'string' && flags.out.trim()) {
+            const outPath = path.resolve(flags.out.trim());
+            fs.writeFileSync(outPath, output, 'utf8');
+            console.log(`Wrote ${outPath}`);
+          } else {
+            process.stdout.write(output);
+          }
+          break;
+        }
         const opts = {
           days: flags.days !== undefined ? Number(flags.days) : 30,
           workspace: typeof flags.workspace === 'string' ? flags.workspace : undefined,

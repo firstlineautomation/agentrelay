@@ -41,7 +41,7 @@ import {
 } from './providers.mjs';
 import { DEFAULT_ALERT_WEBHOOK, maskWebhookUrl, normalizeAlertWebhookConfig } from './alerts.mjs';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.3.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -3161,6 +3161,33 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
   }
 
   /**
+   * v1.3.0 — Ledger aggregates grouped by workspace + tier for the executive report (src/report.mjs).
+   * Read-only; `days` is clamped to 1..3650 (the report itself validates 1..365).
+   */
+  function getLedgerRollup({ days = 30 } = {}) {
+    const span = Math.max(1, Math.min(3650, Math.floor(Number(days) || 30)));
+    const nowMs = now();
+    const since = nowIso(nowMs - span * 86400000);
+    const rows = db
+      .prepare(
+        `SELECT workspace, tier, COUNT(*) AS runs,
+                COALESCE(SUM(actual_cost_usd), 0) AS actual,
+                COALESCE(SUM(estimated_cloud_cost_usd), 0) AS cloud_est
+         FROM savings_ledger WHERE created_at >= ?
+         GROUP BY workspace, tier ORDER BY workspace, tier`
+      )
+      .all(since)
+      .map((r) => ({
+        workspace: r.workspace,
+        tier: r.tier,
+        runs: Number(r.runs || 0),
+        actualCostUsd: round6(r.actual),
+        estimatedCloudCostUsd: round6(r.cloud_est),
+      }));
+    return { days: span, since, generatedAt: nowIso(nowMs), rows };
+  }
+
+  /**
    * v0.8.0 — Formula-safe RFC 4180 CSV export of the savings & spend ledger.
    * `days` omitted / 0 = all time. Rows are oldest-first and capped at 100k.
    */
@@ -4013,6 +4040,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     simulateRouting,
     logSavings,
     getSavingsSummary,
+    // v1.3.0
+    getLedgerRollup,
     exportConfig,
     importConfig,
     // v0.6.0
