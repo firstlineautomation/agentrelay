@@ -2,6 +2,25 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.1.0] — 2026-12-26 — Failover chain verifier & SSRF-safe budget alert webhooks
+
+### Added
+- **Multi-tier failover chain verifier** (`src/failover.mjs`): `verifyFailoverChain(scenarios?)` runs the 3-tier cascade offline and deterministically. Execution scenarios use the real `runRoutineCompletion()` (cold-start wake-up + ZDR guard) against an in-memory mock `fetch` on `.invalid` hosts; routing scenarios use the real router through `simulateRouting()`. No hub, no SQLite writes, no network. Built-in scenarios: Tier 1 healthy; Tier 1 cold-start HTTP 400 (one wake-up, one retry); Tier 1 down → Tier 2 with `provider.data_collection = "deny"`; Tier 2 monthly cap exceeded with `autoDowngradeToLocal` on (→ Tier 1) and off (→ Tier 3); Tier 2 down → Tier 3 hand-off; interactive coding → Tier 3. Returns `{ ok, passed, failed, total, scenarios[] }`.
+  - CLI `agentrelay verify-failover [--json]` (exit 2 on failure; never opens the database), MCP tool `verify_failover_chain`, REST `GET /api/failover/verify` (behind auth when a password is set).
+- **Budget alert webhooks** (`src/alerts.mjs`): optional webhook config (`enabled`, `url`, `events`, `cooldownMinutes`) stored in the SQLite `settings` table. Alerts fire on `warning` / `exceeded` after `POST /api/ledger`, `POST /api/budget` and the `relay_log_savings` MCP tool, with a per-event cooldown reserved before sending.
+  - MCP tools `configure_alert_webhook` and `get_alert_status`; REST `GET` / `POST /api/alerts/webhook`; CLI `agentrelay alerts [status|set|clear]`.
+
+### Security
+- `validateAlertWebhookUrl()` requires `https://` (or `http://127.0.0.1` / `http://localhost` for local testing) and blocks `169.254.0.0/16` (including `169.254.169.254` in any encoding), `metadata.google.internal`, `100.100.100.200`, `fd00:ec2::254`, `0.0.0.0/8`, other loopback addresses, multicast / broadcast, `fe80::/10`, IPv4-mapped IPv6 forms of all of these, and embedded `user:pass@` credentials. Every resolved address is re-checked at send time (DNS rebinding). Requests use `redirect: 'error'` and `AbortSignal.timeout(5000)`.
+- The webhook URL is a secret. API responses, the CLI, MCP results and the activity log only show `scheme://host/***`. Snapshots include only `alertWebhook.urlConfigured`, and a snapshot carrying `alertWebhook.url` is rejected on verify / restore. Error messages never contain the URL or raw fetch error text.
+
+### Changed
+- `handleMcpRequest()` returns a Promise for `verify_failover_chain`; the stdio loop awaits it. All other tools stay synchronous.
+- Snapshots include an informational `config.alertWebhook` section only when a webhook is configured, so existing snapshots and tests are unchanged.
+
+### Tests
+- Added `test/v110-failover-alerts.test.mjs`.
+
 ## [1.0.2] — 2026-12-25 — Strict per-request CSP nonce
 
 ### Security

@@ -2,6 +2,8 @@ import readline from 'node:readline';
 import { APP_VERSION } from './hub.mjs';
 import { MAX_WAKE_ATTEMPTS } from './providers.mjs';
 import { verifyConfigSnapshot } from './snapshot.mjs';
+import { ALERT_EVENTS, configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './alerts.mjs';
+import { DEFAULT_FAILOVER_SCENARIOS, verifyFailoverChain } from './failover.mjs';
 
 /** v0.7.0 tools whose arguments are strictly validated against their inputSchema. */
 const STRICT_TOOL_NAMES = new Set([
@@ -14,6 +16,9 @@ const STRICT_TOOL_NAMES = new Set([
   'configure_workspace_policy',
   'simulate_routing',
   'verify_config_snapshot',
+  'verify_failover_chain',
+  'configure_alert_webhook',
+  'get_alert_status',
 ]);
 
 export const MCP_TOOLS = [
@@ -534,6 +539,45 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  // v1.1.0
+  {
+    name: 'verify_failover_chain',
+    description:
+      'Verify the 3-tier failover cascade offline: Tier 1 local healthy, Tier 1 cold-start HTTP 400 wake-up (exactly one wake-up + one retry), Tier 1 down -> Tier 2 OpenRouter with ZDR provider.data_collection = "deny", Tier 2 monthly budget exceeded with autoDowngradeToLocal, Tier 2 down -> Tier 3 primary cloud, and interactive coding always Tier 3. Uses the real routing / completion code against an in-memory mock: zero network calls and zero database writes. Returns { ok, passed, total, scenarios[] }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scenarios: {
+          type: 'array',
+          maxItems: 50,
+          items: { type: 'string', enum: DEFAULT_FAILOVER_SCENARIOS.map((s) => s.id) },
+          description: 'Optional subset of built-in scenario ids (default: all).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'configure_alert_webhook',
+    description:
+      'Configure the optional budget alert webhook (fires on Tier 2 budget "warning" / "exceeded"). The URL must be https:// (http://127.0.0.1 or http://localhost only for local testing); cloud metadata (169.254.0.0/16, metadata.google.internal), 0.0.0.0/8, fe80::/10 and user:pass@ credentials are rejected. The stored URL is a secret and is only ever returned masked. Call with no arguments to inspect.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean' },
+        url: { type: ['string', 'null'], maxLength: 2048, description: 'Webhook URL; empty string or null removes it (and disables alerts).' },
+        events: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string', enum: [...ALERT_EVENTS] } },
+        cooldownMinutes: { type: 'integer', minimum: 0, maximum: 10080 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_alert_status',
+    description:
+      'Show the budget alert webhook status: enabled, masked URL, subscribed events, cooldown, current budget status, whether an alert would fire, and the last delivery result (never the raw URL).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
   {
     name: 'get_coordination_board',
     description:
@@ -862,6 +906,8 @@ export function handleMcpRequest(hub, req) {
             break;
           case 'relay_log_savings':
             result = hub.logSavings(args);
+            // v1.1.0 — fire-and-forget budget alert (no-op unless a webhook is enabled)
+            dispatchBudgetAlert(hub, { appVersion: APP_VERSION }).catch(() => {});
             break;
           case 'relay_savings_summary': {
             const { recommendFor, ...summaryArgs } = args;
@@ -905,6 +951,23 @@ export function handleMcpRequest(hub, req) {
           case 'verify_config_snapshot':
             result = verifyConfigSnapshot(args.snapshot, { hub });
             isError = !result.ok;
+            break;
+          // v1.1.0
+          case 'verify_failover_chain':
+            // Async (mocked fetch inside); the stdio loop awaits Promise responses
+            return verifyFailoverChain(args.scenarios).then(
+              (report) => ok({ content: [{ type: 'text', text: JSON.stringify(report, null, 2) }], isError: !report.ok }),
+              (err) => ok({ content: [{ type: 'text', text: JSON.stringify({ error: err.message }, null, 2) }], isError: true })
+            );
+          case 'configure_alert_webhook': {
+            const patch = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
+            result = Object.keys(patch).length
+              ? { ...configureAlertWebhook(hub, patch), action: 'updated' }
+              : { ok: true, action: 'inspect', webhook: getAlertStatus(hub).webhook, changes: [] };
+            break;
+          }
+          case 'get_alert_status':
+            result = getAlertStatus(hub);
             break;
           default:
             return fail(-32601, `Unknown tool: ${name}`);
@@ -977,7 +1040,12 @@ export function startMcpServer({ hub, input = process.stdin, output = process.st
     }
 
     const response = handleMcpRequest(hub, message);
-    if (response) {
+    if (response && typeof response.then === 'function') {
+      // v1.1.0 — async tools (verify_failover_chain) resolve to a JSON-RPC response
+      response.then((r) => {
+        if (r) output.write(`${JSON.stringify(r)}\n`);
+      });
+    } else if (response) {
       output.write(`${JSON.stringify(response)}\n`);
     }
   });

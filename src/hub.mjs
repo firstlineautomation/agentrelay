@@ -39,8 +39,9 @@ import {
   normalizePrivacyPolicy,
   resolveDenyDataCollection,
 } from './providers.mjs';
+import { DEFAULT_ALERT_WEBHOOK, maskWebhookUrl, normalizeAlertWebhookConfig } from './alerts.mjs';
 
-export const APP_VERSION = '1.0.2';
+export const APP_VERSION = '1.1.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -3241,6 +3242,47 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     }
   }
 
+  /**
+   * v1.1.0 — Budget alert webhook storage. The returned object contains the RAW webhook URL
+   * (a secret): only src/alerts.mjs may use it. Everything user-facing goes through
+   * publicAlertWebhookView() / maskWebhookUrl().
+   */
+  function getAlertWebhookSettings() {
+    const stored = getSetting('alert_webhook', null);
+    if (!stored) return { ...DEFAULT_ALERT_WEBHOOK, events: [...DEFAULT_ALERT_WEBHOOK.events] };
+    try {
+      return normalizeAlertWebhookConfig({}, stored);
+    } catch {
+      return { ...DEFAULT_ALERT_WEBHOOK, events: [...DEFAULT_ALERT_WEBHOOK.events] };
+    }
+  }
+
+  function saveAlertWebhookSettings(config = {}) {
+    // Re-validate (SSRF guard) even when called directly
+    const next = normalizeAlertWebhookConfig({}, config);
+    if (config && typeof config.url === 'string' && config.url && !next.url) {
+      throw new Error('Alert webhook URL rejected by the SSRF guard');
+    }
+    putSetting('alert_webhook', next);
+    // Never log the URL: only the masked host form
+    logEvent(
+      'alert_webhook_updated',
+      'user',
+      DEFAULT_WORKSPACE,
+      `Budget alert webhook ${next.enabled ? 'ON' : 'OFF'}${next.url ? ` (${maskWebhookUrl(next.url)})` : ' (no URL)'} for ${next.events.join(', ')}, cooldown ${next.cooldownMinutes} min`,
+      { enabled: next.enabled, configured: Boolean(next.url), events: next.events, cooldownMinutes: next.cooldownMinutes }
+    );
+    return next;
+  }
+
+  function getAlertWebhookState() {
+    return getSetting('alert_webhook_state', {}) || {};
+  }
+
+  function saveAlertWebhookState(state = {}) {
+    putSetting('alert_webhook_state', state && typeof state === 'object' && !Array.isArray(state) ? state : {});
+  }
+
   function setColdStartPolicy(patch = {}) {
     const next =
       patch && patch.reset === true
@@ -3982,6 +4024,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     resolveAgentZdr,
     getColdStartPolicy,
     setColdStartPolicy,
+    // v1.1.0 — budget alert webhook (raw URL only for src/alerts.mjs)
+    getAlertWebhookSettings,
+    saveAlertWebhookSettings,
+    getAlertWebhookState,
+    saveAlertWebhookState,
     // v0.9.0
     listWorkspacePolicies,
     getWorkspacePolicy,

@@ -13,6 +13,8 @@ import { startMcpServer } from '../src/mcp.mjs';
 import { DEFAULT_OVERFLOW_BASE_URL, runRoutineCompletion } from '../src/providers.mjs';
 import { startServer } from '../src/server.mjs';
 import { formatSimulationText } from '../src/simulator.mjs';
+import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
+import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
 import { exportConfigSnapshot, restoreConfigSnapshot, verifyConfigSnapshot } from '../src/snapshot.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
@@ -124,6 +126,10 @@ Usage:
   agentrelay snapshot export [--out file.json]       (secret-free, SHA-256 checksummed config snapshot)
   agentrelay snapshot verify <file.json> [--json]    (digest, secrets & SSRF checks; exit 2 if invalid)
   agentrelay snapshot restore <file.json> [--dry-run] [--json]
+  agentrelay verify-failover [--json]                (offline 3-tier failover check: no network, no DB; exit 2 on failure)
+  agentrelay alerts [status] [--json]                (budget alert webhook status; URL is always masked)
+  agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
+  agentrelay alerts clear                            (remove the webhook URL and disable alerts)
 `);
 }
 
@@ -210,6 +216,14 @@ async function main() {
   }
 
   const dbPath = typeof flags.db === 'string' ? flags.db : undefined;
+
+  // v1.1.0 — failover chain verifier: pure offline run, never opens the database
+  if (command === 'verify-failover') {
+    const report = await verifyFailoverChain();
+    process.stdout.write(flags.json ? `${JSON.stringify(report, null, 2)}\n` : formatFailoverReportText(report));
+    if (!report.ok) process.exitCode = 2;
+    return;
+  }
 
   // v0.9.0 — read-only diagnostics; opens the DB itself so a corrupt ledger is reported, not thrown
   if (command === 'doctor') {
@@ -794,6 +808,38 @@ async function main() {
         else if (flags['local-healthy'] !== undefined) input.localHealthy = flags['local-healthy'] === true ? true : String(flags['local-healthy']);
         const sim = hub.simulateRouting(input);
         process.stdout.write(flags.json ? `${JSON.stringify(sim, null, 2)}\n` : formatSimulationText(sim));
+        break;
+      }
+
+      // v1.1.0 — SSRF-safe budget alert webhook
+      case 'alerts': {
+        const sub = String(positional[0] || 'status').toLowerCase();
+        let out;
+        if (sub === 'status') {
+          out = getAlertStatus(hub);
+        } else if (sub === 'clear') {
+          out = configureAlertWebhook(hub, { url: '' });
+        } else if (sub === 'set') {
+          const patch = {};
+          if (typeof flags.url === 'string') patch.url = flags.url;
+          if (typeof flags.events === 'string') patch.events = splitList(flags.events, ',');
+          if (flags.cooldown !== undefined) patch.cooldownMinutes = Number(flags.cooldown);
+          if (flags.enable) patch.enabled = true;
+          if (flags.disable) patch.enabled = false;
+          if (!Object.keys(patch).length) throw new Error('Usage: agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable]');
+          out = configureAlertWebhook(hub, patch);
+        } else {
+          throw new Error('Usage: agentrelay alerts [status|set|clear] [--json]');
+        }
+        if (flags.json) {
+          console.log(JSON.stringify(out, null, 2));
+        } else {
+          const w = out.webhook;
+          console.log(`Budget alert webhook: ${w.configured ? (w.enabled ? 'ON' : 'OFF') : 'not configured'}${w.url ? ` — ${w.url}` : ''}`);
+          console.log(`  Events: ${w.events.join(', ')} | cooldown ${w.cooldownMinutes} min`);
+          if (out.budgetStatus) console.log(`  Current budget status: ${out.budgetStatus}${out.wouldDispatch ? ' (an alert would be sent)' : ''}`);
+          if (out.lastResult) console.log(`  Last delivery: ${out.lastResult.ok ? 'OK' : `failed (${out.lastResult.error || 'unknown'})`} at ${out.lastResult.at}`);
+        }
         break;
       }
 

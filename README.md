@@ -22,6 +22,24 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.1.0
+
+A feature release with **zero runtime dependencies** that keeps every v1.0.2 protection: the strict per-request CSP nonce, zero inline HTML handlers, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, the SSRF local-URL guard, Zero Data Retention and secret-free snapshots.
+
+- **Multi-tier failover chain verifier** — `verifyFailoverChain()` (in `src/failover.mjs`) proves the 3-tier cascade works, offline and deterministically. It drives the real `runRoutineCompletion()` path (single cold-start wake-up + ZDR guard) against an in-memory mock `fetch` on reserved `.invalid` hosts, and the real router through the simulator. It makes zero network calls and zero database writes. Built-in scenarios:
+  - Tier 1 local healthy
+  - Tier 1 cold-start HTTP 400 → exactly one wake-up, one retry, recovered locally
+  - Tier 1 down → Tier 2 overflow with `provider.data_collection = "deny"`
+  - Tier 2 monthly budget exceeded + `autoDowngradeToLocal` → Tier 1 (and → Tier 3 when auto-downgrade is off)
+  - Tier 2 down → hand-off to Tier 3 primary cloud
+  - Interactive coding always Tier 3
+
+  It returns `{ ok, passed, failed, total, scenarios[] }` with per-check expected/actual values and a mock call trace. Use it from the CLI (`agentrelay verify-failover [--json]`, exit 2 on failure, never opens the database), MCP (`verify_failover_chain`) or REST (`GET /api/failover/verify`, behind auth when a password is set).
+- **SSRF-safe budget alert webhooks** — `src/alerts.mjs` stores an optional webhook (`enabled`, `url`, `events: ['warning', 'exceeded']`, `cooldownMinutes`) in SQLite and posts a small, secret-free JSON payload when the Tier 2 budget hits the alert threshold or the cap. `validateAlertWebhookUrl()` requires `https://` (plain `http://` only for `127.0.0.1` / `localhost` testing) and blocks cloud metadata (`169.254.169.254`, all of `169.254.0.0/16`, `metadata.google.internal`), `0.0.0.0/8`, IPv6 link-local `fe80::/10` (including IPv4-mapped forms) and embedded `user:pass@` credentials. At send time the host is resolved again and re-checked; requests use `redirect: 'error'` and `AbortSignal.timeout(5000)`.
+  - The stored URL is treated as a secret: `GET /api/alerts/webhook`, `get_alert_status`, `agentrelay alerts` and the activity log only show `https://host/***`. Snapshots carry only `urlConfigured: true`, `/api/health` never includes it, and error messages never echo the URL or raw fetch errors.
+  - Configure it with `POST /api/alerts/webhook` (behind auth and the CSRF / Host / Content-Type guards), the `configure_alert_webhook` MCP tool, or `agentrelay alerts set --url https://… --enable`.
+- New `test/v110-failover-alerts.test.mjs` covers every failover scenario, zero network / DB mutation, SSRF rejections, URL redaction, CSRF and auth on the new routes, the dispatcher (cooldown, redirects, HTTP errors, DNS rebinding), MCP tools, the CLI, and the preserved CSP nonce / zero-inline-handler hardening.
+
 ## What's new in v1.0.2
 
 A security-hardening patch with no behaviour changes. The dashboard `Content-Security-Policy` no longer allows `'unsafe-inline'` scripts. Each `GET /` now gets a fresh 128-bit cryptographic nonce (`crypto.randomBytes(16)`, base64), and the server adds `nonce="…"` to every `<script>` tag as it serves the page. The CSP becomes `script-src 'nonce-<nonce>' 'self' https://unpkg.com` (unpkg is only for the popover polyfill). An injected `<script>` without the current nonce will not run, even if it gets into the page. `src/ui/index.html` on disk stays readable and nonce-free. The HTML response is sent with `Cache-Control: no-store`, so a nonce is never cached or reused. Inline CSS still works (`style-src 'self' 'unsafe-inline'`). There are still **zero runtime dependencies**.

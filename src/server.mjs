@@ -11,6 +11,8 @@ import {
 } from './autoconnect.mjs';
 import { DEFAULT_HOST, DEFAULT_PORT } from './config.mjs';
 import { redactDoctorReport, runDoctor } from './doctor.mjs';
+import { configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './alerts.mjs';
+import { verifyFailoverChain } from './failover.mjs';
 import { APP_VERSION } from './hub.mjs';
 import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
 import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watchers.mjs';
@@ -161,8 +163,22 @@ export async function startServer({
   host = DEFAULT_HOST,
   port = DEFAULT_PORT,
   password = process.env.AGENTRELAY_PASSWORD || '',
+  // v1.1.0 — injectable fetch / DNS lookup for budget alert webhooks (tests); false disables auto-dispatch
+  alertFetchImpl,
+  alertLookupImpl,
+  alertDispatch = true,
 } = {}) {
   const sseClients = new Set();
+
+  /** Fire-and-forget budget alert check after spend / budget changes. Never throws, never logs the URL. */
+  function triggerBudgetAlert() {
+    if (!alertDispatch) return;
+    dispatchBudgetAlert(hub, {
+      appVersion: APP_VERSION,
+      ...(alertFetchImpl ? { fetchImpl: alertFetchImpl } : {}),
+      ...(alertLookupImpl ? { lookupImpl: alertLookupImpl } : {}),
+    }).catch(() => {});
+  }
   let lastBroadcastVersion = hub.getStateVersion();
   const boundToLoopback = isLoopbackHost(host);
   const authPassword = typeof password === 'string' && password.length > 0 ? password : '';
@@ -766,6 +782,7 @@ export async function startServer({
         const body = await readJsonBody(req);
         const result = hub.logSavings(body);
         broadcastBoard();
+        triggerBudgetAlert();
         sendJson(res, 201, result);
         return;
       }
@@ -782,6 +799,7 @@ export async function startServer({
         const budgetResult = hub.setBudget(budgetPatch);
         const rulesResult = routingRules ? hub.setRoutingRules(routingRules) : null;
         broadcastBoard();
+        triggerBudgetAlert();
         sendJson(res, 200, {
           budget: budgetResult.status,
           routingRules: rulesResult ? rulesResult.routingRules : hub.getRoutingRules(),
@@ -833,6 +851,37 @@ export async function startServer({
           return;
         }
         sendJson(res, 200, hub.simulateRouting(body));
+        return;
+      }
+
+      // v1.1.0 — Multi-tier failover chain verifier: offline mock run, zero network, zero DB writes
+      if (method === 'GET' && pathname === '/api/failover/verify') {
+        const report = await verifyFailoverChain();
+        sendJson(res, 200, report);
+        return;
+      }
+
+      // v1.1.0 — SSRF-safe budget alert webhook. GET never returns the stored URL path/query (masked).
+      // (POST passes the global Host / Origin / Sec-Fetch-Site / Content-Type CSRF guards and auth above)
+      if (method === 'GET' && pathname === '/api/alerts/webhook') {
+        sendJson(res, 200, getAlertStatus(hub));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/alerts/webhook') {
+        const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(res, 400, { error: 'Request body must be a JSON object' });
+          return;
+        }
+        let result;
+        try {
+          result = configureAlertWebhook(hub, body);
+        } catch (err) {
+          // Validation messages never contain the submitted URL
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        sendJson(res, 200, { ...result, status: getAlertStatus(hub) });
         return;
       }
 

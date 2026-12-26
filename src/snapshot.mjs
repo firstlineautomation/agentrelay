@@ -21,6 +21,7 @@ import crypto from 'node:crypto';
 import { APP_VERSION, containsSecretValue, isSecretKey, redactSecretValues, sanitizeUrl } from './hub.mjs';
 import { DEFAULT_COLD_START_POLICY, DEFAULT_PRIVACY_POLICY, normalizeColdStartPolicy, normalizePrivacyPolicy } from './providers.mjs';
 import { isAllowedLocalUrl } from './watchers.mjs';
+import { ALERT_EVENTS } from './alerts.mjs';
 
 export const SNAPSHOT_FORMAT = 'agentrelay-config-snapshot';
 export const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -29,7 +30,9 @@ export const MAX_SNAPSHOT_BYTES = 1024 * 1024;
 const MAX_LOCAL_ENDPOINTS = 200;
 
 const TOP_LEVEL_KEYS = new Set(['format', 'schemaVersion', 'appVersion', 'createdAt', 'secretFree', 'strippedSecrets', 'warnings', 'config', 'integrity']);
-const CONFIG_KEYS = new Set(['privacy', 'coldStart', 'budget', 'routingRules', 'workspacePolicies', 'localEndpoints']);
+const CONFIG_KEYS = new Set(['privacy', 'coldStart', 'budget', 'routingRules', 'workspacePolicies', 'localEndpoints', 'alertWebhook']);
+// v1.1.0 — the alert webhook URL is a secret: snapshots only carry these non-secret fields
+const ALERT_WEBHOOK_KEYS = new Set(['enabled', 'events', 'cooldownMinutes', 'urlConfigured']);
 const ENDPOINT_KEYS = new Set(['agentId', 'name', 'provider', 'workspace', 'url', 'modelId']);
 // Map keys that hold AI ids (not field names) — their keys are checked for secret values only
 const ID_KEYED_MAPS = new Set(['config.privacy.agentOverrides']);
@@ -156,6 +159,12 @@ export function exportConfigSnapshot(hub, { now = () => Date.now() } = {}) {
         notes,
       })),
       localEndpoints,
+      // v1.1.0 — only when a webhook exists; the URL itself is NEVER exported (redacted to a flag)
+      ...(() => {
+        const w = typeof hub.getAlertWebhookSettings === 'function' ? hub.getAlertWebhookSettings() : null;
+        if (!w || !w.url) return {};
+        return { alertWebhook: { enabled: w.enabled === true, events: [...w.events], cooldownMinutes: w.cooldownMinutes, urlConfigured: true } };
+      })(),
     },
     counter,
     'config'
@@ -253,6 +262,23 @@ function validateStructure(snap, errors, warnings) {
     if (c[key] !== undefined && !isPlainObject(c[key])) errors.push(`config.${key} must be an object`);
   }
   if (c.workspacePolicies !== undefined && !Array.isArray(c.workspacePolicies)) errors.push('config.workspacePolicies must be an array');
+  if (c.alertWebhook !== undefined) {
+    const w = c.alertWebhook;
+    if (!isPlainObject(w)) errors.push('config.alertWebhook must be an object');
+    else {
+      for (const k of Object.keys(w)) {
+        if (!ALERT_WEBHOOK_KEYS.has(k)) errors.push(`config.alertWebhook.${k.slice(0, 40)} is not allowed (webhook URLs are never stored in snapshots)`);
+      }
+      if (w.enabled !== undefined && typeof w.enabled !== 'boolean') errors.push('config.alertWebhook.enabled must be true or false');
+      if (w.events !== undefined && (!Array.isArray(w.events) || !w.events.every((e) => ALERT_EVENTS.includes(e)))) {
+        errors.push(`config.alertWebhook.events must only contain: ${ALERT_EVENTS.join(', ')}`);
+      }
+      if (w.cooldownMinutes !== undefined && !(Number.isInteger(w.cooldownMinutes) && w.cooldownMinutes >= 0 && w.cooldownMinutes <= 10080)) {
+        errors.push('config.alertWebhook.cooldownMinutes must be a whole number between 0 and 10080');
+      }
+      warnings.push('config.alertWebhook is informational only: the webhook URL is never exported, so re-enter it after a restore.');
+    }
+  }
   if (c.localEndpoints !== undefined) {
     if (!Array.isArray(c.localEndpoints)) errors.push('config.localEndpoints must be an array');
     else {
