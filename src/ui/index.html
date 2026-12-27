@@ -1939,6 +1939,48 @@
         </div>
       </section>
 
+      <!-- v2.0.0 — Policy Bundle & Checksum card (GET /api/bundle; delegated data-action only, no <form>, no inline handlers / styles) -->
+      <style>
+        .v200-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.5rem; margin-top: 0.75rem; }
+        .v200-stats > div { border: 1px solid var(--border); border-radius: 6px; padding: 0.4rem 0.6rem; }
+        .v200-stats span { display: block; font-size: var(--text-sm); color: var(--ink-muted); }
+        .v200-stats strong { font-family: var(--font-mono); font-size: 1.1rem; }
+        .v200-checksum { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; margin-top: 0.75rem; }
+        .v200-checksum code { font-family: var(--font-mono); font-size: var(--text-sm); word-break: break-all; padding: 0.15rem 0.35rem; border: 1px solid var(--border); border-radius: 4px; }
+        .v200-list { margin: 0.35rem 0 0; padding-left: 1.2rem; font-size: var(--text-sm); }
+        .v200-flag-on { color: var(--green); font-weight: 700; }
+        .v200-flag-off { color: var(--amber); font-weight: 700; }
+      </style>
+      <section class="sheet" id="v200BundleSection" aria-labelledby="v200BundleHeading">
+        <div class="sheet-bar">
+          <h2 id="v200BundleHeading">Policy Bundle &amp; Checksum</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link" id="v200BundleRefreshBtn" data-action="bundle-refresh">Refresh</button>
+            <button type="button" class="btn-link" id="v200BundleCopyBtn" data-action="bundle-copy" disabled>Copy JSON</button>
+            <button type="button" class="btn-link accent" id="v200BundleDownloadBtn" data-action="bundle-download" disabled>Download Bundle</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Deterministic, secret-safe export of workspace policies, routing rules, budget guardrails, tier definitions and masked webhook hosts. Diff two bundles with <code>agentrelay bundle diff a.json b.json --strict</code>. API keys, passwords, tokens, webhook paths and workspace notes are never included.
+        </div>
+        <div class="v080-error hidden" id="v200BundleError" role="alert"></div>
+        <div class="v200-checksum">
+          <span>SHA-256</span>
+          <code id="v200BundleChecksum">&ndash;</code>
+          <span class="v080-pill" id="v200BundleSecretFree">&ndash;</span>
+        </div>
+        <div class="v200-stats">
+          <div><span>Schema version</span><strong id="v200BundleSchema">&ndash;</strong></div>
+          <div><span>Workspaces</span><strong id="v200BundleWorkspaces">&ndash;</strong></div>
+          <div><span>Tiers</span><strong id="v200BundleTiers">&ndash;</strong></div>
+          <div><span>AIs</span><strong id="v200BundleAgents">&ndash;</strong></div>
+          <div><span>Webhooks</span><strong id="v200BundleWebhooks">&ndash;</strong></div>
+          <div><span>Global ZDR</span><strong id="v200BundleZdr">&ndash;</strong></div>
+        </div>
+        <p class="v080-meta" id="v200BundleStatus" aria-live="polite">Loading policy bundle...</p>
+        <ul class="v200-list" id="v200BundleWorkspaceList"><li>Loading...</li></ul>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -6675,6 +6717,137 @@
       });
 
       loadExplain();
+    })();
+  </script>
+  <script id="v200BundlePanelScript">
+    (() => {
+      const section = document.getElementById('v200BundleSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const HEX64 = /^[0-9a-f]{64}$/;
+      const count = (n) => (Number.isInteger(n) && n >= 0 && n < 1e6 ? String(n) : '–');
+      let seq = 0;
+      let current = null; // { text, checksum } of the last verified bundle
+
+      function showError(message) {
+        const box = $('v200BundleError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function setReady(ready) {
+        $('v200BundleCopyBtn').disabled = !ready;
+        $('v200BundleDownloadBtn').disabled = !ready;
+      }
+
+      function renderBundle(b) {
+        const stats = (b && b.stats) || {};
+        const payload = (b && b.payload) || {};
+        const checksum = String((b && b.checksum && b.checksum.value) || '');
+        $('v200BundleChecksum').textContent = HEX64.test(checksum) ? checksum : '–';
+        $('v200BundleSchema').textContent = /^\d+\.\d+$/.test(String(b && b.schemaVersion)) ? String(b.schemaVersion) : '–';
+        $('v200BundleWorkspaces').textContent = count(stats.workspaceCount);
+        $('v200BundleTiers').textContent = count(stats.tierCount);
+        $('v200BundleAgents').textContent = count(stats.agentCount);
+        $('v200BundleWebhooks').textContent = count(stats.webhookCount);
+        const known = Boolean(payload.privacy && typeof payload.privacy === 'object');
+        const zdrOn = known && payload.privacy.denyDataCollection !== false;
+        const zdr = $('v200BundleZdr');
+        zdr.textContent = known ? (zdrOn ? 'ON' : 'OFF') : '–';
+        zdr.className = known ? (zdrOn ? 'v200-flag-on' : 'v200-flag-off') : '';
+        const secretFree = Boolean(b && b.secretFree === true);
+        const pill = $('v200BundleSecretFree');
+        pill.textContent = secretFree ? 'Secret-free' : 'Not verified';
+        pill.className = `v080-pill ${secretFree ? 'ok' : 'warning'}`;
+        const policies = Array.isArray(payload.workspacePolicies) ? payload.workspacePolicies.filter((w) => w && typeof w === 'object').slice(0, 50) : [];
+        const cap = (w) => (typeof w.monthlyCapUsd === 'number' && Number.isFinite(w.monthlyCapUsd) ? `$${w.monthlyCapUsd.toFixed(2)}` : 'none');
+        const markup = policies.length
+          ? policies.map((w) => `<li><strong>${esc(w.workspace)}</strong> · prefer local ${esc(w.preferLocal === true ? 'yes' : 'no')} · require ZDR ${esc(w.requireZdr === false ? 'no' : 'yes')} · cap ${esc(cap(w))}</li>`).join('')
+          : '<li>No explicit workspace policies: global defaults apply.</li>';
+        $('v200BundleWorkspaceList').innerHTML = markup;
+      }
+
+      async function loadBundle() {
+        const mine = ++seq;
+        $('v200BundleStatus').textContent = 'Loading policy bundle...';
+        try {
+          const res = await fetch('/api/bundle', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return; // a newer request was made meanwhile
+          if (!res.ok) {
+            const err = new Error((data && data.error) || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          const checksum = String((data && data.checksum && data.checksum.value) || '');
+          if (!data || data.format !== 'agentrelay-policy-bundle' || !HEX64.test(checksum)) throw new Error('response is not a policy bundle');
+          renderBundle(data);
+          current = { text, checksum };
+          setReady(true);
+          section.dataset.loaded = checksum;
+          $('v200BundleStatus').textContent = `Bundle ready (${text.length.toLocaleString('en-US')} bytes).`;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          current = null;
+          setReady(false);
+          renderBundle({});
+          if (err.status === 401) {
+            $('v200BundleStatus').textContent = 'Unlock the board to see the policy bundle.';
+            return;
+          }
+          $('v200BundleStatus').textContent = 'Policy bundle unavailable.';
+          showError(`Could not load the policy bundle: ${err.message}`);
+        }
+      }
+
+      async function copyBundle() {
+        if (!current) return;
+        const snap = current;
+        try {
+          if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable');
+          await navigator.clipboard.writeText(snap.text);
+          $('v200BundleStatus').textContent = `Copied bundle JSON (sha256 ${snap.checksum.slice(0, 12)}…).`;
+        } catch {
+          $('v200BundleStatus').textContent = 'Copy failed: clipboard access was denied. Use Download Bundle instead.';
+        }
+      }
+
+      function downloadBundle() {
+        if (!current) return;
+        const name = `agentrelay-policy-bundle-${current.checksum.slice(0, 12)}.json`;
+        const blobUrl = URL.createObjectURL(new Blob([current.text], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = name;
+        link.className = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        $('v200BundleStatus').textContent = `Downloaded ${name}.`;
+      }
+
+      /* ---------------- Delegated listener (no inline handlers) ---------------- */
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.action;
+        if (action === 'bundle-refresh') loadBundle();
+        else if (action === 'bundle-copy') copyBundle();
+        else if (action === 'bundle-download') downloadBundle();
+      });
+
+      loadBundle();
     })();
   </script>
 </body>

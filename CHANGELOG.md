@@ -2,6 +2,36 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.0.0] — 2026-12-27 — Secret-safe policy bundle export / diff, airgapped HTML executive report, Policy Bundle & Checksum card
+
+### Added
+- **Policy bundle export** (`src/bundle.mjs`). `exportBundle(hub, { appVersion })` uses read-only getters to build a deterministic, versioned bundle: `{ format: 'agentrelay-policy-bundle', schemaVersion: '2.0', appVersion, secretFree, redactions, stats, payload, checksum }`.
+  - `payload` holds `privacy`, `budget`, `routingRules`, `coldStart`, `workspacePolicies`, `tiers` (with their registered AIs) and `webhooks`.
+  - `checksum.value` is the SHA-256 of `canonicalJson(payload)`.
+  - Keys are sorted recursively and lists are sorted by their natural key. The bundle has no timestamps.
+  - The pure core is `buildBundle()`. Helpers: `computeBundleChecksum()`, `verifyBundle()` (checksum and secret-material scan, by path only), `validateBundleShape()`, `parseBundleText()` (limited to 1 MB; errors never echo the content), `classifyHost()` (no DNS) and `parseBundleQuery()`.
+- **Secret scrubbing for bundles.**
+  - Webhook and endpoint URLs are reduced to scheme + host + host class. Workspace notes, AI names / tasks / roles and the dashboard password are never read.
+  - `stripSecrets()` drops secret-named keys and credentialed URLs, and redacts token-shaped values. A second pass redacts token-shaped object keys too.
+  - A final scan throws instead of exporting anything secret-shaped.
+- **Structural diff.** `diffBundles(current, candidate)` returns `{ format: 'agentrelay-policy-bundle-diff', current, candidate, identical, summary, added, removed, changed, breakingChanges, costRiskFlags, securityRiskFlags }`. Paths are keyed by workspace, tier, id or kind (`workspacePolicies["alpha"].monthlyCapUsd`), and primitive lists are compared as sets. Each flag is `{ code, path, message, from, to }`. Everything in the output is scrubbed again.
+  - Breaking: `schema_version_changed`, `workspace_policy_removed`, `tier_removed`, `agent_removed`, `webhook_removed`, `chars_per_token_changed`.
+  - Cost: `budget_cap_raised`, `budget_cap_removed`, `alert_threshold_raised`, `auto_downgrade_disabled`, `long_context_threshold_lowered`, `workspace_cap_raised`, `workspace_cap_removed`, `workspace_local_offload_disabled`, `local_tier1_disabled`.
+  - Security: `zdr_disabled`, `zdr_tier_removed`, `zdr_agent_allow_override`, `workspace_zdr_relaxed`, `webhook_private_host`, `webhook_plaintext_http`, `local_endpoint_public_host`, `checksum_mismatch`, `current_checksum_mismatch`, `secret_material`.
+  - Verdicts: `IDENTICAL`, `SAFE`, `REVIEW`, `SECURITY_RISK`. Renderers: `formatBundleJson()`, `formatBundleMarkdown()`, `formatDiffJson()`, `formatDiffMarkdown()`, all Markdown / HTML-escaped.
+- CLI `agentrelay bundle export [--out FILE] [--json | --markdown]` and `agentrelay bundle diff <fileA> <fileB> [--json | --markdown] [--strict]`. `--strict` exits with code 2 on any security risk flag. Exit code 1 covers an unknown flag, a value given to a boolean flag, `--json` with `--markdown`, wrong arity, a missing or non-file path, a file over 1 MB, malformed JSON or a non-bundle.
+- REST `GET /api/bundle` (read-only, behind the password and the loopback Host check, `nosniff`, `no-store`, `X-Bundle-Checksum: sha256=<hex>`). `download=0|1|true|false` is the only parameter, and `download=1` adds `Content-Disposition: attachment`. An unknown parameter, a repeated parameter or a bad value returns `400`.
+- **Airgapped executive HTML report** (`src/report-html.mjs`). `buildHtmlReport(hub, { days, workspace, passwordEnabled, host, appVersion, now })` combines `buildExecutiveReport`, `buildPaceForecast`, `buildCompareMatrix`, `buildSpendDigest` and `buildPostureAudit` into one HTML file.
+  - The file has zero JavaScript, zero forms, zero inline handlers / styles and zero external resources. Its `<meta>` CSP is `default-src 'none'; style-src 'sha256-…'; script-src 'none'; …`.
+  - It has light / dark / print styles and escapes every value with `escHtml()` (scrub → defang `scheme://` → escape).
+  - CLI: `agentrelay report-html [--days 30] [--workspace <name>] [--host <h>] [--out file]`, with days 1–90. It writes to stdout when `--out` is omitted.
+- **Policy Bundle & Checksum dashboard card** (`#v200BundleSection`, script `#v200BundlePanelScript`). It shows the schema version, SHA-256 checksum, secret-free pill, workspace / tier / AI / webhook counts, global ZDR and the workspace policy list. It has Refresh, Copy JSON (Clipboard API, with a fallback message when access is denied) and Download Bundle (a Blob of the exact bytes served) buttons. Only bundle-shaped responses with a 64-hex checksum enable Copy and Download, and a `401` shows an unlock hint.
+- `test/bundle-and-report.test.mjs` (48 tests), including two headless Chrome runs: the dashboard card, and the report opened from `file://`.
+
+### Changed
+- `src/audit.mjs` now exports `isLoopbackHost()`, `privateAddressReason()` and `INTERNAL_SUFFIXES` for reuse by the bundle host classifier. Their behaviour is unchanged.
+- Version bumped to **2.0.0** (`package.json`, `APP_VERSION`, MCP `serverInfo`). There are still zero runtime dependencies, and every existing CLI command, REST route, MCP tool and SQLite database keeps working.
+
 ## [1.9.0] — 2026-12-27 — Zero-CDN airgap dashboard, routing decision explainer, Routing Decision Explainer card, `agentrelay explain`
 
 ### Added

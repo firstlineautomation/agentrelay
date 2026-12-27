@@ -141,7 +141,7 @@ export function parseAuditQuery(searchParams) {
 /* Helpers                                                                    */
 /* ------------------------------------------------------------------------- */
 
-function isLoopbackHost(host) {
+export function isLoopbackHost(host) {
   const h = String(host ?? '').trim().toLowerCase();
   return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 }
@@ -156,7 +156,7 @@ function tierOf(agent) {
 }
 
 /** Private / internal address reason for an IP literal (no DNS), or null. */
-function privateAddressReason(host) {
+export function privateAddressReason(host) {
   const h = String(host || '').replace(/^\[|\]$/g, '').toLowerCase();
   if (net.isIPv4(h)) {
     const [a, b] = h.split('.').map(Number);
@@ -181,7 +181,7 @@ function privateAddressReason(host) {
   return null;
 }
 
-const INTERNAL_SUFFIXES = ['.local', '.internal', '.lan', '.home.arpa', '.corp', '.intranet'];
+export const INTERNAL_SUFFIXES = ['.local', '.internal', '.lan', '.home.arpa', '.corp', '.intranet'];
 
 function normalizeRows(rows, sinceMs, nowMs) {
   const out = [];

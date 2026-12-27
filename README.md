@@ -22,6 +22,36 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.0.0
+
+A milestone release with **zero runtime dependencies**. It keeps every v1.0.2–v1.9.0 protection: the strict per-request CSP nonce, zero inline handlers, zero `style=` attributes, the zero-CDN airgap dashboard, the Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.
+
+- **Secret-safe policy bundles** (`src/bundle.mjs`). `exportBundle(hub)` captures your routing *policy* as one deterministic, versioned JSON document (`format: "agentrelay-policy-bundle"`, `schemaVersion: "2.0"`):
+  - privacy / ZDR (global guard, ZDR-marked tiers, per-AI overrides), budget guardrails, routing rules, the cold-start policy, workspace policies (`preferLocal`, `requireZdr`, `monthlyCapUsd`), tier definitions with their registered AIs, and webhooks
+  - a **SHA-256 checksum** over the canonical (recursively key-sorted) payload. The bundle has no timestamps and every list is sorted, so the same configuration always gives byte-identical output and the same checksum
+  - **secret-safe**: webhook and AI endpoint URLs are reduced to scheme + host + a host class (`public`, `loopback`, `private`, `link-local`, `internal`), so the path, query, user-info and fragment are dropped. Workspace notes are never exported. Secret-named keys are dropped, and API-key / bearer-token shaped strings are redacted. A final scan aborts the export instead of leaking anything that survived. Tests check that not even an 8-character window of a planted secret appears in any output.
+- **Structural bundle diff.** `diffBundles(current, candidate)` lists every `added`, `removed` and `changed` leaf path. Lists are keyed by workspace, tier, AI id or webhook kind, so a reordered list is not a change. It also reports the impact:
+  - `breakingChanges`: a workspace policy, tier, AI or webhook removed, `charsPerToken` changed, or the schema version bumped
+  - `costRiskFlags`: daily / monthly / workspace caps raised or removed, the alert threshold raised, auto-downgrade to local turned off, the long-context threshold lowered, a workspace that stops preferring local, or no local Tier 1 AI left
+  - `securityRiskFlags`: global ZDR turned off, a tier that is no longer ZDR-marked, a per-AI `"allow"` override, a workspace that relaxes ZDR, a webhook on a private / loopback / link-local / internal host or on plaintext `http://`, a "local" AI pointed at a public host, a checksum that doesn't match its payload (the bundle was edited), or secret-shaped material in the candidate (reported by path only, never by value)
+  - a verdict: `IDENTICAL`, `SAFE`, `REVIEW` or `SECURITY_RISK`
+- **CLI:** `agentrelay bundle export [--out FILE] [--json | --markdown]` (JSON by default) and `agentrelay bundle diff <fileA> <fileB> [--json | --markdown] [--strict]` (Markdown by default). With `--strict`, `bundle diff` exits with code **2** when there is any security risk flag, so you can gate a policy change in CI. A bad flag, wrong arguments, a missing file, malformed JSON or a file that isn't a bundle exits with code 1.
+- **REST:** read-only `GET /api/bundle` returns the secret-scrubbed bundle, with its checksum in the body and in an `X-Bundle-Checksum: sha256=…` header. `?download=1` adds a `Content-Disposition` attachment. Any other parameter, a repeated parameter or a bad value returns `400`. The route sits behind the dashboard password and the loopback Host check, and responses are `nosniff` / `no-store`.
+- **Airgapped executive HTML report** (`src/report-html.mjs`). `agentrelay report-html [--days 30] [--workspace <name>] [--out file.html]` (stdout when `--out` is omitted, days 1–90) builds one self-contained, printable HTML file. It combines the executive savings report, quota pace, the model cost & latency matrix, the daily spend digest and the posture audit. The file has:
+  - **zero JavaScript**, zero `<form>`, zero `on*=` handlers and zero `style=` attributes
+  - zero external resources (no `<link>`, `<img>`, `src=` / `href=`, `url()` or web fonts) and a `<meta>` CSP of `default-src 'none'` that allows only its single embedded `<style>` block, by SHA-256 hash
+  - every value HTML-escaped and scrubbed of secrets, with any `scheme://…` text defanged to `scheme[:]//…`, so the document contains zero URLs
+  - light and dark colour schemes and a print stylesheet
+- **Policy Bundle & Checksum dashboard card** (`#v200BundleSection`). It shows the schema version, the SHA-256 checksum, a secret-free pill, workspace / tier / AI / webhook counts, global ZDR and the workspace policy list. It has **Refresh**, **Copy JSON** and **Download Bundle** buttons. Copy and Download use the exact bytes the API served, and Download names the file `agentrelay-policy-bundle-<first 12 hex>.json`. Everything is wired with `addEventListener` inside the nonce'd `#v200BundlePanelScript`. The card adds no `<form>`, `style=` or `on*=` attributes, and HTML-escapes every value it renders.
+- New `test/bundle-and-report.test.mjs` (48 tests) covers:
+  - deterministic checksums, including insertion-order and clock independence
+  - zero secret leakage across JSON, Markdown, HTML, the API, the CLI and the rendered DOM
+  - host classification, and every breaking / cost / security diff flag and verdict
+  - the CLI, including `--strict` exit code 2
+  - the HTML report's tag and attribute allowlist, XSS escaping and zero URLs
+  - the API's bounds, auth and Host checks, and the card in a `vm` sandbox
+  - two headless `google-chrome` runs (the dashboard card and the HTML report file), which require zero console errors, zero CSP violations, zero 404 responses and zero third-party requests
+
 ## What's new in v1.9.0
 
 A privacy and transparency release with **zero runtime dependencies** that keeps every v1.0.2–v1.8.0 protection (strict per-request CSP nonce, zero inline handlers, zero-404 favicon, Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs, formula-safe CSV).

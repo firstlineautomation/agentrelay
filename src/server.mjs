@@ -17,6 +17,7 @@ import { APP_VERSION } from './hub.mjs';
 import { buildCompareMatrix, parseCompareQuery } from './compare.mjs';
 import { buildPostureAudit, parseAuditQuery } from './audit.mjs';
 import { buildRoutingExplanation, parseExplainQuery } from './explain.mjs';
+import { exportBundle, formatBundleJson, parseBundleQuery } from './bundle.mjs';
 import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -833,6 +834,30 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, explanation); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.0.0 — Secret-safe policy bundle (read-only JSON; auth-gated above; strict query allowlist → 400).
+      // Only scheme + host of webhook / endpoint URLs reach the bundle; notes, keys and passwords never do.
+      if (method === 'GET' && pathname === '/api/bundle') {
+        let query;
+        let bundle;
+        try {
+          query = parseBundleQuery(url.searchParams);
+          bundle = exportBundle(hub, { appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid bundle request' });
+          return;
+        }
+        const headers = {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Bundle-Checksum': `sha256=${bundle.checksum.value}`,
+        };
+        if (query.download) headers['Content-Disposition'] = `attachment; filename="agentrelay-policy-bundle-${bundle.checksum.value.slice(0, 12)}.json"`;
+        res.writeHead(200, headers);
+        res.end(formatBundleJson(bundle));
         return;
       }
 

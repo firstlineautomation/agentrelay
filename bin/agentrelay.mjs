@@ -22,6 +22,8 @@ import { buildCompareMatrix, formatCompareCsv, formatCompareJson, formatCompareM
 import { buildPaceForecast, formatPaceCsv, formatPaceJson, formatPaceMarkdown } from '../src/pace.mjs';
 import { buildExecutiveReport, normalizeReportFormat, renderExecutiveReport } from '../src/report.mjs';
 import { exportConfigSnapshot, restoreConfigSnapshot, verifyConfigSnapshot } from '../src/snapshot.mjs';
+import { diffBundles, exportBundle, formatBundleJson, formatBundleMarkdown, formatDiffJson, formatDiffMarkdown, MAX_BUNDLE_BYTES, parseBundleText } from '../src/bundle.mjs';
+import { buildHtmlReport } from '../src/report-html.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -131,6 +133,12 @@ Usage:
                      [--simulated-spend <usd>] [--json | --markdown] [--out file]
                      (deterministic routing decision trace: triggers, tier/provider/model, fallback chain, cost, ZDR;
                       read-only, zero network / LLM calls)
+  agentrelay bundle export [--out FILE] [--json | --markdown]
+                    (secret-safe, deterministic policy bundle: schema 2.0 + SHA-256 checksum; JSON by default)
+  agentrelay bundle diff <fileA> <fileB> [--json | --markdown] [--strict]
+                    (structural diff + breaking / cost / security risk flags; --strict exits 2 on any security flag)
+  agentrelay report-html [--days 30] [--workspace <w>] [--out file.html]
+                    (airgapped, zero-JS, printable executive HTML report: savings, pace, compare, digest, audit; days 1-90)
   agentrelay zdr [status | on | off | clear] [--agent <id>] [--tiers overflow,cloud]     (OpenRouter Zero Data Retention guard)
   agentrelay cold-start [status | on | off | reset] [--endpoint /v1/responses] [--payload '{"input":"ping"}']
                         [--statuses 400] [--patterns "re1;re2"] [--empty-body true|false] [--timeout <ms>]
@@ -818,6 +826,84 @@ async function main() {
           console.log(`Wrote ${outPath} (Tier ${explanation.decision.tierNumber} · ${explanation.decision.model || 'n/a'})`);
         } else {
           process.stdout.write(output);
+        }
+        break;
+      }
+
+      case 'bundle': {
+        // v2.0.0 — secret-safe policy bundle export / structural diff; bad flags or malformed JSON exit 1
+        const sub = String(positional[0] || '').toLowerCase();
+        const allowed = new Set(sub === 'diff' ? ['json', 'markdown', 'strict', 'db'] : ['out', 'json', 'markdown', 'db']);
+        if (sub !== 'export' && sub !== 'diff') {
+          throw new Error('Usage: agentrelay bundle export [--out FILE] [--json | --markdown] | agentrelay bundle diff <fileA> <fileB> [--json | --markdown] [--strict]');
+        }
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for bundle ${sub}: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        for (const name of ['json', 'markdown', 'strict']) {
+          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+        }
+        if (flags.out === true || flags.db === true) throw new Error(`--${flags.out === true ? 'out' : 'db'} must be given a value`);
+        if (flags.json && flags.markdown) throw new Error('Choose only one of --json or --markdown');
+        if (sub === 'export') {
+          if (positional.length > 1) throw new Error(`Unexpected argument(s) for bundle export: ${positional.slice(1).join(' ')}`);
+          const bundle = exportBundle(hub, { appVersion: APP_VERSION });
+          const output = flags.markdown ? formatBundleMarkdown(bundle) : formatBundleJson(bundle);
+          if (typeof flags.out === 'string' && flags.out.trim()) {
+            const outPath = path.resolve(flags.out.trim());
+            fs.writeFileSync(outPath, output, 'utf8');
+            console.log(`Wrote ${outPath} (sha256 ${bundle.checksum.value})`);
+          } else {
+            process.stdout.write(output);
+          }
+          break;
+        }
+        if (positional.length !== 3) throw new Error('Usage: agentrelay bundle diff <fileA> <fileB> [--json | --markdown] [--strict]');
+        const readBundle = (file, label) => {
+          const p = path.resolve(file);
+          let stat;
+          try {
+            stat = fs.statSync(p);
+          } catch {
+            throw new Error(`${label} not found: ${file}`);
+          }
+          if (!stat.isFile()) throw new Error(`${label} is not a file: ${file}`);
+          if (stat.size > MAX_BUNDLE_BYTES) throw new Error(`${label} is larger than ${MAX_BUNDLE_BYTES} bytes`);
+          return parseBundleText(fs.readFileSync(p, 'utf8'), label);
+        };
+        const diff = diffBundles(readBundle(positional[1], 'fileA'), readBundle(positional[2], 'fileB'));
+        process.stdout.write(flags.json ? formatDiffJson(diff) : formatDiffMarkdown(diff));
+        if (flags.strict && diff.summary.securityRiskFlags > 0) process.exitCode = 2;
+        break;
+      }
+
+      case 'report-html': {
+        // v2.0.0 — airgapped self-contained executive HTML report (read-only, zero network, zero JS)
+        const allowed = new Set(['days', 'workspace', 'out', 'host', 'db']);
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for report-html: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        if (positional.length) throw new Error(`Unexpected argument(s) for report-html: ${positional.join(' ')}`);
+        for (const name of allowed) {
+          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+        }
+        if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
+        const reportHost = flags.host === undefined ? DEFAULT_HOST : String(flags.host).trim();
+        // eslint-disable-next-line no-control-regex
+        if (!reportHost || reportHost.length > 253 || /[\s\u0000-\u001f\u007f/?#@]/.test(reportHost)) {
+          throw new Error('--host must be a host name or IP address (max 253 characters)');
+        }
+        const htmlOut = buildHtmlReport(hub, {
+          days: flags.days,
+          workspace: flags.workspace,
+          host: reportHost,
+          passwordEnabled: Boolean(process.env.AGENTRELAY_PASSWORD),
+          appVersion: APP_VERSION,
+        });
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, htmlOut, 'utf8');
+          console.log(`Wrote ${outPath} (${Buffer.byteLength(htmlOut, 'utf8')} bytes, zero external resources)`);
+        } else {
+          process.stdout.write(htmlOut);
         }
         break;
       }
