@@ -22,6 +22,27 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.8.0
+
+A security release with **zero runtime dependencies** that keeps every v1.0.2–v1.7.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.
+
+- **Security & routing policy posture audit** (`src/audit.mjs`). A read-only, deterministic check of your configuration against a **10-check rubric**. It makes no network calls and writes nothing:
+  1. Dashboard authentication (password set vs open localhost)
+  2. Host header / DNS-rebinding protection (loopback bind)
+  3. Free local Tier 1 offload configured and in use
+  4. Zero Data Retention on the overflow tier (no `data_collection: "allow"` overrides, no workspaces that relax ZDR)
+  5. Budget guardrails (non-zero daily and monthly caps, daily ≤ monthly, alert threshold 1–99%, auto-downgrade to local ON)
+  6. Failover redundancy (an online overflow tier behind Tier 1)
+  7. Alert webhook SSRF / HTTPS posture (no plaintext remote `http://`, private / link-local / metadata IPs or embedded credentials)
+  8. Workspace policy coverage (every active ledger workspace has an explicit policy)
+  9. Secret hygiene: API-key-shaped strings (OpenRouter, Anthropic, OpenAI, GitHub, Slack, Google, AWS, bearer tokens) or credential URL parameters in workspace names and notes, AI metadata, endpoint URLs or the webhook URL. Findings name only the field and the key type, and never print the secret's characters.
+  10. Recent error / fallback resilience (error rate ≥ 10% over the window fails)
+- **Scoring:** PASS = 10, WARN = 5, FAIL = 0 points, for a **0–100 posture score** and a letter grade (A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, F below 60), plus `PASS` / `WARN` / `FAIL` counts and remediation steps for every check that isn't a PASS.
+- **CLI:** `agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]`. Markdown is the default output and the CSV is formula-safe. `--strict` exits with code **2** when any check fails, which makes it useful in CI. A bad, unknown or conflicting flag exits with code 1. Dashboard auth is read from `AGENTRELAY_PASSWORD`, which is never printed.
+- **REST:** read-only `GET /api/audit?days=7` returns the JSON report. `days` must be 1–90. An invalid, repeated or unknown parameter returns `400`. The route sits behind the dashboard password and the loopback Host check, and it reports the server's real auth and bind posture.
+- **Security & Policy Posture Audit dashboard card** (`#v180AuditSection`). It shows a grade badge, the score, PASS / WARN / FAIL counters and a check table with remediation. It also has a telemetry window picker (1 / 7 / 14 / 30 / 90 days) and a **Refresh** button. Both are wired with `addEventListener` inside the nonce'd `#v180AuditPanelScript`. The card adds no `<form>`, no `style=` and no `on*=` attributes, and HTML-escapes every value it renders.
+- New `test/audit.test.mjs` (42 tests) covers a hardened config scoring A / 100 and a misconfigured one scoring F / 0, every check's PASS / WARN / FAIL boundaries, secret-leak detection that never echoes secret characters (JSON, Markdown, CSV, HTTP and the rendered card), formula-safe CSV, the CLI including `--strict` exit code 2, the API's bounds, auth and Host checks, and a headless Chrome run that requires zero console errors, zero CSP violations, zero 404 responses and no executed XSS.
+
 ## What's new in v1.7.0
 
 A monitoring release with **zero runtime dependencies** that keeps every v1.0.2–v1.6.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.
@@ -439,6 +460,10 @@ agentrelay pace --days 30 --workspace client-a --json
 agentrelay digest --days 14
 agentrelay digest --workspace client-a --csv --out digest.csv
 
+# v1.8.0: security & routing policy posture audit (10 checks, 0-100 score, A-F grade; --strict exits 2 on any FAIL)
+agentrelay audit
+agentrelay audit --days 30 --json --strict
+
 # v1.6.0: model cost & latency matrix (p50 / p95, success rate, $/1M tokens, what-if replay savings)
 agentrelay compare --days 30 --sort p95
 agentrelay compare --workspace client-a --csv --out compare.csv
@@ -487,6 +512,7 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET /api/report?days=30`, `GET /api/report/export.csv?days=30` | Executive multi-workspace savings report as JSON or a formula-safe CSV download; `days` 1–365 (v1.3.0) |
 | `GET /api/pace?days=7&windowHours=24&budgetUsd=&workspace=` | Quota pace & burn-rate forecast: $/hr, tokens/hr, requests/hr, 5h / 24h / 7d / 30d projections, runway, tier mix, local-offload savings and +10% / +25% shift scenarios; bounded params, `400` if invalid (v1.5.0) |
 | `GET /api/digest?days=14&workspace=` | Daily spend digest per UTC day with `SPEND_SPIKE` / `ERROR_RATE_SPIKE` / `LOCAL_OFFLOAD_DROP` / `LATENCY_SPIKE` flags, `HEALTHY` / `WATCH` / `ALERT` health, period-over-period deltas and top-3 recommendations; `days` 2–90; `400` if a param is invalid, repeated or unknown (v1.7.0) |
+| `GET /api/audit?days=7` | Security & routing policy posture audit: 10 PASS / WARN / FAIL checks (auth, Host guard, local Tier 1, ZDR, budget, failover, webhook SSRF, workspace policy coverage, secret hygiene, error rate), 0–100 score, A–F grade and remediation; secrets never echoed; `days` 1–90; `400` if a param is invalid, repeated or unknown (v1.8.0) |
 | `GET /api/compare?days=30&workspace=&sort=cost` | Model cost & latency matrix per tier / provider / model: requests, success rate, errors, fallbacks, tokens, cost, $/request, $/1M tokens, p50 / p95 / avg latency and what-if replay savings; `days` 1–365, `sort` `cost` / `requests` / `p95` / `savings`; `400` if a param is invalid, repeated or unknown (v1.6.0) |
 | `GET /api/workspaces/policies`, `GET /api/workspaces/report?workspace=` | Per-workspace policies and month-to-date spend / tier split / limit report (v0.9.0) |
 | `POST /api/workspaces/policy` | Set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0) |

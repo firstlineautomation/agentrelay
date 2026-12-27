@@ -2,6 +2,33 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.8.0] — 2026-12-27 — Security & routing policy posture audit, Security & Policy Posture Audit card, `agentrelay audit`
+
+### Added
+- **Security & routing policy posture auditor** (`src/audit.mjs`). `buildPostureAudit(hub, { days, passwordEnabled, host })` takes a read-only snapshot of the privacy / ZDR policy, the Tier 2 budget, workspace policies, registered AIs, the alert webhook and recent ledger rows (`hub.getLedgerCompareRows()`). The pure, deterministic `computePostureAudit()` scores it against a fixed 10-check rubric without any network call:
+  1. `dashboard_auth`: password set → PASS; open loopback → WARN; open non-loopback bind → FAIL
+  2. `host_protection`: loopback bind (Host allow-list / DNS-rebinding guard active) → PASS; non-loopback with a password → WARN; without one → FAIL
+  3. `local_tier1`: local traffic in the window, or an online local AI and no traffic yet → PASS; local AI offline or unused → WARN; none → FAIL
+  4. `zdr_privacy`: global deny + overflow ZDR-marked + no "allow" overrides / relaxed workspaces → PASS; exceptions → WARN; guard OFF → FAIL
+  5. `budget_guardrails`: both caps > 0, daily ≤ monthly, alert 1–99%, auto-downgrade ON → PASS; at least one cap but a weaker policy → WARN; no caps → FAIL
+  6. `failover_redundancy`: an online overflow AI → PASS; only cloud or offline fallbacks → WARN; none → FAIL
+  7. `webhook_ssrf`: none, or https on a public host → PASS; loopback `http://` test hook or an internal-looking name → WARN; anything the existing SSRF guard rejects (plaintext remote `http://`, metadata / link-local hosts, embedded credentials, non-https) or a private / CGNAT / unique-local IP (including IPv4-mapped IPv6) → FAIL
+  8. `workspace_policy_coverage`: every active ledger workspace has an explicit policy → PASS; some → WARN; none → FAIL
+  9. `secret_hygiene`: any API-key-shaped string (OpenRouter, Anthropic, OpenAI, GitHub, Slack, Google, AWS, bearer) or credential URL parameter in workspace names / notes, AI metadata, endpoint URLs or the webhook URL → FAIL
+  10. `error_resilience`: error rate ≥ 10% → FAIL; ≥ 5%, fallback rate ≥ 25% or no telemetry → WARN
+- Scoring: PASS = 10, WARN = 5, FAIL = 0, for a 0–100 `score`. `grade` is A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, F below 60. The report also has `status` (FAIL if any check fails, else WARN if any warns, else PASS), `counts`, a `summary`, `telemetry` and, per check, `detail`, `remediation` and `evidence`.
+- Renderers: `formatAuditMarkdown()` (names are Markdown / HTML-escaped), `formatAuditJson()` and `formatAuditCsv()` (RFC 4180, one `summary` row plus one `check` row per check, with `src/csv.mjs` formula neutralization).
+- CLI `agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]`. `--strict` exits with code 2 when any check is `FAIL`, after writing the output. An invalid value, a missing value, an unknown flag (including `--password`, so secrets stay off argv), a stray argument or more than one output format exits with code 1. Dashboard auth is read from `AGENTRELAY_PASSWORD`; only whether it is set is used.
+- REST `GET /api/audit` (read-only, behind the password and the loopback Host check, `nosniff`, `no-store`). It accepts only `days` (1–90, default 7). An out-of-range, malformed, repeated or unknown param returns `400`. The report reflects the running server's real auth and bind host.
+- **Security & Policy Posture Audit dashboard card** (`src/ui/index.html`, `#v180AuditSection`, script `#v180AuditPanelScript`). It shows a grade badge, the score, PASS / WARN / FAIL counters, a meta line and a check table with status, points, detail and remediation, plus a telemetry window picker (1 / 7 / 14 / 30 / 90 days) and a Refresh button. Responses that arrive after a newer request are dropped, and a locked board (`401`) shows an unlock hint.
+
+### Security
+- Secrets never leave the auditor. Findings carry only a location label, the pattern family and `[REDACTED]`. Every string in the finished report is scrubbed again with the API-key / bearer patterns, so a key hidden in a workspace or AI name is masked too. The raw webhook URL is used only for validation; the report shows `maskWebhookUrl()` output (scheme + host). The server passes only a boolean "password set" into the audit.
+- The card uses only `data-action="audit-refresh"` and `data-change-action="audit-days"`, handled with `addEventListener` in the nonce'd panel script. It adds no `<form>`, no `style=` attributes and no `on*=` attributes. Every API value goes through `esc()` before `innerHTML` or is set with `textContent`. Grades, statuses and check ids are checked against allow-lists, and numbers are coerced. The strict per-request CSP nonce, favicon, CSRF / Host / Origin checks, SSRF guards and webhook URL masking are unchanged.
+
+### Tests
+- Added `test/audit.test.mjs` (42 tests). It covers option and query validation; a hardened config scoring A / 100 and a misconfigured one scoring F / 0 (10 FAIL); point and grade boundaries; determinism; every check's PASS / WARN / FAIL matrix (auth × bind host, local tier, ZDR, budget, failover, 15 webhook SSRF cases, coverage, secret hygiene with five pattern families and no false positives on words like `task-runner-…`, and the 10% / 5% / 25% resilience boundaries); window edges; garbage inputs; proof that no secret characters are echoed in JSON, Markdown, CSV, HTTP responses or the rendered card; the hub source (read-only, state version unchanged); the Markdown / JSON / formula-safe CSV renderers; the CLI (formats, `--out`, `--host`, `AGENTRELAY_PASSWORD`, `--strict` exit code 2, exit code 1 on bad flags); the REST contract (bounds, repeated and unknown params, auth, DNS-rebinding Host check, read-only); the card's markup, CSP compliance, wiring and escaping in a `vm` sandbox; the served nonce; and a headless Chrome run with zero console errors, zero CSP violations, zero 404 responses, no executed XSS and no inline handlers, `style=` or `<form>` in the card.
+
 ## [1.7.0] — 2026-12-26 — Daily spend digest & anomaly detector, Daily Spend Digest & Anomalies card, `agentrelay digest`
 
 ### Added

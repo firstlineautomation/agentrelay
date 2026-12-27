@@ -15,6 +15,7 @@ import { startServer } from '../src/server.mjs';
 import { formatSimulationText } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
+import { buildPostureAudit, formatAuditCsv, formatAuditJson, formatAuditMarkdown } from '../src/audit.mjs';
 import { buildSpendDigest, formatDigestCsv, formatDigestJson, formatDigestMarkdown } from '../src/digest.mjs';
 import { buildCompareMatrix, formatCompareCsv, formatCompareJson, formatCompareMarkdown } from '../src/compare.mjs';
 import { buildPaceForecast, formatPaceCsv, formatPaceJson, formatPaceMarkdown } from '../src/pace.mjs';
@@ -121,6 +122,9 @@ Usage:
                      (model cost & latency matrix per tier/provider/model: p50/p95, success, $/1M, what-if replay savings)
   agentrelay digest [--days 14] [--workspace <w>] [--json | --markdown | --csv] [--out file]
                     (daily spend digest & anomaly detector: UTC daily rollup, HEALTHY/WATCH/ALERT, spikes, recommendations)
+  agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]
+                   (security & routing policy posture audit: 10 checks, 0-100 score, A-F grade; read-only, no network;
+                    --strict exits 2 on any FAIL; dashboard auth read from AGENTRELAY_PASSWORD)
   agentrelay zdr [status | on | off | clear] [--agent <id>] [--tiers overflow,cloud]     (OpenRouter Zero Data Retention guard)
   agentrelay cold-start [status | on | off | reset] [--endpoint /v1/responses] [--payload '{"input":"ping"}']
                         [--statuses 400] [--patterns "re1;re2"] [--empty-body true|false] [--timeout <ms>]
@@ -732,6 +736,43 @@ async function main() {
         } else {
           process.stdout.write(output);
         }
+        break;
+      }
+
+      case 'audit': {
+        // v1.8.0 — security & routing policy posture audit (read-only, no network); bad / conflicting flags exit 1
+        const allowed = new Set(['days', 'host', 'json', 'markdown', 'csv', 'out', 'strict', 'db']);
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for audit: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        if (positional.length) throw new Error(`Unexpected argument(s) for audit: ${positional.join(' ')}`);
+        for (const name of ['days', 'host', 'out']) {
+          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+        }
+        for (const name of ['json', 'markdown', 'csv', 'strict']) {
+          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+        }
+        const formats = ['json', 'csv', 'markdown'].filter((f) => flags[f]);
+        if (formats.length > 1) throw new Error('Choose only one of --json, --markdown or --csv');
+        const auditHost = flags.host === undefined ? DEFAULT_HOST : String(flags.host).trim();
+        // eslint-disable-next-line no-control-regex
+        if (!auditHost || auditHost.length > 253 || /[\s\u0000-\u001f\u007f/?#@]/.test(auditHost)) {
+          throw new Error('--host must be a host name or IP address (max 253 characters)');
+        }
+        const audit = buildPostureAudit(hub, {
+          days: flags.days,
+          host: auditHost,
+          passwordEnabled: Boolean(process.env.AGENTRELAY_PASSWORD),
+          appVersion: APP_VERSION,
+        });
+        const output = flags.json ? formatAuditJson(audit) : flags.csv ? formatAuditCsv(audit) : formatAuditMarkdown(audit);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, output, 'utf8');
+          console.log(`Wrote ${outPath} (grade ${audit.grade}, score ${audit.score}/100)`);
+        } else {
+          process.stdout.write(output);
+        }
+        if (flags.strict && audit.counts.fail > 0) process.exitCode = 2;
         break;
       }
 

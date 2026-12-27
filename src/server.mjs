@@ -15,6 +15,7 @@ import { configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './al
 import { verifyFailoverChain } from './failover.mjs';
 import { APP_VERSION } from './hub.mjs';
 import { buildCompareMatrix, parseCompareQuery } from './compare.mjs';
+import { buildPostureAudit, parseAuditQuery } from './audit.mjs';
 import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -800,6 +801,21 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, forecast); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v1.8.0 — Security & routing policy posture audit (read-only JSON; auth-gated above; strict query allowlist → 400).
+      // Only a boolean "password set" reaches the audit: the password itself and the raw webhook URL never do.
+      if (method === 'GET' && pathname === '/api/audit') {
+        let audit;
+        try {
+          audit = buildPostureAudit(hub, { ...parseAuditQuery(url.searchParams), passwordEnabled: Boolean(authPassword), host, appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid audit request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, audit); // sendJson adds Cache-Control: no-store
         return;
       }
 
