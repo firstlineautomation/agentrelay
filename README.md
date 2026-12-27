@@ -22,6 +22,22 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.7.0
+
+A monitoring release with **zero runtime dependencies** that keeps every v1.0.2–v1.6.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.
+
+- **Daily spend digest** (`src/digest.mjs`). It rolls the savings ledger up by **UTC calendar day** over a lookback (default the last 14 days, 2–90, optionally one workspace). Each day has `requests`, `localRequests`, `paidRequests`, `errorCount`, `fallbackCount`, `actualCostUsd`, `cloudBaselineUsd`, `savingsUsd` and `avgLatencyMs`. A period-over-period block compares the recent half of the window with the earlier half on per-day averages.
+- **Anomaly detector.** It compares the latest active day with the earlier active days in the window. Days with no requests are left out of that baseline, so light usage doesn't trigger false alarms:
+  - `SPEND_SPIKE`: cost ≥ 2.0× the trailing daily mean and at least $0.05 above it
+  - `ERROR_RATE_SPIKE`: error rate ≥ 10% with at least 2 errors
+  - `LOCAL_OFFLOAD_DROP`: free local Tier 1 share down ≥ 20 percentage points, with at least 5 requests
+  - `LATENCY_SPIKE`: average latency ≥ 2.0× the trailing mean, with at least 3 latency samples
+  - The result is an overall **health status** (`HEALTHY`, `WATCH` or `ALERT`) and the top 3 recommendations.
+- **CLI:** `agentrelay digest [--days 14] [--workspace <w>] [--json | --markdown | --csv] [--out file]`. Markdown is the default output. The CSV neutralizes text cells that start with `=`, `+`, `-`, `@`, TAB or CR and leaves numbers bare. A bad, unknown or conflicting flag exits with code 1.
+- **REST:** read-only `GET /api/digest?days=14&workspace=` returns the JSON digest. `days` must be 2–90 and `workspace` up to 128 printable characters. An out-of-range, malformed, repeated or unknown parameter returns `400`. The route sits behind the dashboard password and the loopback Host check.
+- **Daily Spend Digest & Anomalies dashboard card** (`#v170DigestSection`). It has lookback (7 / 14 / 30 / 90 days) and workspace pickers and a **Refresh** button. It shows a health badge, anomaly pills, a KPI strip, the top-3 recommendations and a newest-first daily trend table. Every control is wired with `addEventListener` inside the nonce'd `#v170DigestPanelScript`. The card adds no `<form>` and no `on*=` attributes, and HTML-escapes every value it renders.
+- New `test/digest.test.mjs` (44 tests) covers the rollup math, the empty and single-day ledgers, all four anomaly triggers at their exact boundaries and just past them, multi-workspace isolation, formula-safe CSV, the CLI, the API's bounds, auth and Host checks, and the card's escaping and wiring. It ends with a headless Chrome run that requires zero console errors, zero CSP violations, zero 404 responses and no executed XSS.
+
 ## What's new in v1.6.0
 
 A comparison release with **zero runtime dependencies** that keeps every v1.0.2–v1.5.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.
@@ -419,6 +435,10 @@ agentrelay snapshot restore agentrelay-snapshot.json --dry-run
 agentrelay pace --budget-usd 5 --window-hours 24
 agentrelay pace --days 30 --workspace client-a --json
 
+# v1.7.0: daily spend digest & anomaly detector (HEALTHY / WATCH / ALERT, spikes, top-3 recommendations)
+agentrelay digest --days 14
+agentrelay digest --workspace client-a --csv --out digest.csv
+
 # v1.6.0: model cost & latency matrix (p50 / p95, success rate, $/1M tokens, what-if replay savings)
 agentrelay compare --days 30 --sort p95
 agentrelay compare --workspace client-a --csv --out compare.csv
@@ -466,6 +486,7 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET /api/ledger/export.csv?days=&workspace=` | Formula-safe RFC 4180 CSV download of the savings & spend ledger (v0.8.0) |
 | `GET /api/report?days=30`, `GET /api/report/export.csv?days=30` | Executive multi-workspace savings report as JSON or a formula-safe CSV download; `days` 1–365 (v1.3.0) |
 | `GET /api/pace?days=7&windowHours=24&budgetUsd=&workspace=` | Quota pace & burn-rate forecast: $/hr, tokens/hr, requests/hr, 5h / 24h / 7d / 30d projections, runway, tier mix, local-offload savings and +10% / +25% shift scenarios; bounded params, `400` if invalid (v1.5.0) |
+| `GET /api/digest?days=14&workspace=` | Daily spend digest per UTC day with `SPEND_SPIKE` / `ERROR_RATE_SPIKE` / `LOCAL_OFFLOAD_DROP` / `LATENCY_SPIKE` flags, `HEALTHY` / `WATCH` / `ALERT` health, period-over-period deltas and top-3 recommendations; `days` 2–90; `400` if a param is invalid, repeated or unknown (v1.7.0) |
 | `GET /api/compare?days=30&workspace=&sort=cost` | Model cost & latency matrix per tier / provider / model: requests, success rate, errors, fallbacks, tokens, cost, $/request, $/1M tokens, p50 / p95 / avg latency and what-if replay savings; `days` 1–365, `sort` `cost` / `requests` / `p95` / `savings`; `400` if a param is invalid, repeated or unknown (v1.6.0) |
 | `GET /api/workspaces/policies`, `GET /api/workspaces/report?workspace=` | Per-workspace policies and month-to-date spend / tier split / limit report (v0.9.0) |
 | `POST /api/workspaces/policy` | Set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0) |

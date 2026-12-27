@@ -1231,7 +1231,8 @@ test('v1.6.0 headless Chrome: sort headers, sort / days / workspace controls, re
 
 test('v1.6.0 release: version 1.6.0 everywhere, zero runtime dependencies, README + CHANGELOG updated', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.6.0');
+  const [major, minor] = pkg.version.split('.').map(Number);
+  assert.ok(major > 1 || (major === 1 && minor >= 6), `version ${pkg.version} is at least 1.6.0`);
   assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.devDependencies ?? {}, {});

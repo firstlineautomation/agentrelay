@@ -2,6 +2,32 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.7.0] — 2026-12-26 — Daily spend digest & anomaly detector, Daily Spend Digest & Anomalies card, `agentrelay digest`
+
+### Added
+- **Daily spend digest & anomaly detector** (`src/digest.mjs`). `buildSpendDigest(hub, { days, workspace })` reads raw ledger rows through the existing read-only `hub.getLedgerCompareRows()`; the pure, deterministic `computeSpendDigest()` returns:
+  - `daily`: one zero-filled entry per UTC calendar day in the window (`days` 2–90, default 14, today included), oldest first, with `date`, `requests`, `localRequests`, `paidRequests`, `errorCount`, `fallbackCount`, `actualCostUsd`, `cloudBaselineUsd`, `savingsUsd`, `avgLatencyMs`, `latencySamples`, `localSharePct` and `errorRatePct`. Rows are summed in a canonical order, so the input order never changes the result.
+  - `latest` / `trailing`: the latest active day (newest day with a request) and its trailing baseline, built from the earlier **active** days in the window, so zero-request days never dilute it.
+  - `anomalies` with deterministic thresholds (`thresholds` in the output):
+    - `SPEND_SPIKE` (alert): latest cost ≥ 2.0× the trailing daily mean **and** at least $0.05 above it
+    - `ERROR_RATE_SPIKE` (alert): latest error rate ≥ 10% with at least 2 errors
+    - `LOCAL_OFFLOAD_DROP` (watch): free local Tier 1 share at least 20 percentage points below the trailing share, with at least 5 requests
+    - `LATENCY_SPIKE` (watch): latest average latency ≥ 2.0× the trailing mean, with at least 3 latency samples
+    - Every check except `ERROR_RATE_SPIKE` needs at least one earlier active day.
+  - `health` (`HEALTHY` / `WATCH` / `ALERT`) with `healthReason`, and up to 3 actionable `recommendations`.
+  - `period`: the recent ⌊days/2⌋ days against the earlier ⌈days/2⌉ days, compared on per-day averages (cost, requests, local share, error rate).
+- Renderers: `formatDigestMarkdown()` (names are Markdown/HTML-escaped; the trend table is newest first), `formatDigestJson()` and `formatDigestCsv()`. The CSV is RFC 4180 with a `summary` row, one `day` row per UTC day, one `anomaly` row per flag and one `recommendation` row per tip. Text cells go through `src/csv.mjs` formula neutralization (`=`, `+`, `-`, `@`, TAB, CR); numeric columns stay bare.
+- CLI `agentrelay digest [--days 14] [--workspace <w>] [--json | --markdown | --csv] [--out file]`. An invalid value, a flag missing its value, an unknown flag, a stray argument or more than one output format exits with code 1.
+- REST `GET /api/digest` (read-only, behind the password and the loopback Host check, `nosniff`, `no-store`). It accepts only `days` (2–90) and `workspace` (up to 128 printable characters). An out-of-range, malformed, repeated or unknown param returns `400`.
+- **Daily Spend Digest & Anomalies dashboard card** (`src/ui/index.html`, `#v170DigestSection`, script `#v170DigestPanelScript`). It has lookback (7 / 14 / 30 / 90 days) and workspace pickers and a Refresh button, and shows a health badge, anomaly pills, a KPI strip (requests, actual spend, saved vs cloud, local share, error rate, daily spend trend), the top-3 recommendations and a newest-first daily trend table with the latest active day highlighted. Responses that arrive after a newer request are dropped, and a locked board (`401`) shows an unlock hint.
+
+### Security
+- The new controls use only `data-action="digest-refresh"` and `data-change-action` (`digest-days`, `digest-workspace`), handled with `addEventListener` in the nonce'd panel script. The card adds no `<form>` (still 12), no `style=` attributes and no `on*=` attributes. Every value from the API goes through `esc()` before `innerHTML`, or is set with `textContent`. Health classes, severity pills, anomaly codes and dates are checked against allow-lists or patterns, and the workspace is URL-encoded with `URLSearchParams`. The strict per-request CSP nonce, favicon, CSRF / Host / Origin checks, SSRF guards and webhook URL masking are unchanged.
+
+### Tests
+- Added `test/digest.test.mjs` (44 tests). It covers option and query validation, the empty ledger, exact per-day rollups and totals, UTC day bucketing, window edges, determinism, the single-day ledger, every anomaly trigger at its exact boundary plus the non-trigger cases just past each one (ratio, absolute delta, minimum counts, missing history), the active-day-only trailing baseline, health and recommendation ranking, multi-workspace isolation, period-over-period math, the hub source, the Markdown / JSON / formula-safe CSV renderers, the CLI (including exit code 1 on bad flags), the REST contract (bounds, repeated and unknown params, auth, DNS-rebinding Host check, read-only), the card's markup, CSP compliance, wiring and escaping in a `vm` sandbox, the served nonce, and a headless Chrome run with zero console errors, zero CSP violations, zero 404 responses, no executed XSS and no inline handlers in the live DOM.
+- `test/compare.test.mjs`'s release check now accepts any version ≥ 1.6.0, matching the earlier release tests.
+
 ## [1.6.0] — 2026-12-26 — Multi-model cost & latency matrix, Model Cost & Latency Matrix card, `agentrelay compare`
 
 ### Added

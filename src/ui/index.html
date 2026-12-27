@@ -1700,6 +1700,82 @@
         </div>
       </section>
 
+      <!-- v1.7.0 — Daily Spend Digest & Anomalies card (GET /api/digest; delegated data-action / data-change-action only, no <form>) -->
+      <style>
+        .v170-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v170-controls select { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        #v170DigestWorkspace { max-width: 14rem; }
+        .v170-health-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; }
+        .v170-badge { display: inline-block; padding: 0.15rem 0.7rem; border-radius: 999px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); }
+        .v170-badge.healthy { background: var(--green-soft); color: var(--green); border-color: var(--green-bar); }
+        .v170-badge.watch { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-bar); }
+        .v170-badge.alert { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+        .v170-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v170-recs { margin: 0.5rem 0 0; padding-left: 1.25rem; font-size: var(--text-sm); }
+        .v170-latest td { font-weight: 600; }
+      </style>
+      <section class="sheet" id="v170DigestSection" aria-labelledby="v170DigestHeading">
+        <div class="sheet-bar">
+          <h2 id="v170DigestHeading">Daily Spend Digest &amp; Anomalies</h2>
+          <div class="inline-actions v170-controls">
+            <label class="v080-row" for="v170DigestDays">Lookback
+              <select id="v170DigestDays" data-change-action="digest-days">
+                <option value="7">Last 7 days</option>
+                <option value="14" selected>Last 14 days</option>
+                <option value="30">Last 30 days</option>
+                <option value="90">Last 90 days</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v170DigestWorkspace">Workspace
+              <select id="v170DigestWorkspace" data-change-action="digest-workspace">
+                <option value="all" selected>All workspaces</option>
+              </select>
+            </label>
+            <button type="button" class="btn-link" id="v170DigestRefreshBtn" data-action="digest-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Spend rolled up per UTC day. The latest active day is checked against the earlier active days for spend spikes (2x and +$0.05), error-rate spikes (10%+ with 2+ errors), drops in free local Tier 1 share (20+ points) and latency spikes (2x).
+        </div>
+        <div class="v080-error hidden" id="v170DigestError" role="alert"></div>
+        <div class="v170-health-row">
+          <span class="v170-badge healthy" id="v170DigestHealth" aria-live="polite">&ndash;</span>
+          <span class="v170-pills" id="v170DigestPills"></span>
+        </div>
+        <p class="v080-meta" id="v170DigestMeta" aria-live="polite">Loading spend digest...</p>
+        <div class="v140-kpis" id="v170DigestKpis">
+          <div class="v140-kpi"><span class="v140-kpi-label">Requests</span><span class="v140-kpi-value" id="v170KpiRequests">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Actual Spend</span><span class="v140-kpi-value" id="v170KpiCost">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Saved vs Cloud</span><span class="v140-kpi-value" id="v170KpiSaved">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Local Share</span><span class="v140-kpi-value" id="v170KpiLocal">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Error Rate</span><span class="v140-kpi-value" id="v170KpiErrors">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Daily Spend Trend</span><span class="v140-kpi-value" id="v170KpiTrend">&ndash;</span></div>
+        </div>
+        <ol class="v170-recs" id="v170DigestRecs" aria-label="Recommendations"></ol>
+        <div class="v070-table-wrap">
+          <table class="v070-table v140-table" id="v170DigestTable">
+            <caption class="v090-sr-only">Daily spend trend per UTC day, newest first</caption>
+            <thead>
+              <tr>
+                <th scope="col">Date (UTC)</th>
+                <th scope="col" class="num">Requests</th>
+                <th scope="col" class="num">Local</th>
+                <th scope="col" class="num">Paid</th>
+                <th scope="col" class="num">Errors</th>
+                <th scope="col" class="num">Fallbacks</th>
+                <th scope="col" class="num">Cost</th>
+                <th scope="col" class="num">Cloud Baseline</th>
+                <th scope="col" class="num">Savings</th>
+                <th scope="col" class="num">Avg Latency</th>
+              </tr>
+            </thead>
+            <tbody id="v170DigestRows">
+              <tr><td colspan="10">Loading daily trend...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -5993,6 +6069,168 @@
       });
 
       loadCompare();
+    })();
+  </script>
+  <script id="v170DigestPanelScript">
+    (() => {
+      const section = document.getElementById('v170DigestSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const ALLOWED_DAYS = ['7', '14', '30', '90'];
+      const HEALTH_CLASSES = { HEALTHY: 'healthy', WATCH: 'watch', ALERT: 'alert' };
+      const SEVERITY_PILLS = { alert: 'exceeded', watch: 'warning' };
+      const ANOMALY_CODES = ['SPEND_SPIKE', 'ERROR_RATE_SPIKE', 'LOCAL_OFFLOAD_DROP', 'LATENCY_SPIKE'];
+      const MAX_WORKSPACE = 128;
+      const state = { days: '14', workspace: 'all' };
+      let seq = 0;
+
+      const usd = (n) => {
+        const v = Number(n) || 0;
+        return `${v < 0 ? '-' : ''}$${Math.abs(v).toFixed(4)}`;
+      };
+      const pct = (n) => `${(Number(n) || 0).toFixed(2)}%`;
+      const int = (n) => String(Math.max(0, Math.trunc(Number(n) || 0)));
+      const ms = (n) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? 'n/a' : `${Math.round(Number(n))} ms`);
+      const signed = (n) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? 'n/a' : `${Number(n) > 0 ? '+' : ''}${Number(n).toFixed(2)}%`);
+      const isoDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '')) ? String(v) : 'invalid date');
+      const code = (v) => (ANOMALY_CODES.includes(String(v)) ? String(v) : 'UNKNOWN');
+      const signCls = (n) => ((Number(n) || 0) < 0 ? 'num v160-neg' : 'num');
+
+      function showError(message) {
+        const box = $('v170DigestError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function normalizeWorkspace(value) {
+        const v = String(value ?? '').trim();
+        if (!v || v.length > MAX_WORKSPACE || /[\u0000-\u001f\u007f]/.test(v)) return 'all';
+        return v;
+      }
+
+      function digestUrl() {
+        const params = new URLSearchParams({ days: state.days });
+        if (state.workspace !== 'all') params.set('workspace', state.workspace);
+        return `/api/digest?${params.toString()}`;
+      }
+
+      function renderWorkspaces(list) {
+        const names = Array.isArray(list) ? list.map(String).filter((w) => w && w.length <= MAX_WORKSPACE) : [];
+        if (state.workspace !== 'all' && !names.includes(state.workspace)) names.push(state.workspace);
+        const select = $('v170DigestWorkspace');
+        select.innerHTML = ['<option value="all">All workspaces</option>']
+          .concat(names.map((w) => `<option value="${esc(w)}">${esc(w)}</option>`))
+          .join('');
+        select.value = state.workspace;
+      }
+
+      function renderDigest(d) {
+        const t = (d && d.totals) || {};
+        const delta = (d && d.period && d.period.delta) || {};
+        const health = HEALTH_CLASSES[d && d.health] ? d.health : 'HEALTHY';
+        const badge = $('v170DigestHealth');
+        badge.textContent = health;
+        badge.className = `v170-badge ${HEALTH_CLASSES[health]}`;
+        badge.setAttribute('title', String((d && d.healthReason) || ''));
+
+        const anomalies = Array.isArray(d && d.anomalies) ? d.anomalies : [];
+        $('v170DigestPills').innerHTML = anomalies.length
+          ? anomalies.map((a) =>
+              `<span class="v080-pill ${esc(SEVERITY_PILLS[a && a.severity] || 'warning')}" data-anomaly="${esc(code(a && a.code))}" title="${esc(a && a.message)}">${esc(code(a && a.code))}</span>`
+            ).join('')
+          : '<span class="v080-pill ok">No anomalies</span>';
+
+        const recs = Array.isArray(d && d.recommendations) ? d.recommendations.slice(0, 3) : [];
+        $('v170DigestRecs').innerHTML = recs.map((r) => `<li>${esc(r && r.text)}</li>`).join('');
+
+        $('v170KpiRequests').textContent = int(t.requests);
+        $('v170KpiCost').textContent = usd(t.actualCostUsd);
+        $('v170KpiSaved').textContent = usd(t.savingsUsd);
+        $('v170KpiLocal').textContent = pct(t.localSharePct);
+        $('v170KpiErrors').textContent = pct(t.errorRatePct);
+        $('v170KpiTrend').textContent = signed(delta.avgDailyCostPct);
+
+        const latest = d && d.latestActiveDate;
+        const daily = Array.isArray(d && d.daily) ? [...d.daily].reverse() : [];
+        $('v170DigestRows').innerHTML = daily.length
+          ? daily.map((r) =>
+              `<tr data-date="${esc(isoDay(r.date))}"${r.date === latest ? ' class="v170-latest"' : ''}><td>${esc(isoDay(r.date))}</td>` +
+              `<td class="num">${esc(int(r.requests))}</td><td class="num">${esc(int(r.localRequests))}</td><td class="num">${esc(int(r.paidRequests))}</td>` +
+              `<td class="num">${esc(int(r.errorCount))}</td><td class="num">${esc(int(r.fallbackCount))}</td>` +
+              `<td class="num">${esc(usd(r.actualCostUsd))}</td><td class="num">${esc(usd(r.cloudBaselineUsd))}</td>` +
+              `<td class="${esc(signCls(r.savingsUsd))}">${esc(usd(r.savingsUsd))}</td><td class="num">${esc(ms(r.avgLatencyMs))}</td></tr>`
+            ).join('')
+          : '<tr><td colspan="10">No days in this window.</td></tr>';
+
+        renderWorkspaces(d && d.workspaces);
+        $('v170DigestMeta').textContent =
+          `${String((d && d.healthReason) || '')} Last ${int(d && d.days)} UTC day(s) · ${int(t.activeDays)} active · ${int(t.fallbackCount)} fallback(s) · avg latency ${ms(t.avgLatencyMs)} · workspace ${String((d && d.workspace) || 'all')}.`;
+      }
+
+      async function loadDigest() {
+        const mine = ++seq;
+        const url = digestUrl();
+        $('v170DigestMeta').textContent = 'Loading spend digest...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return; // a newer request was made meanwhile
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          renderDigest(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            $('v170DigestMeta').textContent = 'Unlock the board to see the spend digest.';
+            return;
+          }
+          $('v170DigestMeta').textContent = 'Spend digest unavailable.';
+          showError(`Could not load the spend digest: ${err.message}`);
+        }
+      }
+
+      function applyControl(action, el) {
+        if (action === 'digest-days') {
+          const v = String(el.value ?? '').trim();
+          state.days = ALLOWED_DAYS.includes(v) ? v : '14';
+          el.value = state.days;
+        } else if (action === 'digest-workspace') {
+          state.workspace = normalizeWorkspace(el.value);
+        } else {
+          return;
+        }
+        loadDigest();
+      }
+
+      /* ---------------- Delegated listeners (no inline handlers) ---------------- */
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'digest-refresh') loadDigest();
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'digest-days' || action === 'digest-workspace') applyControl(action, el);
+      });
+
+      loadDigest();
     })();
   </script>
 </body>

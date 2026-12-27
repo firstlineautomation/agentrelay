@@ -15,6 +15,7 @@ import { configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './al
 import { verifyFailoverChain } from './failover.mjs';
 import { APP_VERSION } from './hub.mjs';
 import { buildCompareMatrix, parseCompareQuery } from './compare.mjs';
+import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
 import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
@@ -799,6 +800,20 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, forecast); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v1.7.0 — Daily spend digest & anomaly detector (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/digest') {
+        let digest;
+        try {
+          digest = buildSpendDigest(hub, parseDigestQuery(url.searchParams));
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid digest request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, digest); // sendJson adds Cache-Control: no-store
         return;
       }
 
