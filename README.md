@@ -22,6 +22,24 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.9.0
+
+A privacy and transparency release with **zero runtime dependencies** that keeps every v1.0.2–v1.8.0 protection (strict per-request CSP nonce, zero inline handlers, zero-404 favicon, Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs, formula-safe CSV).
+
+- **Zero-CDN airgap hardening.** The dashboard no longer loads Google Fonts (`fonts.googleapis.com` / `fonts.gstatic.com`) or the unpkg popover polyfill. It uses system UI and monospace font stacks, so opening the board makes **zero outbound third-party network requests**: it works fully offline, leaks nothing to a CDN, and headless Chrome runs no longer flake on font downloads. The dashboard CSP lists no third-party origin: `script-src 'nonce-…' 'self'`, `style-src 'self' 'unsafe-inline'`, `font-src 'self'`, `connect-src 'self'`. The 11 remaining inline `style=` attributes were replaced with CSS classes, so the served HTML has **zero** `style=` attributes.
+- **Routing decision explainer** (`src/explain.mjs`). Give it a sample task and it runs the same routing, workspace policy and budget auto-downgrade engine the router uses (read-only, with no network or LLM calls) and returns a step-by-step trace:
+  - which policy applied (a workspace override or the global default)
+  - every routing trigger it evaluated, and which matched: `requiresTools -> primary`, `accuracySensitive -> overflow`, `promptChars > 15000 -> overflow`, `routine -> local`, workspace `preferLocal` / `requireZdr`, `budgetThresholdExceeded -> auto-downgrade`, the budget alert threshold, and a local AI that is unavailable
+  - the selected `(tier, provider, model)` and the ordered fallback chain, with each tier marked selected, standby, blocked or excluded
+  - the cost estimate: `estimatedCostUsd` vs `cloudBaselineCostUsd`, plus `estimatedSavingsUsd` and the savings percentage
+  - the privacy / ZDR posture (`local-only`, `zdr-enforced`, `zdr-off` or `primary-cloud`)
+  - Markdown and JSON formatters. The output has no timestamps, so the same input always gives the same output. Every string is scrubbed of API-key-shaped values, and workspace policy notes are never included.
+- **Inputs:** `taskType` (auto, routine, long_context, deep_review, interactive_coding or an alias), `promptChars` (0–2,000,000), `expectedOutputTokens` (0–200,000), `workspace` (up to 128 printable characters), `accuracySensitive`, `requiresTools`, and an optional `simulatedSpendUsd` (0–1,000,000) that adds hypothetical Tier 2 spend so you can see the budget caps and auto-downgrade trigger. `requiresTools` combined with a non-coding task type is a conflict and is rejected.
+- **CLI:** `agentrelay explain [--task <type>] [--chars N] [--out-tokens N] [--workspace <w>] [--accuracy-sensitive] [--requires-tools] [--simulated-spend <usd>] [--json | --markdown] [--out file]`. Markdown is the default. An invalid, unknown or conflicting flag exits with code 1.
+- **REST:** read-only `GET /api/explain?task=&chars=&outTokens=&workspace=&accuracySensitive=&requiresTools=&simulatedSpendUsd=`. The booleans accept `0|1|true|false`. An out-of-range, malformed, repeated, unknown or conflicting parameter returns `400`. The route sits behind the dashboard password and the loopback Host check, and responses are `nosniff` / `no-store`.
+- **Routing Decision Explainer dashboard card** (`#v190ExplainSection`). It has task type, prompt size, output tokens, workspace and extra-spend controls, plus accuracy-sensitive and requires-tools checkboxes and an **Explain** button. It shows the selected tier and model, the policy and privacy pills, cost tiles against the cloud baseline, the matched triggers, the fallback chain and the full step-by-step trace. Everything is wired with `addEventListener` inside the nonce'd `#v190ExplainPanelScript`. The card adds no `<form>`, `style=` or `on*=` attributes, and HTML-escapes every value it renders.
+- New `test/explain.test.mjs` (44 tests) covers input and query bounds, every routing tier and trigger, workspace overrides (preferLocal, requireZdr exclusion, a $0 cap), budget pause vs auto-downgrade, exact cost math, parity with the live simulator, privacy posture, determinism, secret scrubbing, read-only / zero-network behaviour, the CLI, the API's bounds, auth and Host checks, the card in a `vm` sandbox, and a headless `google-chrome` run that requires zero third-party requests, zero console errors, zero CSP violations, zero 404 responses and no executed XSS.
+
 ## What's new in v1.8.0
 
 A security release with **zero runtime dependencies** that keeps every v1.0.2–v1.7.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.

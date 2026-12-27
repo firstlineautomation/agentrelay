@@ -42,8 +42,8 @@
 
 ## 3. Typography
 
-- **Primary UI & Display:** `Space Grotesk` (`400`, `500`, `600`, `700`), with `font-variant-numeric: tabular-nums` for all percentages, counts, and timestamps.
-- **Technical / Code ONLY:** `IBM Plex Mono` (`400`, `500`), strictly reserved for file paths, glob patterns, branch/commit refs, diff patches, `@mentions`, and resource IDs.
+- **Primary UI & Display:** the system UI stack (`system-ui, -apple-system, "Segoe UI", Roboto, …`; zero-CDN since v1.9.0, so no web-font downloads), with `font-variant-numeric: tabular-nums` for all percentages, counts, and timestamps.
+- **Technical / Code ONLY:** the system monospace stack (`ui-monospace, SFMono-Regular, Menlo, Consolas, …`), strictly reserved for file paths, glob patterns, branch/commit refs, diff patches, `@mentions`, and resource IDs.
 - **Strict 3-Size Body Scale** (masthead wordmark `1.375rem` and page `<h1>` `clamp(1.75rem, 2.8vw, 2.375rem)` exempt):
   - `--text-heading`: `1.125rem` (`18px`) — section and modal titles
   - `--text-body`: `0.9375rem` (`15px`) — primary copy, task/handoff titles, descriptions (`<= 65ch`)

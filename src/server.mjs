@@ -16,6 +16,7 @@ import { verifyFailoverChain } from './failover.mjs';
 import { APP_VERSION } from './hub.mjs';
 import { buildCompareMatrix, parseCompareQuery } from './compare.mjs';
 import { buildPostureAudit, parseAuditQuery } from './audit.mjs';
+import { buildRoutingExplanation, parseExplainQuery } from './explain.mjs';
 import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -40,14 +41,15 @@ export const FAVICON_SVG =
   '<path d="M8 16h13m-5-6 6 6-6 6" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 /**
  * Dashboard CSP with a strict per-request nonce: no 'unsafe-inline' in script-src.
- * https://unpkg.com stays allowed only for the popover polyfill loaded by the nonced module script.
+ * v1.9.0 — zero-CDN / airgap: no third-party origin anywhere (no web fonts, no polyfill CDN). The dashboard uses
+ * system UI + monospace font stacks, so it loads with zero outbound third-party requests.
  */
 function buildHtmlCsp(nonce) {
   return [
     "default-src 'self'",
-    `script-src 'nonce-${nonce}' 'self' https://unpkg.com`,
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com",
+    `script-src 'nonce-${nonce}' 'self'`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
     "img-src 'self' data:",
     "connect-src 'self'",
     "object-src 'none'",
@@ -816,6 +818,21 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, audit); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v1.9.0 — Routing decision explainer (read-only JSON; auth-gated above; strict, bounded query allowlist → 400).
+      // Zero network / LLM calls and zero writes: hub.getRoutingSnapshot() only SELECTs.
+      if (method === 'GET' && pathname === '/api/explain') {
+        let explanation;
+        try {
+          explanation = buildRoutingExplanation(hub, parseExplainQuery(url.searchParams), { appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid explain request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, explanation); // sendJson adds Cache-Control: no-store
         return;
       }
 

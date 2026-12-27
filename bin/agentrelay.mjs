@@ -16,6 +16,7 @@ import { formatSimulationText } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
 import { buildPostureAudit, formatAuditCsv, formatAuditJson, formatAuditMarkdown } from '../src/audit.mjs';
+import { buildRoutingExplanation, formatExplainJson, formatExplainMarkdown } from '../src/explain.mjs';
 import { buildSpendDigest, formatDigestCsv, formatDigestJson, formatDigestMarkdown } from '../src/digest.mjs';
 import { buildCompareMatrix, formatCompareCsv, formatCompareJson, formatCompareMarkdown } from '../src/compare.mjs';
 import { buildPaceForecast, formatPaceCsv, formatPaceJson, formatPaceMarkdown } from '../src/pace.mjs';
@@ -125,6 +126,11 @@ Usage:
   agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]
                    (security & routing policy posture audit: 10 checks, 0-100 score, A-F grade; read-only, no network;
                     --strict exits 2 on any FAIL; dashboard auth read from AGENTRELAY_PASSWORD)
+  agentrelay explain [--task auto|routine|long_context|deep_review|interactive_coding|bulk|long|review|coding]
+                     [--chars N] [--out-tokens N] [--workspace <w>] [--accuracy-sensitive] [--requires-tools]
+                     [--simulated-spend <usd>] [--json | --markdown] [--out file]
+                     (deterministic routing decision trace: triggers, tier/provider/model, fallback chain, cost, ZDR;
+                      read-only, zero network / LLM calls)
   agentrelay zdr [status | on | off | clear] [--agent <id>] [--tiers overflow,cloud]     (OpenRouter Zero Data Retention guard)
   agentrelay cold-start [status | on | off | reset] [--endpoint /v1/responses] [--payload '{"input":"ping"}']
                         [--statuses 400] [--patterns "re1;re2"] [--empty-body true|false] [--timeout <ms>]
@@ -773,6 +779,46 @@ async function main() {
           process.stdout.write(output);
         }
         if (flags.strict && audit.counts.fail > 0) process.exitCode = 2;
+        break;
+      }
+
+      case 'explain': {
+        // v1.9.0 — deterministic routing decision explainer (read-only, no network / LLM calls); bad / conflicting flags exit 1
+        const valueFlags = ['task', 'chars', 'out-tokens', 'workspace', 'simulated-spend', 'out', 'db'];
+        const boolFlags = ['accuracy-sensitive', 'requires-tools', 'json', 'markdown'];
+        const allowed = new Set([...valueFlags, ...boolFlags]);
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for explain: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        if (positional.length) throw new Error(`Unexpected argument(s) for explain: ${positional.join(' ')}`);
+        for (const name of valueFlags) {
+          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+        }
+        for (const name of boolFlags) {
+          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+        }
+        if (flags.json && flags.markdown) throw new Error('Choose only one of --json or --markdown');
+        if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
+        const explanation = buildRoutingExplanation(
+          hub,
+          {
+            taskType: flags.task,
+            promptChars: flags.chars,
+            expectedOutputTokens: flags['out-tokens'],
+            workspace: flags.workspace,
+            accuracySensitive: flags['accuracy-sensitive'] === true,
+            requiresTools: flags['requires-tools'] === true,
+            simulatedSpendUsd: flags['simulated-spend'],
+          },
+          { appVersion: APP_VERSION }
+        );
+        const output = flags.json ? formatExplainJson(explanation) : formatExplainMarkdown(explanation);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, output, 'utf8');
+          console.log(`Wrote ${outPath} (Tier ${explanation.decision.tierNumber} · ${explanation.decision.model || 'n/a'})`);
+        } else {
+          process.stdout.write(output);
+        }
         break;
       }
 

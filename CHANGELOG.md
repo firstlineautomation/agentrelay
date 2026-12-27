@@ -2,6 +2,34 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.9.0] — 2026-12-27 — Zero-CDN airgap dashboard, routing decision explainer, Routing Decision Explainer card, `agentrelay explain`
+
+### Added
+- **Routing decision explainer** (`src/explain.mjs`). `buildRoutingExplanation(hub, input)` reads the new read-only `hub.getRoutingSnapshot({ workspace })` (agents, Tier 2 budget and spend, routing rules, privacy policy, stored workspace policy; SELECTs only). The pure, deterministic `explainRouting(input, snapshot)` sends the sample task through the production decision path (`src/simulator.mjs` → `recommendTier()`) and returns:
+  - `policy`: `source` is `workspace` (stored override) or `global`
+  - `triggers`: every rule it evaluated, with `matched`, `effect` and `detail` (`requiresTools -> primary`, `accuracySensitive -> overflow`, `promptChars > <longContextChars> -> overflow`, `taskType=<t> -> <tier>`, `routine -> local`, `workspace preferLocal -> local`, `workspace requireZdr -> ZDR-only overflow`, `budgetThresholdExceeded -> auto-downgrade`, `budgetThresholdExceeded -> fallback`, `spend >= <alert>% of cap -> alert`, `no healthy local AI -> next tier`), plus `matchedTriggers`
+  - `decision` (`tier`, `tierNumber`, `provider`, `model`, `agentId`, `hypotheticalAgent`, `fallback`, `downgradedToLocal`)
+  - `fallbackChain`: ordered, each entry `selected` / `standby` / `blocked`; interactive work lists Tier 1 and Tier 2 under `excludedTiers`
+  - `cost` (`estimatedCostUsd`, `cloudBaselineCostUsd`, `estimatedSavingsUsd`, `savingsPct`; honours `expectedOutputTokens = 0`)
+  - `budget`, including the workspace cap and the hypothetical `simulatedSpendUsd`
+  - `privacy` posture (`local-only` / `zdr-enforced` / `zdr-off` / `primary-cloud`)
+  - an 8-step `trace`
+  The output has no timestamps, so the same input and snapshot always give byte-identical output. Renderers: `formatExplainMarkdown()` (Markdown / HTML-escaped) and `formatExplainJson()`.
+- CLI `agentrelay explain [--task <type>] [--chars N] [--out-tokens N] [--workspace <w>] [--accuracy-sensitive] [--requires-tools] [--simulated-spend <usd>] [--json | --markdown] [--out file]`. An invalid or missing value, an unknown flag, a stray argument, a value given to a boolean flag, `--json` with `--markdown`, or `--requires-tools` with a non-coding `--task` exits with code 1.
+- REST `GET /api/explain` (read-only, behind the password and the loopback Host check, `nosniff`, `no-store`). Params: `task`, `chars` (0–2,000,000), `outTokens` (0–200,000), `workspace` (up to 128 printable characters), `accuracySensitive` and `requiresTools` (`0|1|true|false`), `simulatedSpendUsd` (0–1,000,000). An invalid, repeated, unknown or conflicting param returns `400`, and the error message never echoes the value.
+- **Routing Decision Explainer dashboard card** (`#v190ExplainSection`, script `#v190ExplainPanelScript`). It has task, prompt chars, output tokens, workspace, extra Tier 2 spend, accuracy-sensitive and requires-tools controls plus an **Explain** button (Enter also works), and shows the tier badge, provider / model, policy and privacy pills, cost tiles, matched triggers, the fallback chain and the trace. Inputs are validated in the browser before any request is made. Responses that arrive after a newer request are dropped, and a locked board (`401`) shows an unlock hint.
+
+### Changed
+- **Zero-CDN airgap dashboard.** Removed the Google Fonts `<link>`s (`fonts.googleapis.com`, `fonts.gstatic.com`) and the `unpkg.com` popover polyfill. The dashboard now uses system UI and monospace font stacks and native `popover` support (Chrome 114+, Firefox 125+, Safari 17+). The CSP drops every third-party origin: `script-src 'nonce-…' 'self'`, `style-src 'self' 'unsafe-inline'`, `font-src 'self'`. The board makes zero outbound third-party requests, and headless Chrome tests no longer flake on font downloads.
+- Replaced the last 11 inline `style=` attributes (markup and render templates) with utility classes. The budget meter width is now set through CSSOM. The served HTML has zero `style=` attributes.
+- `hub.simulateRouting()` now builds its read-only snapshot through the shared `hub.getRoutingSnapshot()`; its behaviour is unchanged.
+
+### Security
+- Explainer output never contains secrets. Every string is scrubbed of API-key / bearer-token shaped substrings, workspace policy notes are never included, and the CLI reads no secret from argv. The card is wired only through `data-action="explain-run"` / `data-change-action="explain-input"` and `addEventListener`. It adds no `<form>` (still 13), no `style=` and no `on*=` attributes, and escapes every API value with `esc()` or sets it with `textContent`. Tiers, chain statuses and privacy postures are checked against allow-lists.
+
+### Tests
+- Added `test/explain.test.mjs` (44 tests). It covers input and query validation and bounds; every tier and trigger (the routine / long-context boundary at 15,000 chars, promotion, accuracy escalation, requires-tools exclusion, an unhealthy local AI, assumed defaults); workspace preferLocal, requireZdr exclusion and a $0 cap; budget pause vs auto-downgrade, including simulated spend stacking on real spend; exact token cost math; decision and cost parity with `hub.simulateRouting()`; privacy postures; determinism; secret scrubbing; read-only, zero-network hub use (fetch and `http.request` instrumented); the CLI (formats, `--out`, exit code 1 cases); the REST contract (bounds, repeated / unknown / conflicting params, auth, DNS-rebinding Host check, read-only); a third-party-origin scan of the dashboard HTML and CSP; the whole dashboard having zero `style=` and `on*=` attributes; the card's markup, wiring and escaping in a `vm` sandbox; the served nonce; and a headless `google-chrome` run. That run requires zero third-party requests, zero console errors, zero CSP violations, zero 404 responses, no executed XSS and no failed font loads.
+
 ## [1.8.0] — 2026-12-27 — Security & routing policy posture audit, Security & Policy Posture Audit card, `agentrelay audit`
 
 ### Added

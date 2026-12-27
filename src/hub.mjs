@@ -41,7 +41,7 @@ import {
 } from './providers.mjs';
 import { DEFAULT_ALERT_WEBHOOK, maskWebhookUrl, normalizeAlertWebhookConfig } from './alerts.mjs';
 
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.9.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -2933,11 +2933,21 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
    */
   function simulateRouting(input = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('simulation input must be an object');
-    const rules = getRoutingRules();
-    const currentMs = now();
     const wsName = typeof input.workspace === 'string' && input.workspace.trim() && input.workspace.trim().toLowerCase() !== 'all'
       ? input.workspace.trim()
       : null;
+    return simulateRoutingPure({ scenario: input, ...getRoutingSnapshot({ workspace: wsName }) });
+  }
+
+  /**
+   * v1.9.0 — Read-only snapshot of everything the live router consults (agents, Tier 2 budget + spend,
+   * routing rules, privacy policy, stored workspace policy). SELECTs only: no sweepExpired, no writes.
+   * Agents whose TTL lapsed count as offline without being marked offline in the database.
+   */
+  function getRoutingSnapshot({ workspace = null } = {}) {
+    const rules = getRoutingRules();
+    const currentMs = now();
+    const wsName = typeof workspace === 'string' && workspace.trim() && workspace.trim().toLowerCase() !== 'all' ? workspace.trim() : null;
     const rows = wsName
       ? db.prepare("SELECT * FROM agents WHERE workspace = ? AND status != 'offline'").all(wsName)
       : db.prepare("SELECT * FROM agents WHERE status != 'offline'").all();
@@ -2957,8 +2967,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         workspacePolicy = { ...p, configured: true, spentMonthUsd: getWorkspaceOverflowSpend(p.workspace) };
       }
     }
-    return simulateRoutingPure({
-      scenario: input,
+    return {
       agents,
       budget: getBudget(),
       spentTodayUsd,
@@ -2966,7 +2975,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       rules,
       privacy: getPrivacyPolicy(),
       workspacePolicy,
-    });
+    };
   }
 
   function formatLedgerRow(row) {
@@ -4156,6 +4165,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     recommendRoute,
     // v1.0.0
     simulateRouting,
+    // v1.9.0
+    getRoutingSnapshot,
     logSavings,
     getSavingsSummary,
     // v1.3.0

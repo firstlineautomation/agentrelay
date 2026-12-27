@@ -4,9 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentRelay — Your AI Team &amp; Usage Board</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #f4f5f2;
@@ -29,8 +26,9 @@
       --amber-soft: #fffbeb;
       --red: #b91c1c;
       --red-soft: #fef2f2;
-      --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      /* v1.9.0 — zero-CDN / airgap: system font stacks only, no web-font downloads */
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
 
       --text-heading: 1.125rem;
       --text-body: 0.9375rem;
@@ -977,6 +975,15 @@
     .import-plan { margin: 0; padding-left: 1.125rem; font-size: var(--text-sm); color: var(--ink); }
 
     .hidden { display: none !important; }
+    /* v1.9.0 — utility classes replacing every former inline style= attribute */
+    .u-stack { display: flex; flex-direction: column; gap: 0.75rem; }
+    .u-between { justify-content: space-between; }
+    .u-tall { max-height: 55vh; }
+    .u-on-board { font-weight: 500; color: var(--green); font-size: 0.75rem; }
+    .u-self-start { align-self: flex-start; }
+    .u-btn-compact { padding: 0.25rem 0.625rem; }
+    .u-muted-id { font-weight: 400; color: var(--ink-muted); }
+    .u-medium { font-weight: 500; }
 
     @media (max-width: 720px) {
       .masthead-inner { padding: 0.75rem 1rem; flex-direction: column; align-items: stretch; gap: 0.625rem; }
@@ -1843,6 +1850,95 @@
         </div>
       </section>
 
+      <!-- v1.9.0 — Routing Decision Explainer card (GET /api/explain; delegated data-action / data-change-action only, no <form>) -->
+      <style>
+        .v190-controls { display: flex; gap: 0.5rem 0.875rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; }
+        .v190-controls select, .v190-controls input[type="number"], .v190-controls input[type="text"] { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        .v190-controls input[type="number"] { width: 8.5rem; }
+        .v190-controls input[type="text"] { width: 11rem; }
+        .v190-check { display: inline-flex; gap: 0.35rem; align-items: center; }
+        .v190-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 0.75rem; }
+        .v190-tier { display: inline-flex; align-items: center; padding: 0.2rem 0.65rem; border-radius: 999px; font-weight: 700; border: 1px solid var(--border); }
+        .v190-tier.tier-local { background: var(--green-soft); color: var(--green); border-color: var(--green-bar); }
+        .v190-tier.tier-overflow { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-bar); }
+        .v190-tier.tier-cloud { background: var(--surface-tint); color: var(--accent); border-color: var(--border-strong); }
+        .v190-tier.tier-none { color: var(--ink-muted); }
+        .v190-model { font-family: var(--font-mono); font-weight: 600; }
+        .v190-cost { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.5rem; margin-top: 0.75rem; }
+        .v190-cost div { border: 1px solid var(--border); border-radius: 6px; padding: 0.4rem 0.6rem; }
+        .v190-cost span { display: block; font-size: var(--text-sm); color: var(--ink-secondary); }
+        .v190-cost strong { font-family: var(--font-mono); }
+        .v190-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 0.75rem 1.25rem; margin-top: 0.75rem; }
+        .v190-cols h3 { font-size: var(--text-sm); margin: 0 0 0.35rem; }
+        .v190-list { margin: 0; padding-left: 1.25rem; font-size: var(--text-sm); }
+        .v190-list li { margin-bottom: 0.3rem; }
+        .v190-status-selected { color: var(--green); font-weight: 700; }
+        .v190-status-standby { color: var(--ink-secondary); font-weight: 600; }
+        .v190-status-blocked, .v190-status-excluded { color: var(--red); font-weight: 600; }
+        .v190-trigger { font-family: var(--font-mono); font-size: 0.8rem; }
+      </style>
+      <section class="sheet" id="v190ExplainSection" aria-labelledby="v190ExplainHeading">
+        <div class="sheet-bar">
+          <h2 id="v190ExplainHeading">Routing Decision Explainer</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn-link accent" id="v190ExplainRunBtn" data-action="explain-run">Explain</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Dry-run a sample task through the live router, workspace policy and budget auto-downgrade rules. Read-only: zero network or LLM calls, nothing is written, secrets are never shown.
+        </div>
+        <div class="v190-controls">
+          <label class="v080-row" for="v190ExplainTask">Task
+            <select id="v190ExplainTask" data-change-action="explain-input">
+              <option value="auto" selected>Auto-detect</option>
+              <option value="routine">Routine</option>
+              <option value="long_context">Long context</option>
+              <option value="deep_review">Deep review</option>
+              <option value="interactive_coding">Interactive coding</option>
+            </select>
+          </label>
+          <label class="v080-row" for="v190ExplainChars">Prompt chars
+            <input type="number" id="v190ExplainChars" data-change-action="explain-input" min="0" max="2000000" step="1" value="2000" inputmode="numeric" />
+          </label>
+          <label class="v080-row" for="v190ExplainOut">Output tokens
+            <input type="number" id="v190ExplainOut" data-change-action="explain-input" min="0" max="200000" step="1" value="800" inputmode="numeric" />
+          </label>
+          <label class="v080-row" for="v190ExplainWorkspace">Workspace
+            <input type="text" id="v190ExplainWorkspace" data-change-action="explain-input" maxlength="128" autocomplete="off" spellcheck="false" placeholder="global default" />
+          </label>
+          <label class="v080-row" for="v190ExplainSpend">Extra Tier 2 spend $
+            <input type="number" id="v190ExplainSpend" data-change-action="explain-input" min="0" max="1000000" step="0.01" value="0" inputmode="decimal" />
+          </label>
+          <label class="v190-check" for="v190ExplainAccuracy"><input type="checkbox" id="v190ExplainAccuracy" data-change-action="explain-input" /> Accuracy-sensitive</label>
+          <label class="v190-check" for="v190ExplainTools"><input type="checkbox" id="v190ExplainTools" data-change-action="explain-input" /> Requires tools</label>
+        </div>
+        <div class="v080-error hidden" id="v190ExplainError" role="alert"></div>
+        <div class="v190-summary">
+          <span class="v190-tier tier-none" id="v190ExplainTier" aria-live="polite">&ndash;</span>
+          <span class="v190-model" id="v190ExplainModel">&ndash;</span>
+          <span class="v080-pill" id="v190ExplainPolicy">&ndash;</span>
+          <span class="v080-pill" id="v190ExplainPrivacy">&ndash;</span>
+        </div>
+        <div class="v190-cost">
+          <div><span>Estimated cost</span><strong id="v190ExplainCost">&ndash;</strong></div>
+          <div><span>Cloud baseline</span><strong id="v190ExplainBaseline">&ndash;</strong></div>
+          <div><span>Estimated savings</span><strong id="v190ExplainSavings">&ndash;</strong></div>
+        </div>
+        <p class="v080-meta" id="v190ExplainMeta" aria-live="polite">Loading routing explanation...</p>
+        <div class="v190-cols">
+          <div>
+            <h3>Matched triggers</h3>
+            <ul class="v190-list" id="v190ExplainTriggers"><li>Loading...</li></ul>
+            <h3>Fallback chain</h3>
+            <ol class="v190-list" id="v190ExplainChain"><li>Loading...</li></ol>
+          </div>
+          <div>
+            <h3>Decision trace</h3>
+            <ol class="v190-list" id="v190ExplainTrace"><li>Loading...</li></ol>
+          </div>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -2018,7 +2114,7 @@
     </div>
     <div class="modal-body hidden" id="setupStep2">
       <p class="row-body">Your AIs are ready on the board. Connect any desktop app with 1 click (your existing config is backed up first), scan for a free local AI, or use web AIs immediately with <strong>Copy instructions for AI</strong>.</p>
-      <div id="setupSnippetsList" style="display:flex; flex-direction:column; gap:0.75rem;"></div>
+      <div id="setupSnippetsList" class="u-stack"></div>
     </div>
     <div class="modal-foot" id="setupFoot1">
       <button type="button" class="btn-link" data-action="setup-load-demo" data-preset="everyday">Try everyday sample</button>
@@ -2162,7 +2258,7 @@
           </div>
         </details>
       </div>
-      <div class="modal-foot" style="justify-content: space-between;">
+      <div class="modal-foot u-between">
         <button type="button" class="btn-link accent" data-action="remove-current-agent">Remove from board</button>
         <span class="inline-actions">
           <button type="button" class="btn-subtle" data-action="close-modal" data-modal-id="editAgentDialog">Cancel</button>
@@ -2613,18 +2709,12 @@
           <a id="reviewExportDownload" class="btn-link" download="review.md">Download file</a>
         </div>
       </div>
-      <pre id="reviewExportText" class="code-snippet" style="max-height: 55vh;"></pre>
+      <pre id="reviewExportText" class="code-snippet u-tall"></pre>
     </div>
     <div class="modal-foot">
       <button type="button" class="btn-primary" data-action="close-modal" data-modal-id="reviewExportDialog">Done</button>
     </div>
   </dialog>
-
-  <script type="module">
-    if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
-      import('https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js');
-    }
-  </script>
 
   <script>
     let appMode = 'simple';
@@ -3111,7 +3201,7 @@
             <input type="checkbox" name="setupAi" value="${esc(item.id)}" ${preChecked ? 'checked' : ''} />
             <div class="provider-icon">${providerSvg(item.provider)}</div>
             <div>
-              <div class="ai-pick-title">${esc(item.name)}${alreadyConnected ? ' <span style="font-weight:500;color:var(--green);font-size:0.75rem;">(on board)</span>' : ''}</div>
+              <div class="ai-pick-title">${esc(item.name)}${alreadyConnected ? ' <span class="u-on-board">(on board)</span>' : ''}</div>
               <div class="ai-pick-desc">${esc(item.desc)}</div>
             </div>
           </label>
@@ -3220,7 +3310,7 @@
               <details class="adv-fold">
                 <summary>Optional: Codex CLI config snippet</summary>
                 <div class="adv-fold-body">
-                  <button type="button" class="btn-link accent" style="align-self:flex-start;" data-action="copy-snippet" data-target="${esc(preId)}">Copy snippet</button>
+                  <button type="button" class="btn-link accent u-self-start" data-action="copy-snippet" data-target="${esc(preId)}">Copy snippet</button>
                   <pre id="${esc(preId)}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
                 </div>
               </details>
@@ -3251,7 +3341,7 @@
             <details class="adv-fold">
               <summary>Or copy manual setup snippet</summary>
               <div class="adv-fold-body">
-                <button type="button" class="btn-link accent" style="align-self:flex-start;" data-action="copy-snippet" data-target="${esc(preId)}">Copy snippet</button>
+                <button type="button" class="btn-link accent u-self-start" data-action="copy-snippet" data-target="${esc(preId)}">Copy snippet</button>
                 <pre id="${esc(preId)}" class="code-snippet">${esc(item.snippet(resolvedCliPath))}</pre>
               </div>
             </details>
@@ -3487,9 +3577,13 @@
           <span><strong>Backup AI spending today:</strong> ${esc(fmtUsd(b.spentTodayUsd))}${daily ? ` of ${esc(fmtUsd(daily))}` : ' (no daily limit)'}</span>
           <span class="tabular">This month: ${esc(fmtUsd(b.spentMonthUsd))}${b.monthlyCapUsd ? ` of ${esc(fmtUsd(b.monthlyCapUsd))}` : ''}</span>
         </div>
-        ${daily ? `<div class="budget-meter" role="img" aria-label="${pct}% of today's backup AI limit used"><span class="${meterCls}" style="width:${pct}%"></span></div>` : ''}
+        ${daily ? `<div class="budget-meter" role="img" aria-label="${pct}% of today's backup AI limit used"><span class="${meterCls}" data-meter-pct="${pct}"></span></div>` : ''}
         <div class="tier-budget-row"><span>${esc(b.message || '')}</span></div>
       `;
+      // v1.9.0 — meter width via CSSOM (no inline style= attribute in markup)
+      for (const bar of budgetRow.querySelectorAll('[data-meter-pct]')) {
+        bar.style.width = `${Math.min(100, Math.max(0, Number(bar.dataset.meterPct) || 0))}%`;
+      }
     }
 
     async function openBudgetModal() {
@@ -3941,7 +4035,7 @@
                   <div class="row-meta">
                     <span>${esc(SIMPLE_STATUS[t.status] || t.status)}</span>
                     <span class="inline-actions">
-                      ${canRunLocal ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" data-action="run-task-local" data-task-id="${esc(t.id)}" data-agent-id="${esc(selected.id)}">Run now (free)</button>` : ''}
+                      ${canRunLocal ? `<button type="button" class="btn-primary u-btn-compact" data-action="run-task-local" data-task-id="${esc(t.id)}" data-agent-id="${esc(selected.id)}">Run now (free)</button>` : ''}
                       <button type="button" class="btn-link" data-action="copy-task-prompt" data-task-id="${esc(t.id)}">Copy instructions for AI</button>
                       ${target ? `<button type="button" class="btn-link" data-action="move-task-to-agent" data-task-id="${esc(t.id)}" data-target-agent-id="${esc(target.id)}" data-target-name="${esc(target.name)}">Move to ${esc(target.name)}</button>` : ''}
                       <button type="button" class="btn-link accent" data-action="open-finish-task" data-task-id="${esc(t.id)}">Finish &amp; paste result</button>
@@ -3991,7 +4085,7 @@
               <div class="row-meta">
                 <span>${esc(getDifficultyLabel(t.complexity, freeLocal))}</span>
                 <span class="inline-actions">
-                  ${t.status !== 'done' && t.status !== 'waiting' && runnableLocalAgent ? `<button type="button" class="btn-primary" style="padding:0.25rem 0.625rem;" data-action="run-task-local" data-task-id="${esc(t.id)}" data-agent-id="${esc(runnableLocalAgent.id)}">Run now (free)</button>` : ''}
+                  ${t.status !== 'done' && t.status !== 'waiting' && runnableLocalAgent ? `<button type="button" class="btn-primary u-btn-compact" data-action="run-task-local" data-task-id="${esc(t.id)}" data-agent-id="${esc(runnableLocalAgent.id)}">Run now (free)</button>` : ''}
                   ${t.status !== 'done' ? `<button type="button" class="btn-link" data-action="copy-task-prompt" data-task-id="${esc(t.id)}">Copy instructions for AI</button>` : ''}
                   ${t.status !== 'done' && t.status !== 'waiting' && sortedAgents.length > 0 ? `
                     <select class="reassign-select" aria-label="Choose AI for ${esc(t.title)}" data-change-action="reassign-task" data-task-id="${esc(t.id)}">
@@ -4098,7 +4192,7 @@
             return `
               <article class="ledger-row">
                 <div class="row-top">
-                  <span class="row-title">${esc(a.name)} <span class="mono" style="font-weight:400; color:var(--ink-muted);">(${esc(a.id)})</span></span>
+                  <span class="row-title">${esc(a.name)} <span class="mono u-muted-id">(${esc(a.id)})</span></span>
                   <span class="row-status">${esc(getUsageLabel(a))}</span>
                 </div>
                 <div class="row-meta">
@@ -4120,7 +4214,7 @@
         ? claims.map((c) => `
             <article class="ledger-row">
               <div class="row-top">
-                <span class="mono" style="font-weight:500;">${esc(c.scope)}</span>
+                <span class="mono u-medium">${esc(c.scope)}</span>
                 <button type="button" class="btn-link" data-action="release-claim" data-claim-id="${esc(c.id)}">Release</button>
               </div>
               ${c.reason ? `<p class="row-body">${esc(c.reason)}</p>` : ''}
@@ -6414,6 +6508,173 @@
       }
 
       loadAudit();
+    })();
+  </script>
+  <script id="v190ExplainPanelScript">
+    (() => {
+      const section = document.getElementById('v190ExplainSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const TASKS = ['auto', 'routine', 'long_context', 'deep_review', 'interactive_coding'];
+      const TIERS = ['local', 'overflow', 'cloud'];
+      const CHAIN_STATUSES = ['selected', 'standby', 'blocked', 'excluded'];
+      const POSTURES = ['local-only', 'zdr-enforced', 'zdr-off', 'primary-cloud'];
+      const LIMITS = { chars: 2000000, outTokens: 200000, workspace: 128, spend: 1000000 };
+      let seq = 0;
+
+      const int = (n) => String(Math.max(0, Math.trunc(Number(n) || 0)));
+      const money = (n) => `$${(Number.isFinite(Number(n)) ? Math.max(0, Number(n)) : 0).toFixed(6)}`;
+      const pctText = (n) => `${(Number.isFinite(Number(n)) ? Math.min(100, Math.max(0, Number(n))) : 0).toFixed(2)}%`;
+      const tier = (v) => (TIERS.includes(String(v)) ? String(v) : null);
+      const chainStatus = (v) => (CHAIN_STATUSES.includes(String(v)) ? String(v) : 'standby');
+      const tierNum = (v) => ({ local: '1', overflow: '2', cloud: '3' })[tier(v)] || '?';
+
+      function showError(message) {
+        const box = $('v190ExplainError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function wholeNumber(raw, max, label) {
+        const v = String(raw ?? '').trim();
+        if (v === '') return { value: null };
+        if (!/^\d+$/.test(v) || Number(v) > max) return { error: `${label} must be a whole number between 0 and ${max.toLocaleString('en-US')}.` };
+        return { value: String(Number(v)) };
+      }
+
+      /** Build a bounded /api/explain URL from the controls, or return { error }. */
+      function explainUrl() {
+        const params = new URLSearchParams();
+        const task = String($('v190ExplainTask').value || 'auto');
+        params.set('task', TASKS.includes(task) ? task : 'auto');
+        if (!TASKS.includes(task)) $('v190ExplainTask').value = 'auto';
+        const chars = wholeNumber($('v190ExplainChars').value, LIMITS.chars, 'Prompt chars');
+        if (chars.error) return { error: chars.error };
+        if (chars.value !== null) params.set('chars', chars.value);
+        const out = wholeNumber($('v190ExplainOut').value, LIMITS.outTokens, 'Output tokens');
+        if (out.error) return { error: out.error };
+        if (out.value !== null) params.set('outTokens', out.value);
+        const ws = String($('v190ExplainWorkspace').value ?? '').trim();
+        if (ws.length > LIMITS.workspace) return { error: `Workspace must be ${LIMITS.workspace} characters or fewer.` };
+        // eslint-disable-next-line no-control-regex
+        if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(ws)) return { error: 'Workspace must contain printable characters only.' };
+        if (ws) params.set('workspace', ws);
+        if ($('v190ExplainAccuracy').checked === true) params.set('accuracySensitive', '1');
+        if ($('v190ExplainTools').checked === true) params.set('requiresTools', '1');
+        const spendRaw = String($('v190ExplainSpend').value ?? '').trim();
+        if (spendRaw !== '' && spendRaw !== '0') {
+          if (!/^\d+(\.\d+)?$/.test(spendRaw) || Number(spendRaw) > LIMITS.spend) {
+            return { error: `Extra Tier 2 spend must be a number between 0 and ${LIMITS.spend.toLocaleString('en-US')}.` };
+          }
+          if (Number(spendRaw) > 0) params.set('simulatedSpendUsd', String(Number(spendRaw)));
+        }
+        return { url: `/api/explain?${params.toString()}` };
+      }
+
+      function renderExplain(d) {
+        const dec = (d && d.decision) || {};
+        const t = tier(dec.tier);
+        const badge = $('v190ExplainTier');
+        badge.textContent = t ? `Tier ${tierNum(t)} · ${t}` : '–';
+        badge.className = `v190-tier ${t ? `tier-${t}` : 'tier-none'}`;
+        $('v190ExplainModel').textContent = dec.model
+          ? `${String(dec.provider || 'provider')} / ${String(dec.model)}${dec.hypotheticalAgent === true ? ' (assumed default)' : ''}`
+          : 'No agent online';
+        const pol = (d && d.policy) || {};
+        $('v190ExplainPolicy').textContent = pol.source === 'workspace' ? `Workspace override: ${String(pol.workspace || '')}` : 'Global default policy';
+        const priv = (d && d.privacy) || {};
+        $('v190ExplainPrivacy').textContent = POSTURES.includes(String(priv.posture)) ? `Privacy: ${String(priv.posture)}` : 'Privacy: unknown';
+        const c = (d && d.cost) || {};
+        $('v190ExplainCost').textContent = money(c.estimatedCostUsd);
+        $('v190ExplainBaseline').textContent = money(c.cloudBaselineCostUsd);
+        $('v190ExplainSavings').textContent = `${money(c.estimatedSavingsUsd)} (${pctText(c.savingsPct)})`;
+
+        const matched = Array.isArray(d && d.triggers) ? d.triggers.filter((x) => x && x.matched === true).slice(0, 20) : [];
+        const chain = Array.isArray(d && d.fallbackChain) ? d.fallbackChain.slice(0, 5) : [];
+        const excluded = Array.isArray(d && d.excludedTiers) ? d.excludedTiers.slice(0, 5) : [];
+        const trace = Array.isArray(d && d.trace) ? d.trace.slice(0, 20) : [];
+        const lists = {
+          v190ExplainTriggers: matched.length
+            ? matched.map((x) => `<li><span class="v190-trigger">${esc(x.rule)}</span> — ${esc(x.detail)}</li>`).join('')
+            : '<li>No routing trigger matched.</li>',
+          v190ExplainChain: chain.length || excluded.length
+            ? chain.map((f) =>
+                `<li data-tier="${esc(tier(f && f.tier) || 'unknown')}"><strong>${esc(f && f.tierLabel)}</strong> · ${esc((f && f.provider) || '–')} / ${esc((f && f.model) || '–')}` +
+                ` <span class="v190-status-${esc(chainStatus(f && f.status))}">${esc(chainStatus(f && f.status))}</span> — ${esc(f && f.note)}</li>`
+              ).join('') +
+              excluded.map((e) => `<li data-tier="${esc(tier(e && e.tier) || 'unknown')}"><strong>${esc(e && e.tierLabel)}</strong> <span class="v190-status-excluded">excluded</span> — ${esc(e && e.reason)}</li>`).join('')
+            : '<li>No fallback chain returned.</li>',
+          v190ExplainTrace: trace.length
+            ? trace.map((s) => `<li><strong>${esc(s && s.title)}</strong> — ${esc(s && s.outcome)}. ${esc(s && s.detail)}</li>`).join('')
+            : '<li>No decision trace returned.</li>',
+        };
+        for (const [id, markup] of Object.entries(lists)) $(id).innerHTML = markup;
+        $('v190ExplainMeta').textContent = String((d && d.summary) || '');
+      }
+
+      async function loadExplain() {
+        const mine = ++seq;
+        const built = explainUrl();
+        if (built.error) {
+          showError(built.error);
+          $('v190ExplainMeta').textContent = 'Fix the highlighted input to explain the route.';
+          return;
+        }
+        const url = built.url;
+        $('v190ExplainMeta').textContent = 'Loading routing explanation...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return; // a newer request was made meanwhile
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          renderExplain(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            $('v190ExplainMeta').textContent = 'Unlock the board to see the routing explanation.';
+            return;
+          }
+          $('v190ExplainMeta').textContent = 'Routing explanation unavailable.';
+          showError(`Could not explain the route: ${err.message}`);
+        }
+      }
+
+      /* ---------------- Delegated listeners (no inline handlers) ---------------- */
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'explain-run') loadExplain();
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.changeAction === 'explain-input') loadExplain();
+      });
+
+      document.addEventListener('keydown', (event) => {
+        const el = event.target;
+        if (event.key !== 'Enter' || !el || !section.contains(el) || !el.dataset || el.dataset.changeAction !== 'explain-input') return;
+        event.preventDefault();
+        loadExplain();
+      });
+
+      loadExplain();
     })();
   </script>
 </body>
