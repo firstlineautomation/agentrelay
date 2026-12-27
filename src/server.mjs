@@ -19,6 +19,7 @@ import { buildPostureAudit, parseAuditQuery } from './audit.mjs';
 import { buildRoutingExplanation, parseExplainQuery } from './explain.mjs';
 import { exportBundle, formatBundleJson, parseBundleQuery } from './bundle.mjs';
 import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
+import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
 import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
@@ -858,6 +859,20 @@ export async function startServer({
         if (query.download) headers['Content-Disposition'] = `attachment; filename="agentrelay-policy-bundle-${bundle.checksum.value.slice(0, 12)}.json"`;
         res.writeHead(200, headers);
         res.end(formatBundleJson(bundle));
+        return;
+      }
+
+      // v2.1.0 — Active alerts & incident runbooks (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/alerts') {
+        let center;
+        try {
+          center = buildAlertCenter(hub, { ...parseAlertsQuery(url.searchParams), passwordEnabled: Boolean(authPassword), host, appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid alerts request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, center); // sendJson adds Cache-Control: no-store
         return;
       }
 

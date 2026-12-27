@@ -2,6 +2,31 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.1.0] — 2026-12-27 — Deterministic active alerts & incident runbook center, `agentrelay alerts`, `GET /api/alerts`, Active Alerts & Incident Runbooks card
+
+### Added
+- **Alert center** (`src/alert-center.mjs`). `buildAlertCenter(hub, { days, workspace, minSeverity, passwordEnabled, host, appVersion })` reads the existing engines read-only (pace forecast, spend digest, posture audit, cost matrix, budget status, workspace caps, live tier health) and hands them to the pure, deterministic `computeAlertCenter()`. It makes no network calls and no database writes.
+  - Triggers, one alert per distinct cause with a stable `id` of `<CODE>:<scope>`:
+    - `BUDGET_PROJECTED_BREACH` (CRITICAL, BUDGET): the pace forecast is `PROJECTED_BREACH`, or the daily / monthly / workspace Tier 2 cap is ≥ 90 % used
+    - `SECURITY_POSTURE_FAIL` (CRITICAL, SECURITY): one alert per posture audit check at FAIL
+    - `ERROR_RATE_SPIKE` (HIGH, RELIABILITY) and `SPEND_SPIKE` (HIGH, COST_DRIFT), from the digest. The spend-spike runbook names the top-cost non-local route.
+    - `LOCAL_TIER_OFFLINE_OR_DROP` (MEDIUM, LOCAL_OFFLOAD): every registered local Tier 1 AI is offline, or the digest reports `LOCAL_OFFLOAD_DROP`
+    - `LATENCY_DEGRADATION` (MEDIUM, RELIABILITY), from the digest's `LATENCY_SPIKE`
+    - `SECURITY_POSTURE_WARN` (INFO, SECURITY): one summary of every audit WARN
+  - Every alert carries `severity`, `category`, `title`, `summary`, `metricValue`, `threshold`, `unit`, `workspace`, `source` and a one-line **`runbookAction`**.
+  - Alerts are sorted by severity, then category, then id. Duplicates are collapsed, and the same inputs always give byte-identical output.
+  - The alert level is `CRITICAL` if any alert is CRITICAL, `DEGRADED` if any is HIGH / MEDIUM, `ADVISORY` if only INFO alerts are open, and `CLEAR` otherwise. It is computed over **all** alerts. `minSeverity` only filters the displayed list (`shownCount` / `hiddenCount`).
+  - Secrets: workspace names never enter ids (a 10-hex SHA-256 tag is used instead). Every string is scrubbed of API-key / bearer-token / AWS-key shaped substrings, and the Markdown / CSV renderers scrub again.
+  - Renderers: `formatAlertsMarkdown()` (incident queue + numbered runbooks, Markdown / HTML-escaped), `formatAlertsJson()` and `formatAlertsCsv()` (RFC 4180, formula-safe).
+- CLI `agentrelay alerts [--days 14] [--workspace <w>] [--min-severity info|medium|high|critical] [--json | --markdown | --csv] [--out file] [--fail-on high|critical]`. Markdown is the default. `--fail-on` exits with code **2** when any alert at or above that severity is open, even one hidden by `--min-severity`, so cron / CI can page on it. A bad, unknown, valueless or conflicting flag exits with code 1.
+- REST `GET /api/alerts` (read-only, behind the password and the loopback Host check, `nosniff`, `no-store`). Only `days` (2–90), `workspace` (≤ 128 printable characters) and `minSeverity` are accepted, once each. Anything else returns `400` without echoing the input.
+- **Active Alerts & Incident Runbooks dashboard card** (`#v210AlertsSection`, script `#v210AlertsPanelScript`). It has lookback and minimum-severity pickers, Refresh, an alert-level badge, per-severity counters and a priority table with the runbook action for each alert. Everything is wired with `addEventListener` inside the nonce'd script, with no `<form>`, `style=` or `on*=` attributes. Every value is HTML-escaped, and severities, categories and levels are allow-listed.
+- `test/alerts.test.mjs` (47 tests), including a headless `google-chrome` run that requires zero console errors, zero CSP violations, zero 404 responses, zero third-party requests and zero executed XSS.
+
+### Changed
+- Bare `agentrelay alerts` now prints the alert center. The budget webhook status that it used to print is still available as `agentrelay alerts status`. `alerts set` and `alerts clear` are unchanged.
+- Version bumped to **2.1.0** (`package.json`, `APP_VERSION`, MCP `serverInfo`). There are still zero runtime dependencies.
+
 ## [2.0.0] — 2026-12-27 — Secret-safe policy bundle export / diff, airgapped HTML executive report, Policy Bundle & Checksum card
 
 ### Added

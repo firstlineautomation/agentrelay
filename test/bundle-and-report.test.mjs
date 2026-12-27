@@ -1248,15 +1248,15 @@ test('v2.0.0 headless Chrome: airgapped HTML report renders with zero requests b
 /* 8. Release                                                                 */
 /* ========================================================================= */
 
-test('v2.0.0 release: version 2.0.0 everywhere, zero runtime dependencies, README + CHANGELOG document the milestone', () => {
+test('v2.0.0 release: version >= 2.0.0 everywhere, zero runtime dependencies, README + CHANGELOG document the milestone', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.0.0');
-  assert.equal(APP_VERSION, '2.0.0');
+  assert.ok(Number(pkg.version.split('.')[0]) >= 2, `version ${pkg.version} is at least 2.0.0`);
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.devDependencies ?? {}, {});
   const hub = createHub({ dbPath: ':memory:' });
   try {
-    assert.equal(handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }).result.serverInfo.version, '2.0.0');
+    assert.equal(handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }).result.serverInfo.version, pkg.version);
   } finally {
     hub.close();
   }

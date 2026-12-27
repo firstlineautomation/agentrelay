@@ -14,6 +14,7 @@ import { DEFAULT_OVERFLOW_BASE_URL, runRoutineCompletion } from '../src/provider
 import { startServer } from '../src/server.mjs';
 import { formatSimulationText } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
+import { alertsMeetFailOn, buildAlertCenter, formatAlertsCsv, formatAlertsJson, formatAlertsMarkdown, normalizeFailOn } from '../src/alert-center.mjs';
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
 import { buildPostureAudit, formatAuditCsv, formatAuditJson, formatAuditMarkdown } from '../src/audit.mjs';
 import { buildRoutingExplanation, formatExplainJson, formatExplainMarkdown } from '../src/explain.mjs';
@@ -157,7 +158,9 @@ Usage:
   agentrelay snapshot verify <file.json> [--json]    (digest, secrets & SSRF checks; exit 2 if invalid)
   agentrelay snapshot restore <file.json> [--dry-run] [--json]
   agentrelay verify-failover [--json]                (offline 3-tier failover check: no network, no DB; exit 2 on failure)
-  agentrelay alerts [status] [--json]                (budget alert webhook status; URL is always masked)
+  agentrelay alerts [--days 14] [--workspace <w>] [--min-severity info|medium|high|critical] [--json | --markdown | --csv]
+                    [--out file] [--fail-on high|critical]   (active alerts & incident runbooks; exit 2 on --fail-on match)
+  agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
 `);
@@ -1074,9 +1077,47 @@ async function main() {
         break;
       }
 
-      // v1.1.0 — SSRF-safe budget alert webhook
+      // v2.1.0 — active alerts & incident runbooks (bare `alerts`); v1.1.0 webhook subcommands stay as `alerts status|set|clear`
       case 'alerts': {
-        const sub = String(positional[0] || 'status').toLowerCase();
+        if (!positional.length) {
+          // read-only, no network; bad / unknown / conflicting flags exit 1; --fail-on exits 2 when matching alerts exist
+          const allowed = new Set(['days', 'workspace', 'min-severity', 'json', 'markdown', 'csv', 'out', 'fail-on', 'host', 'db']);
+          const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+          if (unknown.length) throw new Error(`Unknown flag(s) for alerts: ${unknown.map((f) => `--${f}`).join(', ')}`);
+          for (const name of ['days', 'workspace', 'min-severity', 'out', 'fail-on', 'host']) {
+            if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+          }
+          for (const name of ['json', 'markdown', 'csv']) {
+            if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+          }
+          const formats = ['json', 'csv', 'markdown'].filter((f) => flags[f]);
+          if (formats.length > 1) throw new Error('Choose only one of --json, --markdown or --csv');
+          const failOn = flags['fail-on'] === undefined ? null : normalizeFailOn(String(flags['fail-on']));
+          const alertHost = flags.host === undefined ? DEFAULT_HOST : String(flags.host).trim();
+          // eslint-disable-next-line no-control-regex
+          if (!alertHost || alertHost.length > 253 || /[\s\u0000-\u001f\u007f/?#@]/.test(alertHost)) {
+            throw new Error('--host must be a host name or IP address (max 253 characters)');
+          }
+          const center = buildAlertCenter(hub, {
+            days: flags.days,
+            workspace: flags.workspace,
+            minSeverity: flags['min-severity'],
+            host: alertHost,
+            passwordEnabled: Boolean(process.env.AGENTRELAY_PASSWORD),
+            appVersion: APP_VERSION,
+          });
+          const output = flags.json ? formatAlertsJson(center) : flags.csv ? formatAlertsCsv(center) : formatAlertsMarkdown(center);
+          if (typeof flags.out === 'string' && flags.out.trim()) {
+            const outPath = path.resolve(flags.out.trim());
+            fs.writeFileSync(outPath, output, 'utf8');
+            console.log(`Wrote ${outPath} (alert level ${center.alertLevel}, ${center.counts.total} alert(s))`);
+          } else {
+            process.stdout.write(output);
+          }
+          if (failOn && alertsMeetFailOn(center, failOn)) process.exitCode = 2;
+          break;
+        }
+        const sub = String(positional[0]).toLowerCase();
         let out;
         if (sub === 'status') {
           out = getAlertStatus(hub);
@@ -1092,7 +1133,7 @@ async function main() {
           if (!Object.keys(patch).length) throw new Error('Usage: agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable]');
           out = configureAlertWebhook(hub, patch);
         } else {
-          throw new Error('Usage: agentrelay alerts [status|set|clear] [--json]');
+          throw new Error('Usage: agentrelay alerts [--days N] [--min-severity <s>] [--fail-on high|critical] | agentrelay alerts <status|set|clear> [--json]');
         }
         if (flags.json) {
           console.log(JSON.stringify(out, null, 2));

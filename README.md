@@ -22,6 +22,21 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.1.0
+
+**Active alerts & incident runbooks.** One prioritized incident queue built from the engines AgentRelay already has. It still has **zero runtime dependencies** and keeps the strict per-request CSP nonce, the zero-CDN airgap dashboard, zero inline handlers and zero `style=` attributes.
+
+- **Deterministic alert center** (`src/alert-center.mjs`). It turns the pace forecast, spend digest, posture audit, cost matrix, budget caps and live Tier 1 health into a sorted list of alerts. Each alert has a severity, a category, a metric and threshold, and a one-line **runbook action**:
+  - **CRITICAL**: a projected budget breach or a Tier 2 / workspace cap ≥ 90 % used (`BUDGET_PROJECTED_BREACH`), or a failed security posture check (`SECURITY_POSTURE_FAIL`)
+  - **HIGH**: an error-rate spike (`ERROR_RATE_SPIKE`), or a spend spike (`SPEND_SPIKE`) whose runbook names the top-cost route
+  - **MEDIUM**: local Tier 1 offline or its share dropping (`LOCAL_TIER_OFFLINE_OR_DROP`), or a latency degradation (`LATENCY_DEGRADATION`)
+  - **INFO**: a summary of the posture checks at WARN (`SECURITY_POSTURE_WARN`)
+  - The overall level is `CLEAR`, `ADVISORY`, `DEGRADED` or `CRITICAL`. The same data always gives the same output, and secrets are never printed: workspace names are hashed in alert ids, and API-key shaped text is redacted everywhere.
+- **CLI:** `agentrelay alerts [--days 14] [--workspace <w>] [--min-severity info|medium|high|critical] [--json | --markdown | --csv] [--out file]`. For cron or CI monitoring, run `agentrelay alerts --fail-on high` (or `--fail-on critical`). It exits with code **2** when a matching alert is open. The webhook status that bare `agentrelay alerts` used to print is now `agentrelay alerts status`.
+- **REST:** read-only `GET /api/alerts?days=14&workspace=<w>&minSeverity=high`, behind the dashboard password and the loopback Host check. Out-of-bounds, unknown or repeated parameters return `400`.
+- **Active Alerts & Incident Runbooks dashboard card.** It has lookback and severity pickers, Refresh, an alert-level badge, severity counters and the incident queue with runbooks. It adds no `<form>`, `style=` or `on*=` attributes and HTML-escapes every value.
+- New `test/alerts.test.mjs` (47 tests) covers the clear state, every trigger and its threshold, ordering and determinism, `--min-severity`, `--fail-on` exit code 2, secret scrubbing, formula-safe CSV, HTTP bounds / auth / Host checks, the card in a `vm` sandbox, and a headless `google-chrome` run (zero console errors, CSP violations, 404s, third-party requests and XSS).
+
 ## What's new in v2.0.0
 
 A milestone release with **zero runtime dependencies**. It keeps every v1.0.2–v1.9.0 protection: the strict per-request CSP nonce, zero inline handlers, zero `style=` attributes, the zero-CDN airgap dashboard, the Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.
