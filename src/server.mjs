@@ -14,6 +14,7 @@ import { redactDoctorReport, runDoctor } from './doctor.mjs';
 import { configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './alerts.mjs';
 import { verifyFailoverChain } from './failover.mjs';
 import { APP_VERSION } from './hub.mjs';
+import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
 import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
 import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watchers.mjs';
@@ -772,6 +773,31 @@ export async function startServer({
           'Cache-Control': 'no-store',
         });
         res.end(csv);
+        return;
+      }
+
+      // v1.5.0 — Quota pace & burn-rate forecast (read-only JSON; auth-gated above; bounded query params → 400)
+      if (method === 'GET' && pathname === '/api/pace') {
+        const q = url.searchParams;
+        const param = (name) => q.get(name) ?? undefined;
+        let forecast;
+        try {
+          for (const name of ['days', 'hours', 'windowHours', 'budgetUsd', 'workspace']) {
+            if (q.getAll(name).length > 1) throw new Error(`${name} may only be given once`);
+          }
+          forecast = buildPaceForecast(hub, {
+            days: param('days'),
+            hours: param('hours'),
+            windowHours: param('windowHours'),
+            budgetUsd: param('budgetUsd'),
+            workspace: param('workspace'),
+          });
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, forecast); // sendJson adds Cache-Control: no-store
         return;
       }
 

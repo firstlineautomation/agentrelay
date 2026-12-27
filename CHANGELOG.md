@@ -2,6 +2,29 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [1.5.0] — 2026-12-26 — Quota pace & burn-rate forecaster, Quota Pace & Runway card, `agentrelay pace`
+
+### Added
+- **Quota pace & burn-rate forecaster** (`src/pace.mjs`). `buildPaceForecast(hub, { days, hours, windowHours, budgetUsd, workspace })` reads raw ledger rows through the new read-only `hub.getLedgerPaceRows()`. A raw `node:sqlite` handle also works. It hands the rows to the pure, deterministic `computePaceForecast()`, which returns:
+  - `velocity`: `$/hr`, `tokens/hr`, `requests/hr`, the last-5h rate and an acceleration ratio. The forecast rate is the higher of the lookback and last-5h rates.
+  - `projections`: spend, tokens and requests for `5h`, `24h`, `7d` and `30d`
+  - `budget`: spend in the rolling window, projected window spend, remaining budget, `% of budget`, `runwayHours` (`runwayUnbounded` at $0/hr) and `projectedBreach`
+  - `tierMix`: the local / overflow / cloud share of requests and of spend, plus tokens and the cloud baseline per tier
+  - `savings`: the 100%-cloud baseline, actual spend, dollars saved, savings %, the multiplier (baseline ÷ actual, or `multiplierUnbounded` when actual is $0) and the dollars saved by Tier 1
+  - `shiftScenarios`: +10% / +25% of requests moved from the paid tiers to free local Tier 1, priced at the blended paid cost per request. Each scenario has the new $/hr, window spend, runway, extra runway and 30-day savings.
+  - `status`: `UNDER_PACE` (no traffic, or under 75% of budget), `ON_PACE`, `ACCELERATING` (ratio ≥ 1.5 with ≥ 3 recent requests) or `PROJECTED_BREACH` (projected or actual window spend over budget), plus a one-line `advice`
+  - `workspaces`: every workspace in the lookback, for the dashboard picker, even when the forecast is filtered to one workspace
+- Renderers: `formatPaceMarkdown()` (Markdown and HTML characters in workspace names are escaped), `formatPaceJson()`, and `formatPaceCsv()` (formula-safe `metric,value` rows built on `src/csv.mjs`).
+- CLI `agentrelay pace [--days 7 | --hours N] [--window-hours 24] [--budget-usd N] [--workspace <w>] [--json | --markdown | --csv] [--out file]`. An invalid flag exits with code 1 and prints the validation message.
+- REST `GET /api/pace` (read-only, behind the password and the loopback Host check, `nosniff`, `no-store`). Query params: `days` 1–90, `hours` 1–2160, `windowHours` 1–720, `budgetUsd` 0–1,000,000, `workspace` up to 128 printable characters. A param that is out of range, malformed or repeated returns `400`.
+- **Quota Pace & Runway dashboard card** (`src/ui/index.html`, `#v150PaceSection`, script `#v150PacePanelScript`) with lookback, budget window, budget and workspace controls, a Refresh button, a KPI strip, a projections table and a shift-to-local scenarios table. Responses that arrive after a newer request are dropped, and a locked board (`401`) shows an unlock hint.
+
+### Security
+- The new controls use only `data-action` (`pace-refresh`) and `data-change-action` (`pace-lookback`, `pace-window`, `pace-budget`, `pace-workspace`), handled with `addEventListener` in the nonce'd panel script. The card adds no `<form>` (still 12) and there are still zero `on*=` attributes. Every value from the API goes through `esc()` before it reaches `innerHTML`, or is set with `textContent`. Option values are checked against allow-lists, the budget is checked against a regex, and the workspace is URL-encoded with `URLSearchParams`. The strict per-request CSP nonce, favicon, CSRF / Host / Origin checks, SSRF guards and webhook URL masking are unchanged.
+
+### Tests
+- Added `test/pace.test.mjs` (36 tests). It covers the forecaster math and edge cases, option bounds, the hub and raw-DB sources, truncation, the renderers (including Markdown escaping and CSV formula neutralization), the CLI, the REST contract (bounds, repeated params, auth, DNS-rebinding Host check, read-only), the card markup, CSP compliance, wiring and escaping in a `vm` sandbox, the served nonce, and a headless Chrome run with zero console errors, zero CSP violations and zero 404 responses.
+
 ## [1.4.0] — 2026-12-26 — Executive Savings Report dashboard card & one-click CSV export
 
 ### Added

@@ -1517,6 +1517,96 @@
         </div>
       </section>
 
+      <!-- v1.5.0 — Quota Pace & Runway card (GET /api/pace; delegated data-action / data-change-action only, no <form>) -->
+      <style>
+        .v150-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v150-controls select, .v150-controls input { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        #v150PaceBudget { width: 7.5rem; }
+        #v150PaceWorkspace { max-width: 14rem; }
+        .v150-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; margin-top: 0.75rem; }
+        .v150-advice { margin: 0.5rem 0 0; color: var(--ink-secondary); font-size: var(--text-sm); }
+      </style>
+      <section class="sheet" id="v150PaceSection" aria-labelledby="v150PaceHeading">
+        <div class="sheet-bar">
+          <h2 id="v150PaceHeading">Quota Pace &amp; Runway</h2>
+          <div class="inline-actions v150-controls">
+            <label class="v080-row" for="v150PaceDays">Lookback
+              <select id="v150PaceDays" data-change-action="pace-lookback">
+                <option value="1">Last 1 day</option>
+                <option value="7" selected>Last 7 days</option>
+                <option value="30">Last 30 days</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v150PaceWindow">Budget window
+              <select id="v150PaceWindow" data-change-action="pace-window">
+                <option value="5">5 hours</option>
+                <option value="24" selected>24 hours</option>
+                <option value="168">7 days</option>
+                <option value="720">30 days</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v150PaceBudget">Budget $
+              <input type="number" id="v150PaceBudget" min="0" max="1000000" step="0.01" placeholder="none" inputmode="decimal" data-change-action="pace-budget" />
+            </label>
+            <label class="v080-row" for="v150PaceWorkspace">Workspace
+              <select id="v150PaceWorkspace" data-change-action="pace-workspace">
+                <option value="all" selected>All workspaces</option>
+              </select>
+            </label>
+            <button type="button" class="btn-link" id="v150PaceRefreshBtn" data-action="pace-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          How fast you are spending, when the budget for this window runs out at the current pace, and how much extra runway you gain by sending more routine calls to free local Tier 1. Forecast = the higher of the lookback average and the last-5h rate.
+        </div>
+        <div class="v080-error hidden" id="v150PaceError" role="alert"></div>
+        <p class="v080-meta" id="v150PaceMeta" aria-live="polite">Loading quota pace...</p>
+        <div class="v140-kpis" id="v150PaceKpis">
+          <div class="v140-kpi"><span class="v140-kpi-label">Pace Status</span><span class="v140-kpi-value" id="v150KpiStatus"><span class="v080-pill">&ndash;</span></span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Burn Rate</span><span class="v140-kpi-value" id="v150KpiRate">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Projected Window Spend</span><span class="v140-kpi-value" id="v150KpiProjected">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Runway</span><span class="v140-kpi-value" id="v150KpiRunway">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Free Local Share</span><span class="v140-kpi-value" id="v150KpiLocal">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Savings Multiplier</span><span class="v140-kpi-value" id="v150KpiMultiplier">&ndash;</span></div>
+        </div>
+        <p class="v150-advice" id="v150PaceAdvice"></p>
+        <div class="v150-grid">
+          <div class="v070-table-wrap">
+            <table class="v070-table v140-table" id="v150PaceProjections">
+              <caption class="v090-sr-only">Projected spend at the current pace</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Horizon</th>
+                  <th scope="col" class="num">Spend</th>
+                  <th scope="col" class="num">Tokens</th>
+                  <th scope="col" class="num">Requests</th>
+                </tr>
+              </thead>
+              <tbody id="v150PaceProjectionRows">
+                <tr><td colspan="4">Loading projections...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="v070-table-wrap">
+            <table class="v070-table v140-table" id="v150PaceScenarios">
+              <caption class="v090-sr-only">Extra runway from shifting more routine calls to free local Tier 1</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Shift to Local</th>
+                  <th scope="col" class="num">Local Share</th>
+                  <th scope="col" class="num">Runway</th>
+                  <th scope="col" class="num">Extra Runway</th>
+                  <th scope="col" class="num">30d Saved</th>
+                </tr>
+              </thead>
+              <tbody id="v150PaceScenarioRows">
+                <tr><td colspan="5">Loading scenarios...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -5459,6 +5549,179 @@
       });
 
       setWindow($('v140ReportDays').value);
+    })();
+  </script>
+  <script id="v150PacePanelScript">
+    (() => {
+      const section = document.getElementById('v150PaceSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const ALLOWED_DAYS = ['1', '7', '30'];
+      const ALLOWED_WINDOWS = ['5', '24', '168', '720'];
+      const STATUS_CLASS = { UNDER_PACE: 'ok', ON_PACE: 'ok', ACCELERATING: 'warning', PROJECTED_BREACH: 'exceeded' };
+      const HORIZONS = ['5h', '24h', '7d', '30d'];
+      const MAX_WORKSPACE = 128;
+      const state = { days: '7', windowHours: '24', budgetUsd: '', workspace: 'all' };
+      let seq = 0;
+
+      const usd = (n) => {
+        const v = Number(n) || 0;
+        return `${v < 0 ? '-' : ''}$${Math.abs(v).toFixed(4)}`;
+      };
+      const pct = (n) => `${(Number(n) || 0).toFixed(2)}%`;
+      const int = (n) => String(Math.max(0, Math.trunc(Number(n) || 0)));
+      const num2 = (n) => (Number(n) || 0).toFixed(2);
+      const hours = (h, unbounded) => (unbounded ? 'Unlimited' : h === null || h === undefined ? 'n/a' : `${num2(h)} h`);
+
+      function showError(message) {
+        const box = $('v150PaceError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      const pick = (value, allowed, fallback) => {
+        const v = String(value ?? '').trim();
+        return allowed.includes(v) ? v : fallback;
+      };
+
+      function normalizeBudget(value) {
+        const v = String(value ?? '').trim();
+        if (!v) return '';
+        if (!/^\d{1,7}(\.\d{1,6})?$/.test(v) || Number(v) > 1000000) return null;
+        return String(Number(v));
+      }
+
+      function normalizeWorkspace(value) {
+        const v = String(value ?? '').trim();
+        if (!v || v.length > MAX_WORKSPACE || /[\u0000-\u001f\u007f]/.test(v)) return 'all';
+        return v;
+      }
+
+      function paceUrl() {
+        const params = new URLSearchParams({ days: state.days, windowHours: state.windowHours });
+        if (state.budgetUsd !== '') params.set('budgetUsd', state.budgetUsd);
+        if (state.workspace !== 'all') params.set('workspace', state.workspace);
+        return `/api/pace?${params.toString()}`;
+      }
+
+      function renderWorkspaces(list) {
+        const names = Array.isArray(list) ? list.map(String).filter((w) => w && w.length <= MAX_WORKSPACE) : [];
+        if (state.workspace !== 'all' && !names.includes(state.workspace)) names.push(state.workspace);
+        const select = $('v150PaceWorkspace');
+        select.innerHTML = ['<option value="all">All workspaces</option>']
+          .concat(names.map((w) => `<option value="${esc(w)}">${esc(w)}</option>`))
+          .join('');
+        select.value = state.workspace;
+      }
+
+      function renderPace(f) {
+        const v = (f && f.velocity) || {};
+        const b = (f && f.budget) || {};
+        const s = (f && f.savings) || {};
+        const mix = (f && f.tierMix) || {};
+        const status = String((f && f.status) || 'UNKNOWN');
+        const cls = STATUS_CLASS[status] || '';
+        $('v150KpiStatus').innerHTML = `<span class="v080-pill ${cls}" data-v150-status="${esc(status)}">${esc(status.replace(/_/g, ' '))}</span>`;
+        $('v150KpiRate').textContent = `${usd(v.forecastUsdPerHour)}/hr`;
+        $('v150KpiProjected').textContent =
+          b.budgetUsd === null || b.budgetUsd === undefined ? usd(b.projectedWindowSpendUsd) : `${usd(b.projectedWindowSpendUsd)} / ${usd(b.budgetUsd)}`;
+        $('v150KpiRunway').textContent = hours(b.runwayHours, b.runwayUnbounded);
+        $('v150KpiLocal').textContent = pct(mix.local && mix.local.requestPct);
+        $('v150KpiMultiplier').textContent = s.multiplierUnbounded ? 'Unbounded' : s.multiplier === null || s.multiplier === undefined ? 'n/a' : `${num2(s.multiplier)}×`;
+        $('v150PaceAdvice').textContent = String((f && f.advice) || '');
+        const projections = (f && f.projections) || {};
+        $('v150PaceProjectionRows').innerHTML = HORIZONS.map((h) => {
+          const p = projections[h] || {};
+          return `<tr data-horizon="${esc(h)}"><td>${esc(h)}</td><td class="num">${esc(usd(p.spendUsd))}</td><td class="num">${esc(int(p.tokens))}</td><td class="num">${esc(num2(p.requests))}</td></tr>`;
+        }).join('');
+        const scenarios = Array.isArray(f && f.shiftScenarios) ? f.shiftScenarios : [];
+        $('v150PaceScenarioRows').innerHTML = scenarios.length
+          ? scenarios.map((x) => {
+              const extra = x.extraRunwayUnbounded ? 'Unlimited' : x.extraRunwayHours === null || x.extraRunwayHours === undefined ? 'n/a' : `+${num2(x.extraRunwayHours)} h`;
+              return `<tr data-shift="${esc(int(x.shiftPct))}"><td>+${esc(int(x.shiftPct))}%</td><td class="num">${esc(pct(x.localPctAfter))}</td>` +
+                `<td class="num">${esc(hours(x.runwayHours, x.runwayUnbounded))}</td><td class="num">${esc(extra)}</td><td class="num">${esc(usd(x.projected30dSavedUsd))}</td></tr>`;
+            }).join('')
+          : '<tr><td colspan="5">No scenarios.</td></tr>';
+        renderWorkspaces(f && f.workspaces);
+        const totals = (f && f.totals) || {};
+        $('v150PaceMeta').textContent =
+          `Last ${int(f && f.lookbackHours)}h · ${int(totals.requests)} request(s) · ${int(v.tokensPerHour)} tokens/hr · ${num2(v.requestsPerHour)} requests/hr · window ${int(b.windowHours)}h · workspace ${String((f && f.workspace) || 'all')}.`;
+      }
+
+      async function loadPace() {
+        const mine = ++seq;
+        const url = paceUrl();
+        $('v150PaceMeta').textContent = 'Loading quota pace...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return; // a newer request was made meanwhile
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          renderPace(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            $('v150PaceMeta').textContent = 'Unlock the board to see quota pace.';
+            return;
+          }
+          $('v150PaceMeta').textContent = 'Quota pace unavailable.';
+          showError(`Could not load quota pace: ${err.message}`);
+        }
+      }
+
+      function applyControl(action, el) {
+        if (action === 'pace-lookback') {
+          state.days = pick(el.value, ALLOWED_DAYS, '7');
+          el.value = state.days;
+        } else if (action === 'pace-window') {
+          state.windowHours = pick(el.value, ALLOWED_WINDOWS, '24');
+          el.value = state.windowHours;
+        } else if (action === 'pace-budget') {
+          const budget = normalizeBudget(el.value);
+          if (budget === null) {
+            showError('Budget must be a number between 0 and 1000000.');
+            return;
+          }
+          state.budgetUsd = budget;
+          el.value = budget;
+        } else if (action === 'pace-workspace') {
+          state.workspace = normalizeWorkspace(el.value);
+        } else {
+          return;
+        }
+        loadPace();
+      }
+
+      /* ---------------- Delegated listeners (no inline handlers) ---------------- */
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'pace-refresh') loadPace();
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'pace-lookback' || action === 'pace-window' || action === 'pace-budget' || action === 'pace-workspace') applyControl(action, el);
+      });
+
+      loadPace();
     })();
   </script>
 </body>

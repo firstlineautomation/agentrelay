@@ -22,6 +22,22 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.5.0
+
+A forecasting release with **zero runtime dependencies** that keeps every v1.0.2–v1.4.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, masked webhook URLs and formula-safe CSV.
+
+- **Quota pace & burn-rate forecaster** (`src/pace.mjs`). It reads the savings ledger for a lookback window (default the last 7 days) and works out:
+  - spend velocity in `$/hr`, `tokens/hr` and `requests/hr`, comparing the lookback average with the last 5 hours. The forecast uses the higher of the two, so a burst is assumed to keep going.
+  - projected spend for the next `5h`, `24h`, `7d` and `30d`
+  - for an optional budget over a rolling window (default 24 hours): spend so far, projected spend, the remaining budget, and `runwayHours`, the hours until the budget runs out. Runway is unlimited when everything runs on free local Tier 1.
+  - the tier mix: free local Tier 1 vs. low-cost overflow Tier 2 vs. primary cloud Tier 3, by requests and by spend
+  - a status: `UNDER_PACE`, `ON_PACE`, `ACCELERATING` (the last 5 hours run at 1.5× the average or more, with at least 3 requests) or `PROJECTED_BREACH`
+  - **local-offload savings**: the dollars saved compared with running every call on the primary cloud tier, a savings multiplier (baseline ÷ actual), and what-if scenarios that move **+10% / +25%** more calls from the paid tiers to free local Tier 1. Each scenario shows the new burn rate, the runway, the **extra runway gained** and the 30-day savings.
+- **CLI:** `agentrelay pace [--days 7 | --hours N] [--window-hours 24] [--budget-usd N] [--workspace <w>] [--json | --markdown | --csv] [--out file]`. Markdown is the default output. The CSV is formula-safe.
+- **REST:** read-only `GET /api/pace?days=&hours=&windowHours=&budgetUsd=&workspace=` returns the JSON forecast. Every parameter is bounded: `days` 1–90, `hours` 1–2160, `windowHours` 1–720, `budgetUsd` 0–1,000,000, and `workspace` up to 128 printable characters. A parameter that is out of range, malformed or repeated returns `400`. The route sits behind the dashboard password and the loopback Host check.
+- **Quota Pace & Runway dashboard card** (`#v150PaceSection`). It has lookback (1 / 7 / 30 days), budget window (5h / 24h / 7d / 30d), budget and workspace pickers and a **Refresh** button. It shows a KPI strip (status, burn rate, projected window spend, runway, free local share, savings multiplier), a projections table and the +10% / +25% shift-to-local table. Every control is wired with `addEventListener` inside the nonce'd `#v150PacePanelScript`. The card adds no `<form>` and no `on*=` attributes, and HTML-escapes every value it renders.
+- New `test/pace.test.mjs` (36 tests) covers the forecaster math (empty ledger, steady and bursty traffic, the noise guard, projected and actual breaches, $0 local-only runway, the tier mix, the savings multiplier, shift scenarios, multi-workspace filtering and determinism), the hub and raw-SQLite sources, the Markdown / JSON / CSV renderers, the CLI, the API's bounds, auth and Host checks, and the card's markup, CSP compliance, escaping and wiring. It ends with a headless Chrome run that requires zero console errors, zero CSP violations and zero 404 responses.
+
 ## What's new in v1.4.0
 
 A dashboard release with **zero runtime dependencies** that keeps every v1.0.2–v1.3.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, and masked webhook URLs.
@@ -384,6 +400,10 @@ agentrelay snapshot export --out agentrelay-snapshot.json
 agentrelay snapshot verify agentrelay-snapshot.json
 agentrelay snapshot restore agentrelay-snapshot.json --dry-run
 
+# v1.5.0: quota pace & burn-rate forecast (runway, projections, tier mix, +10% / +25% local-offload what-ifs)
+agentrelay pace --budget-usd 5 --window-hours 24
+agentrelay pace --days 30 --workspace client-a --json
+
 # Auto-generate coordination rule files for Antigravity, Claude Code, Cursor & Codex
 node bin/agentrelay.mjs init --dir . --workspace myapp
 
@@ -426,6 +446,7 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET / POST /api/budget` | Budget guardrails: caps, alert threshold, `autoDowngradeToLocal`, and live `ok`/`warning`/`exceeded` status (v0.8.0) |
 | `GET /api/ledger/export.csv?days=&workspace=` | Formula-safe RFC 4180 CSV download of the savings & spend ledger (v0.8.0) |
 | `GET /api/report?days=30`, `GET /api/report/export.csv?days=30` | Executive multi-workspace savings report as JSON or a formula-safe CSV download; `days` 1–365 (v1.3.0) |
+| `GET /api/pace?days=7&windowHours=24&budgetUsd=&workspace=` | Quota pace & burn-rate forecast: $/hr, tokens/hr, requests/hr, 5h / 24h / 7d / 30d projections, runway, tier mix, local-offload savings and +10% / +25% shift scenarios; bounded params, `400` if invalid (v1.5.0) |
 | `GET /api/workspaces/policies`, `GET /api/workspaces/report?workspace=` | Per-workspace policies and month-to-date spend / tier split / limit report (v0.9.0) |
 | `POST /api/workspaces/policy` | Set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0) |
 | `GET /api/doctor` | Read-only diagnostics; details hidden unless logged in (v0.9.0) |

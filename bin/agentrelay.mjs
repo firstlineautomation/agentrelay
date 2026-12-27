@@ -15,6 +15,7 @@ import { startServer } from '../src/server.mjs';
 import { formatSimulationText } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
+import { buildPaceForecast, formatPaceCsv, formatPaceJson, formatPaceMarkdown } from '../src/pace.mjs';
 import { buildExecutiveReport, normalizeReportFormat, renderExecutiveReport } from '../src/report.mjs';
 import { exportConfigSnapshot, restoreConfigSnapshot, verifyConfigSnapshot } from '../src/snapshot.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
@@ -112,6 +113,8 @@ Usage:
   agentrelay report --format text|json|csv [--days 30] [--out file]
                     (executive multi-workspace savings report; days 1-365; CSV is formula-safe)
   agentrelay report [--days 30] [--workspace <w>] [--markdown | --json] [--out file]   (legacy per-tier cost & savings)
+  agentrelay pace [--days 7 | --hours N] [--window-hours 24] [--budget-usd N] [--workspace <w>] [--json | --markdown | --csv] [--out file]
+                  (quota pace & burn-rate forecast: $/hr, projections, runway, tier mix, local-offload savings)
   agentrelay zdr [status | on | off | clear] [--agent <id>] [--tiers overflow,cloud]     (OpenRouter Zero Data Retention guard)
   agentrelay cold-start [status | on | off | reset] [--endpoint /v1/responses] [--payload '{"input":"ping"}']
                         [--statuses 400] [--patterns "re1;re2"] [--empty-body true|false] [--timeout <ms>]
@@ -675,6 +678,27 @@ async function main() {
           for (const r of summary.recent) {
             console.log(`  - ${r.createdAt.slice(0, 16).replace('T', ' ')} [${r.tier}] ${r.provider} (${r.taskType}) cost ${usd(r.actualCostUsd)} saved ${usd(r.savedUsd)}`);
           }
+        }
+        break;
+      }
+
+      case 'pace': {
+        // v1.5.0 — quota pace & burn-rate forecaster (read-only); bad flags exit 1 with the validation message
+        const flagValue = (name) => (flags[name] === true ? '' : flags[name]);
+        const forecast = buildPaceForecast(hub, {
+          days: flagValue('days'),
+          hours: flagValue('hours'),
+          windowHours: flagValue('window-hours') ?? flagValue('windowHours'),
+          budgetUsd: flagValue('budget-usd') ?? flagValue('budgetUsd'),
+          workspace: flagValue('workspace'),
+        });
+        const output = flags.json ? formatPaceJson(forecast) : flags.csv ? formatPaceCsv(forecast) : formatPaceMarkdown(forecast);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, output, 'utf8');
+          console.log(`Wrote ${outPath}`);
+        } else {
+          process.stdout.write(output);
         }
         break;
       }

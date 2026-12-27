@@ -41,7 +41,7 @@ import {
 } from './providers.mjs';
 import { DEFAULT_ALERT_WEBHOOK, maskWebhookUrl, normalizeAlertWebhookConfig } from './alerts.mjs';
 
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -3188,6 +3188,42 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
   }
 
   /**
+   * v1.5.0 — Raw ledger entries for the quota pace forecaster (src/pace.mjs), oldest-first.
+   * Read-only; `hours` is clamped to 1..2160 and at most `limit` (newest) rows are returned.
+   */
+  function getLedgerPaceRows({ hours = 168, limit = 250000 } = {}) {
+    const span = Math.max(1, Math.min(2160, Math.floor(Number(hours) || 168)));
+    const cap = Math.max(1, Math.min(250000, Math.floor(Number(limit) || 250000)));
+    const nowMs = now();
+    const rows = db
+      .prepare(
+        `SELECT workspace, tier, input_tokens_est, output_tokens_est, actual_cost_usd, estimated_cloud_cost_usd, created_at
+         FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+         ORDER BY created_at DESC, id DESC LIMIT ?`
+      )
+      .all(nowIso(nowMs - span * 3600000), nowIso(nowMs), cap + 1);
+    const truncated = rows.length > cap;
+    return {
+      hours: span,
+      nowMs,
+      generatedAt: nowIso(nowMs),
+      truncated,
+      rows: rows
+        .slice(0, cap)
+        .reverse()
+        .map((r) => ({
+          workspace: r.workspace,
+          tier: r.tier,
+          inputTokens: Number(r.input_tokens_est || 0),
+          outputTokens: Number(r.output_tokens_est || 0),
+          actualCostUsd: Number(r.actual_cost_usd || 0),
+          estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+          createdAt: r.created_at,
+        })),
+    };
+  }
+
+  /**
    * v0.8.0 — Formula-safe RFC 4180 CSV export of the savings & spend ledger.
    * `days` omitted / 0 = all time. Rows are oldest-first and capped at 100k.
    */
@@ -4042,6 +4078,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getSavingsSummary,
     // v1.3.0
     getLedgerRollup,
+    // v1.5.0
+    getLedgerPaceRows,
     exportConfig,
     importConfig,
     // v0.6.0
