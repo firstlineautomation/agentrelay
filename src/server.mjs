@@ -14,6 +14,7 @@ import { redactDoctorReport, runDoctor } from './doctor.mjs';
 import { configureAlertWebhook, dispatchBudgetAlert, getAlertStatus } from './alerts.mjs';
 import { verifyFailoverChain } from './failover.mjs';
 import { APP_VERSION } from './hub.mjs';
+import { buildCompareMatrix, parseCompareQuery } from './compare.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
 import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
@@ -798,6 +799,20 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, forecast); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v1.6.0 — Model cost & latency matrix (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/compare') {
+        let matrix;
+        try {
+          matrix = buildCompareMatrix(hub, parseCompareQuery(url.searchParams));
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, matrix); // sendJson adds Cache-Control: no-store
         return;
       }
 

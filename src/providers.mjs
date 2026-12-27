@@ -620,6 +620,7 @@ export async function runRoutineCompletion({
       temperature,
       ...(stop ? { stop } : {}),
     });
+    const localStarted = Date.now();
     try {
       const result = await withColdStartRetry({
         policy: csPolicy,
@@ -643,6 +644,8 @@ export async function runRoutineCompletion({
             provider: local.agentId ? undefined : 'local',
             inputChars: prompt.length,
             outputChars: text.length,
+            model: local.model || undefined,
+            latencyMs: Date.now() - localStarted,
             notes: coldStart.recovered ? 'local cold-start recovered after 1 wake-up' : '',
           });
           return { ok: true, tier: 'local', text, failover: false, failoverReason: '', coldStart, zdr: null, ledgerEntry };
@@ -680,6 +683,7 @@ export async function runRoutineCompletion({
     if (wsGuard?.policy?.configured && wsGuard.policy.requireZdr && !decision.deny) {
       decision = { deny: true, source: 'workspace', zdrRoute: true };
     }
+    const overflowStarted = Date.now();
     const res = await callOverflowProvider({
       fetchImpl,
       baseUrl: overflow.baseUrl,
@@ -699,6 +703,9 @@ export async function runRoutineCompletion({
       ...(res.usage.inputTokens ? { inputTokensEst: res.usage.inputTokens } : { inputChars: prompt.length }),
       ...(res.usage.outputTokens ? { outputTokensEst: res.usage.outputTokens } : { outputChars: res.text.length }),
       ...(res.usage.costUsd !== null ? { actualCostUsd: res.usage.costUsd } : {}),
+      model: overflow.model,
+      latencyMs: Date.now() - overflowStarted,
+      fallback: true,
       notes: `failover from local: ${localError}`.slice(0, 500),
     });
     return {

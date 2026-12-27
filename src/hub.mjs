@@ -41,7 +41,7 @@ import {
 } from './providers.mjs';
 import { DEFAULT_ALERT_WEBHOOK, maskWebhookUrl, normalizeAlertWebhookConfig } from './alerts.mjs';
 
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.6.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -2985,7 +2985,31 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
       savedUsd: round6(row.saved_usd),
       notes: row.notes || '',
       createdAt: row.created_at,
+      // v1.6.0 — comparator fields (older rows: model '', latency null, status 'ok', fallback false)
+      model: row.model || '',
+      latencyMs: row.latency_ms === null || row.latency_ms === undefined ? null : Number(row.latency_ms),
+      status: row.status === 'error' ? 'error' : 'ok',
+      fallback: Boolean(row.fallback),
     };
+  }
+
+  /** v1.6.0 — ledger outcome: status 'ok' | 'error' (or success: boolean). */
+  function normalizeLedgerStatus(status, success) {
+    if (status !== undefined && status !== null && status !== '') {
+      const s = String(status).trim().toLowerCase();
+      if (s === 'ok' || s === 'success') return 'ok';
+      if (s === 'error' || s === 'failed' || s === 'failure') return 'error';
+      throw new Error("status must be 'ok' or 'error'");
+    }
+    if (success === false || success === 'false') return 'error';
+    return 'ok';
+  }
+
+  function normalizeLatencyMs(value) {
+    if (value === undefined || value === null || value === '') return null;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0 || n > 86400000) throw new Error('latencyMs must be a number between 0 and 86400000');
+    return Math.round(n * 1000) / 1000;
   }
 
   function nonNegativeOrUndefined(value, label) {
@@ -3008,6 +3032,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     estimatedCloudCostUsd,
     workspace,
     notes = '',
+    model,
+    latencyMs,
+    status,
+    success,
+    fallback = false,
   } = {}) {
     const agentRow = agentId ? db.prepare('SELECT * FROM agents WHERE id = ?').get(String(agentId).trim()) : null;
     const agent = agentRow ? formatAgent(agentRow) : null;
@@ -3046,13 +3075,19 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const ws = normalizeWorkspace(workspace || agent?.workspace);
     const resolvedProvider = String(provider || agent?.provider || agentId || resolvedTier).trim().slice(0, 120);
     const ts = nowIso(now());
+    // v1.6.0 — comparator fields
+    const resolvedModel = String(model || agent?.modelId || '').trim().slice(0, 160);
+    const resolvedLatency = normalizeLatencyMs(latencyMs);
+    const resolvedStatus = normalizeLedgerStatus(status, success);
+    const resolvedFallback = fallback === true || fallback === 'true' || fallback === 1 ? 1 : 0;
 
     const info = db
       .prepare(
         `INSERT INTO savings_ledger (
            workspace, agent_id, provider, tier, task_type, input_tokens_est, output_tokens_est,
-           actual_cost_usd, estimated_cloud_cost_usd, saved_usd, notes, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           actual_cost_usd, estimated_cloud_cost_usd, saved_usd, notes, created_at,
+           model, latency_ms, status, fallback
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         ws,
@@ -3066,7 +3101,11 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         round6(cloudEst),
         saved,
         String(notes || '').slice(0, 500),
-        ts
+        ts,
+        resolvedModel,
+        resolvedLatency,
+        resolvedStatus,
+        resolvedFallback
       );
 
     const entry = formatLedgerRow(db.prepare('SELECT * FROM savings_ledger WHERE id = ?').get(Number(info.lastInsertRowid)));
@@ -3218,6 +3257,49 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
           outputTokens: Number(r.output_tokens_est || 0),
           actualCostUsd: Number(r.actual_cost_usd || 0),
           estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+          createdAt: r.created_at,
+        })),
+    };
+  }
+
+  /**
+   * v1.6.0 — Raw ledger entries for the model cost & latency comparator (src/compare.mjs), oldest-first.
+   * Read-only; `days` is clamped to 1..3650 and at most `limit` (newest) rows are returned.
+   */
+  function getLedgerCompareRows({ days = 30, limit = 250000 } = {}) {
+    const span = Math.max(1, Math.min(3650, Math.floor(Number(days) || 30)));
+    const cap = Math.max(1, Math.min(250000, Math.floor(Number(limit) || 250000)));
+    const nowMs = now();
+    const rows = db
+      .prepare(
+        `SELECT workspace, tier, provider, model, input_tokens_est, output_tokens_est, actual_cost_usd,
+                estimated_cloud_cost_usd, latency_ms, status, fallback, created_at
+         FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+         ORDER BY created_at DESC, id DESC LIMIT ?`
+      )
+      .all(nowIso(nowMs - span * 86400000), nowIso(nowMs), cap + 1);
+    const truncated = rows.length > cap;
+    return {
+      days: span,
+      nowMs,
+      generatedAt: nowIso(nowMs),
+      truncated,
+      pricing: getBudget(),
+      rows: rows
+        .slice(0, cap)
+        .reverse()
+        .map((r) => ({
+          workspace: r.workspace,
+          tier: r.tier,
+          provider: r.provider,
+          model: r.model,
+          inputTokens: Number(r.input_tokens_est || 0),
+          outputTokens: Number(r.output_tokens_est || 0),
+          actualCostUsd: Number(r.actual_cost_usd || 0),
+          estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+          latencyMs: r.latency_ms === null || r.latency_ms === undefined ? null : Number(r.latency_ms),
+          status: r.status,
+          fallback: Boolean(r.fallback),
           createdAt: r.created_at,
         })),
     };
@@ -4080,6 +4162,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getLedgerRollup,
     // v1.5.0
     getLedgerPaceRows,
+    getLedgerCompareRows,
     exportConfig,
     importConfig,
     // v0.6.0

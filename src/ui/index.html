@@ -1607,6 +1607,99 @@
         </div>
       </section>
 
+      <!-- v1.6.0 — Model Cost & Latency Matrix card (GET /api/compare; delegated data-action / data-change-action only, no <form>) -->
+      <style>
+        .v160-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v160-controls select { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        #v160CompareWorkspace { max-width: 14rem; }
+        .v160-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; }
+        .v160-sort[aria-pressed="true"] { font-weight: 700; text-decoration: underline; }
+        .v160-sort[aria-pressed="true"]::after { content: " \25BC"; font-size: 0.7em; }
+        .v160-model { font-family: var(--font-mono); font-size: 0.8rem; }
+        .v160-neg { color: var(--ink-secondary); }
+      </style>
+      <section class="sheet" id="v160CompareSection" aria-labelledby="v160CompareHeading">
+        <div class="sheet-bar">
+          <h2 id="v160CompareHeading">Model Cost &amp; Latency Matrix</h2>
+          <div class="inline-actions v160-controls">
+            <label class="v080-row" for="v160CompareDays">Lookback
+              <select id="v160CompareDays" data-change-action="compare-days">
+                <option value="7">Last 7 days</option>
+                <option value="30" selected>Last 30 days</option>
+                <option value="90">Last 90 days</option>
+                <option value="365">Last 365 days</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v160CompareWorkspace">Workspace
+              <select id="v160CompareWorkspace" data-change-action="compare-workspace">
+                <option value="all" selected>All workspaces</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v160CompareSort">Sort by
+              <select id="v160CompareSort" data-change-action="compare-sort-select">
+                <option value="cost" selected>Highest cost</option>
+                <option value="requests">Most requests</option>
+                <option value="p95">Slowest p95</option>
+                <option value="savings">Biggest savings</option>
+              </select>
+            </label>
+            <button type="button" class="btn-link" id="v160CompareRefreshBtn" data-action="compare-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Every tier, provider and model side by side: requests, success rate, fallbacks, cost per request and per 1M tokens, and p50 / p95 latency. What-if replay = what the same requests would have cost on one tier or model; savings = replay cost minus what you actually spent.
+        </div>
+        <div class="v080-error hidden" id="v160CompareError" role="alert"></div>
+        <p class="v080-meta" id="v160CompareMeta" aria-live="polite">Loading cost &amp; latency matrix...</p>
+        <div class="v140-kpis" id="v160CompareKpis">
+          <div class="v140-kpi"><span class="v140-kpi-label">Requests</span><span class="v140-kpi-value" id="v160KpiRequests">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Actual Cost</span><span class="v140-kpi-value" id="v160KpiCost">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Success Rate</span><span class="v140-kpi-value" id="v160KpiSuccess">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">p95 Latency</span><span class="v140-kpi-value" id="v160KpiP95">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Saved vs Cloud</span><span class="v140-kpi-value" id="v160KpiSaved">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Cheapest Replay</span><span class="v140-kpi-value" id="v160KpiCheapest">&ndash;</span></div>
+        </div>
+        <div class="v070-table-wrap">
+          <table class="v070-table v140-table" id="v160CompareTable">
+            <caption class="v090-sr-only">Cost and latency per tier, provider and model</caption>
+            <thead>
+              <tr>
+                <th scope="col">Tier</th>
+                <th scope="col">Provider / Model</th>
+                <th scope="col" class="num" data-sort-col="requests"><button type="button" class="v160-sort" data-action="compare-sort" data-sort="requests" aria-pressed="false">Requests</button></th>
+                <th scope="col" class="num">Success</th>
+                <th scope="col" class="num">Fallbacks</th>
+                <th scope="col" class="num" data-sort-col="cost"><button type="button" class="v160-sort" data-action="compare-sort" data-sort="cost" aria-pressed="true">Cost</button></th>
+                <th scope="col" class="num">$/1M Tokens</th>
+                <th scope="col" class="num">p50</th>
+                <th scope="col" class="num" data-sort-col="p95"><button type="button" class="v160-sort" data-action="compare-sort" data-sort="p95" aria-pressed="false">p95</button></th>
+                <th scope="col" class="num" data-sort-col="savings"><button type="button" class="v160-sort" data-action="compare-sort" data-sort="savings" aria-pressed="false">Savings</button></th>
+              </tr>
+            </thead>
+            <tbody id="v160CompareRows">
+              <tr><td colspan="10">Loading matrix...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="v070-table-wrap">
+          <table class="v070-table v140-table" id="v160CompareWhatIf">
+            <caption class="v090-sr-only">What-if replay: every request in the window sent to one tier or model</caption>
+            <thead>
+              <tr>
+                <th scope="col">What-if Scenario</th>
+                <th scope="col">Rate Source</th>
+                <th scope="col" class="num">Replay Cost</th>
+                <th scope="col" class="num">Savings</th>
+                <th scope="col" class="num">Savings %</th>
+              </tr>
+            </thead>
+            <tbody id="v160CompareWhatIfRows">
+              <tr><td colspan="5">Loading what-if replay...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -5722,6 +5815,184 @@
       });
 
       loadPace();
+    })();
+  </script>
+  <script id="v160ComparePanelScript">
+    (() => {
+      const section = document.getElementById('v160CompareSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const ALLOWED_DAYS = ['7', '30', '90', '365'];
+      const ALLOWED_SORTS = ['cost', 'requests', 'p95', 'savings'];
+      const TIER_NAMES = { local: 'Tier 1 local', overflow: 'Tier 2 overflow', cloud: 'Tier 3 cloud' };
+      const MAX_WORKSPACE = 128;
+      const state = { days: '30', workspace: 'all', sort: 'cost' };
+      let seq = 0;
+
+      const usd = (n) => {
+        const v = Number(n) || 0;
+        return `${v < 0 ? '-' : ''}$${Math.abs(v).toFixed(4)}`;
+      };
+      const pct = (n) => `${(Number(n) || 0).toFixed(2)}%`;
+      const int = (n) => String(Math.max(0, Math.trunc(Number(n) || 0)));
+      const ms = (n) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? 'n/a' : `${Math.round(Number(n))} ms`);
+      const tierName = (t) => TIER_NAMES[t] || 'Unknown tier';
+      const signCls = (n) => ((Number(n) || 0) < 0 ? 'num v160-neg' : 'num');
+
+      function showError(message) {
+        const box = $('v160CompareError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      const pick = (value, allowed, fallback) => {
+        const v = String(value ?? '').trim();
+        return allowed.includes(v) ? v : fallback;
+      };
+
+      function normalizeWorkspace(value) {
+        const v = String(value ?? '').trim();
+        if (!v || v.length > MAX_WORKSPACE || /[\u0000-\u001f\u007f]/.test(v)) return 'all';
+        return v;
+      }
+
+      function compareUrl() {
+        const params = new URLSearchParams({ days: state.days, sort: state.sort });
+        if (state.workspace !== 'all') params.set('workspace', state.workspace);
+        return `/api/compare?${params.toString()}`;
+      }
+
+      function syncSortControls() {
+        $('v160CompareSort').value = state.sort;
+        for (const btn of section.querySelectorAll('[data-action="compare-sort"]')) {
+          const on = btn.dataset.sort === state.sort;
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+          const th = btn.closest('th');
+          if (th) {
+            if (on) th.setAttribute('aria-sort', 'descending');
+            else th.removeAttribute('aria-sort');
+          }
+        }
+      }
+
+      function renderWorkspaces(list) {
+        const names = Array.isArray(list) ? list.map(String).filter((w) => w && w.length <= MAX_WORKSPACE) : [];
+        if (state.workspace !== 'all' && !names.includes(state.workspace)) names.push(state.workspace);
+        const select = $('v160CompareWorkspace');
+        select.innerHTML = ['<option value="all">All workspaces</option>']
+          .concat(names.map((w) => `<option value="${esc(w)}">${esc(w)}</option>`))
+          .join('');
+        select.value = state.workspace;
+      }
+
+      function renderMatrix(m) {
+        const t = (m && m.totals) || {};
+        const w = (m && m.whatIf) || {};
+        const scenarios = Array.isArray(w.scenarios) ? w.scenarios : [];
+        const baseline = scenarios.find((x) => x && x.id === 'baseline:cloud') || {};
+        const cheapest = scenarios.find((x) => x && x.id === w.cheapestScenarioId);
+        $('v160KpiRequests').textContent = int(t.requests);
+        $('v160KpiCost').textContent = usd(t.totalCostUsd);
+        $('v160KpiSuccess').textContent = pct(t.successRatePct);
+        $('v160KpiP95').textContent = ms(t.p95LatencyMs);
+        $('v160KpiSaved').textContent = `${usd(baseline.savingsUsd)} (${pct(baseline.savingsPct)})`;
+        $('v160KpiCheapest').textContent = cheapest ? `${String(cheapest.label || '')} · ${usd(cheapest.replayCostUsd)}` : 'n/a';
+
+        const rows = Array.isArray(m && m.rows) ? m.rows : [];
+        $('v160CompareRows').innerHTML = rows.length
+          ? rows.map((r) =>
+              `<tr data-tier="${esc(r.tier)}"><td>${esc(tierName(r.tier))}</td>` +
+              `<td><span class="v160-model">${esc(r.provider)}</span> / <span class="v160-model">${esc(r.model)}</span></td>` +
+              `<td class="num">${esc(int(r.requests))}</td><td class="num">${esc(pct(r.successRatePct))}</td><td class="num">${esc(int(r.fallbackCount))}</td>` +
+              `<td class="num">${esc(usd(r.totalCostUsd))}</td><td class="num">${esc(usd(r.costPer1MTokensUsd))}</td>` +
+              `<td class="num">${esc(ms(r.p50LatencyMs))}</td><td class="num">${esc(ms(r.p95LatencyMs))}</td>` +
+              `<td class="${esc(signCls(r.savingsUsd))}">${esc(usd(r.savingsUsd))}</td></tr>`
+            ).join('')
+          : '<tr><td colspan="10">No ledger entries in this window.</td></tr>';
+
+        $('v160CompareWhatIfRows').innerHTML = scenarios.length && int(t.requests) !== '0'
+          ? scenarios.map((x) =>
+              `<tr data-scenario="${esc(x.id)}"><td>${esc(x.label)}${x.id === w.cheapestScenarioId ? ' <span class="v080-pill ok">cheapest</span>' : ''}</td>` +
+              `<td>${esc(x.rateSource)}</td><td class="num">${esc(usd(x.replayCostUsd))}</td>` +
+              `<td class="${esc(signCls(x.savingsUsd))}">${esc(usd(x.savingsUsd))}</td><td class="num">${esc(pct(x.savingsPct))}</td></tr>`
+            ).join('')
+          : '<tr><td colspan="5">Nothing to replay yet.</td></tr>';
+
+        renderWorkspaces(m && m.workspaces);
+        syncSortControls();
+        $('v160CompareMeta').textContent =
+          `Last ${int(m && m.days)} day(s) · ${int(t.requests)} request(s) in ${int(t.groups)} group(s) · ${int(t.errorCount)} error(s) · ${int(t.fallbackCount)} fallback(s) · p50 ${ms(t.p50LatencyMs)} · sorted by ${String(state.sort)} · workspace ${String((m && m.workspace) || 'all')}.`;
+      }
+
+      async function loadCompare() {
+        const mine = ++seq;
+        const url = compareUrl();
+        $('v160CompareMeta').textContent = 'Loading cost & latency matrix...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return; // a newer request was made meanwhile
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          renderMatrix(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            $('v160CompareMeta').textContent = 'Unlock the board to see the cost & latency matrix.';
+            return;
+          }
+          $('v160CompareMeta').textContent = 'Cost & latency matrix unavailable.';
+          showError(`Could not load the cost & latency matrix: ${err.message}`);
+        }
+      }
+
+      function applyControl(action, el) {
+        if (action === 'compare-days') {
+          state.days = pick(el.value, ALLOWED_DAYS, '30');
+          el.value = state.days;
+        } else if (action === 'compare-workspace') {
+          state.workspace = normalizeWorkspace(el.value);
+        } else if (action === 'compare-sort-select') {
+          state.sort = pick(el.value, ALLOWED_SORTS, 'cost');
+        } else if (action === 'compare-sort') {
+          state.sort = pick(el.dataset.sort, ALLOWED_SORTS, 'cost');
+        } else {
+          return;
+        }
+        syncSortControls();
+        loadCompare();
+      }
+
+      /* ---------------- Delegated listeners (no inline handlers) ---------------- */
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'compare-refresh') loadCompare();
+        else if (el.dataset.action === 'compare-sort') applyControl('compare-sort', el);
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'compare-days' || action === 'compare-workspace' || action === 'compare-sort-select') applyControl(action, el);
+      });
+
+      loadCompare();
     })();
   </script>
 </body>

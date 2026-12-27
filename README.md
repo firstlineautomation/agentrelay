@@ -22,6 +22,21 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v1.6.0
+
+A comparison release with **zero runtime dependencies** that keeps every v1.0.2–v1.5.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, SSRF guards, masked webhook URLs and formula-safe CSV.
+
+- **Model cost & latency matrix** (`src/compare.mjs`). It reads the savings ledger for a lookback (default the last 30 days, optionally one workspace) and puts every **tier / provider / model** side by side:
+  - `requests`, `successRatePct`, `errorCount`, `fallbackCount`
+  - `totalInputTokens`, `totalOutputTokens`, `totalCostUsd`, `avgCostPerReqUsd`, `costPer1MTokensUsd`
+  - `p50LatencyMs`, `p95LatencyMs` and `avgLatencyMs`. Percentiles use the deterministic **nearest-rank** method (sort ascending, take rank ⌈p/100 × n⌉) over requests that recorded a latency.
+- **What-if replay.** What would the same requests have cost if every one of them had gone to the primary cloud baseline (as logged), to each tier at your configured $/1M rates (free local Tier 1 = $0), or to each observed model at its blended $/1M rate? Each scenario shows `replayCostUsd`, `savingsUsd` (replay − actual) and `savingsPct` (always between −100 and +100), and the cheapest scenario is flagged.
+- **New ledger fields.** `model`, `latencyMs`, `status` (`ok` / `error`) and `fallback` can be logged with `POST /api/ledger`, the `relay_log_savings` MCP tool and `hub.logSavings()`. `agentrelay complete` / `runRoutineCompletion()` now record the model, the measured latency and the fallback flag automatically. Existing databases are migrated in place; older rows show up as model `unknown` with no latency.
+- **CLI:** `agentrelay compare [--days 30] [--workspace <w>] [--sort cost|requests|p95|savings] [--json | --markdown | --csv] [--out file]`. Markdown is the default output. The CSV neutralizes cells that start with `=`, `+`, `-`, `@`, TAB or CR.
+- **REST:** read-only `GET /api/compare?days=&workspace=&sort=` returns the JSON matrix. `days` must be 1–365, `workspace` up to 128 printable characters and `sort` one of `cost`, `requests`, `p95`, `savings`. An out-of-range, malformed, repeated or unknown parameter returns `400`. The route sits behind the dashboard password and the loopback Host check.
+- **Model Cost & Latency Matrix dashboard card** (`#v160CompareSection`). It has lookback (7 / 30 / 90 / 365 days), workspace and sort pickers, **sortable column headers** (Requests, Cost, p95, Savings) and a **Refresh** button. It shows a KPI strip (requests, actual cost, success rate, p95 latency, savings vs cloud, cheapest replay), the matrix and the what-if replay table. Every control is wired with `addEventListener` inside the nonce'd `#v160ComparePanelScript`; the card adds no `<form>` and no `on*=` attributes, and HTML-escapes every value it renders.
+- New `test/compare.test.mjs` (39 tests) covers the percentile math, the empty ledger, per-row and total metrics, grouping, determinism, window and workspace filtering, every sort, the what-if replay math, option and query bounds, the new ledger fields and in-place migration, the hub and raw-SQLite sources, the Markdown / JSON / formula-safe CSV renderers, the CLI, the API's bounds, auth and Host checks, and the card's markup, CSP compliance, escaping and wiring. It ends with a headless Chrome run that clicks the sort headers and changes every control, and requires zero console errors, zero CSP violations and zero 404 responses.
+
 ## What's new in v1.5.0
 
 A forecasting release with **zero runtime dependencies** that keeps every v1.0.2–v1.4.0 protection: the strict per-request CSP nonce, zero inline HTML handlers, the zero-404 favicon, the localhost Host / Origin / `Sec-Fetch-Site` / `Content-Type` CSRF guards, masked webhook URLs and formula-safe CSV.
@@ -404,6 +419,10 @@ agentrelay snapshot restore agentrelay-snapshot.json --dry-run
 agentrelay pace --budget-usd 5 --window-hours 24
 agentrelay pace --days 30 --workspace client-a --json
 
+# v1.6.0: model cost & latency matrix (p50 / p95, success rate, $/1M tokens, what-if replay savings)
+agentrelay compare --days 30 --sort p95
+agentrelay compare --workspace client-a --csv --out compare.csv
+
 # Auto-generate coordination rule files for Antigravity, Claude Code, Cursor & Codex
 node bin/agentrelay.mjs init --dir . --workspace myapp
 
@@ -447,6 +466,7 @@ node bin/agentrelay.mjs rate-limit --agent claude-1 --retry-after 3600 --reason 
 | `GET /api/ledger/export.csv?days=&workspace=` | Formula-safe RFC 4180 CSV download of the savings & spend ledger (v0.8.0) |
 | `GET /api/report?days=30`, `GET /api/report/export.csv?days=30` | Executive multi-workspace savings report as JSON or a formula-safe CSV download; `days` 1–365 (v1.3.0) |
 | `GET /api/pace?days=7&windowHours=24&budgetUsd=&workspace=` | Quota pace & burn-rate forecast: $/hr, tokens/hr, requests/hr, 5h / 24h / 7d / 30d projections, runway, tier mix, local-offload savings and +10% / +25% shift scenarios; bounded params, `400` if invalid (v1.5.0) |
+| `GET /api/compare?days=30&workspace=&sort=cost` | Model cost & latency matrix per tier / provider / model: requests, success rate, errors, fallbacks, tokens, cost, $/request, $/1M tokens, p50 / p95 / avg latency and what-if replay savings; `days` 1–365, `sort` `cost` / `requests` / `p95` / `savings`; `400` if a param is invalid, repeated or unknown (v1.6.0) |
 | `GET /api/workspaces/policies`, `GET /api/workspaces/report?workspace=` | Per-workspace policies and month-to-date spend / tier split / limit report (v0.9.0) |
 | `POST /api/workspaces/policy` | Set or reset a workspace's `preferLocal`, `requireZdr`, `monthlyCapUsd` and `notes` (v0.9.0) |
 | `GET /api/doctor` | Read-only diagnostics; details hidden unless logged in (v0.9.0) |

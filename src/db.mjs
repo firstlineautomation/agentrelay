@@ -210,6 +210,13 @@ const TABLE_MIGRATIONS = {
     ['max_review_rounds', 'INTEGER NOT NULL DEFAULT 3'],
     ['review_round', 'INTEGER NOT NULL DEFAULT 0'],
   ],
+  // v1.6.0 — per-request model, latency, outcome and fallback flag for the cost & latency comparator
+  savings_ledger: [
+    ['model', "TEXT NOT NULL DEFAULT ''"],
+    ['latency_ms', 'REAL'],
+    ['status', "TEXT NOT NULL DEFAULT 'ok'"],
+    ['fallback', 'INTEGER NOT NULL DEFAULT 0'],
+  ],
   reviews: [
     ['checks_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['round_number', 'INTEGER NOT NULL DEFAULT 1'],

@@ -15,6 +15,7 @@ import { startServer } from '../src/server.mjs';
 import { formatSimulationText } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
+import { buildCompareMatrix, formatCompareCsv, formatCompareJson, formatCompareMarkdown } from '../src/compare.mjs';
 import { buildPaceForecast, formatPaceCsv, formatPaceJson, formatPaceMarkdown } from '../src/pace.mjs';
 import { buildExecutiveReport, normalizeReportFormat, renderExecutiveReport } from '../src/report.mjs';
 import { exportConfigSnapshot, restoreConfigSnapshot, verifyConfigSnapshot } from '../src/snapshot.mjs';
@@ -115,6 +116,8 @@ Usage:
   agentrelay report [--days 30] [--workspace <w>] [--markdown | --json] [--out file]   (legacy per-tier cost & savings)
   agentrelay pace [--days 7 | --hours N] [--window-hours 24] [--budget-usd N] [--workspace <w>] [--json | --markdown | --csv] [--out file]
                   (quota pace & burn-rate forecast: $/hr, projections, runway, tier mix, local-offload savings)
+  agentrelay compare [--days 30] [--workspace <w>] [--sort cost|requests|p95|savings] [--json | --markdown | --csv] [--out file]
+                     (model cost & latency matrix per tier/provider/model: p50/p95, success, $/1M, what-if replay savings)
   agentrelay zdr [status | on | off | clear] [--agent <id>] [--tiers overflow,cloud]     (OpenRouter Zero Data Retention guard)
   agentrelay cold-start [status | on | off | reset] [--endpoint /v1/responses] [--payload '{"input":"ping"}']
                         [--statuses 400] [--patterns "re1;re2"] [--empty-body true|false] [--timeout <ms>]
@@ -693,6 +696,23 @@ async function main() {
           workspace: flagValue('workspace'),
         });
         const output = flags.json ? formatPaceJson(forecast) : flags.csv ? formatPaceCsv(forecast) : formatPaceMarkdown(forecast);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, output, 'utf8');
+          console.log(`Wrote ${outPath}`);
+        } else {
+          process.stdout.write(output);
+        }
+        break;
+      }
+
+      case 'compare': {
+        // v1.6.0 — model cost & latency matrix (read-only); bad flags exit 1 with the validation message
+        const flagValue = (name) => (flags[name] === true ? '' : flags[name]);
+        const formats = ['json', 'csv', 'markdown'].filter((f) => flags[f]);
+        if (formats.length > 1) throw new Error('Choose only one of --json, --markdown or --csv');
+        const matrix = buildCompareMatrix(hub, { days: flagValue('days'), workspace: flagValue('workspace'), sort: flagValue('sort') });
+        const output = flags.json ? formatCompareJson(matrix) : flags.csv ? formatCompareCsv(matrix) : formatCompareMarkdown(matrix);
         if (typeof flags.out === 'string' && flags.out.trim()) {
           const outPath = path.resolve(flags.out.trim());
           fs.writeFileSync(outPath, output, 'utf8');
