@@ -15,6 +15,20 @@ import { startServer } from '../src/server.mjs';
 import { formatSimulationText } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
 import { alertsMeetFailOn, buildAlertCenter, formatAlertsCsv, formatAlertsJson, formatAlertsMarkdown, normalizeFailOn } from '../src/alert-center.mjs';
+import {
+  SLA_MAX_JSONL_BYTES,
+  buildSlaReport,
+  buildSlaReportFromJsonl,
+  formatSlaJson,
+  formatSlaMarkdown,
+  formatSlaText,
+} from '../src/sla.mjs';
+import {
+  buildHubWebhookPreview,
+  formatWebhookPreviewJson,
+  formatWebhookPreviewMarkdown,
+  formatWebhookPreviewText,
+} from '../src/webhook-preview.mjs';
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
 import { buildPostureAudit, formatAuditCsv, formatAuditJson, formatAuditMarkdown } from '../src/audit.mjs';
 import { buildRoutingExplanation, formatExplainJson, formatExplainMarkdown } from '../src/explain.mjs';
@@ -160,6 +174,15 @@ Usage:
   agentrelay verify-failover [--json]                (offline 3-tier failover check: no network, no DB; exit 2 on failure)
   agentrelay alerts [--days 14] [--workspace <w>] [--min-severity info|medium|high|critical] [--json | --markdown | --csv]
                     [--out file] [--fail-on high|critical]   (active alerts & incident runbooks; exit 2 on --fail-on match)
+  agentrelay alerts --preview [--target generic|slack|discord] [--event warning|exceeded|alert_center|sla_breach]
+                    [--url https://...] [--json | --markdown | --text] [--out file] [--strict]
+                    (100% offline webhook payload preview & SSRF URL validator; zero outbound HTTP requests)
+  agentrelay webhook-preview [--target generic|slack|discord] [--event warning|exceeded|alert_center|sla_breach]
+                    [--url https://...] [--json | --markdown | --text] [--out file] [--strict]
+                    (alias for alerts --preview; --strict exits 2 on any SSRF check failure)
+  agentrelay sla [--days 14] [--workspace <w>] [--ledger file.jsonl] [--min-availability 99.0] [--max-p95-ms 2500]
+                 [--max-error-rate 2.0] [--text | --json | --markdown] [--out file] [--strict]
+                 (per-provider & per-tier SLA monitor: PASS/WARN/BREACH; --strict exits 2 on BREACH)
   agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
@@ -1077,8 +1100,154 @@ async function main() {
         break;
       }
 
-      // v2.1.0 — active alerts & incident runbooks (bare `alerts`); v1.1.0 webhook subcommands stay as `alerts status|set|clear`
+      // v2.2.0 — Provider SLA compliance monitor (read-only, zero network; SQLite hub or --ledger JSONL; --strict exits 2 on BREACH)
+      case 'sla': {
+        const valueFlags = ['days', 'workspace', 'ledger', 'min-availability', 'max-p95-ms', 'max-error-rate', 'out', 'db'];
+        const boolFlags = ['text', 'json', 'markdown', 'strict'];
+        const allowed = new Set([...valueFlags, ...boolFlags]);
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for sla: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        if (positional.length) throw new Error(`Unexpected argument(s) for sla: ${positional.join(' ')}`);
+        for (const name of valueFlags) {
+          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+        }
+        for (const name of boolFlags) {
+          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+        }
+        const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+        if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+        if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
+        const slaOpts = {
+          days: flags.days,
+          workspace: flags.workspace,
+          minAvailabilityPct: flags['min-availability'],
+          maxP95Ms: flags['max-p95-ms'],
+          maxErrorRatePct: flags['max-error-rate'],
+          appVersion: APP_VERSION,
+        };
+        let report;
+        if (typeof flags.ledger === 'string' && flags.ledger.trim()) {
+          const ledgerPath = path.resolve(flags.ledger.trim());
+          let stat;
+          try {
+            stat = fs.statSync(ledgerPath);
+          } catch {
+            throw new Error(`JSONL ledger not found: ${flags.ledger}`);
+          }
+          if (!stat.isFile()) throw new Error(`JSONL ledger is not a file: ${flags.ledger}`);
+          if (stat.size > SLA_MAX_JSONL_BYTES) throw new Error(`JSONL ledger exceeds maximum size of ${SLA_MAX_JSONL_BYTES} bytes`);
+          report = buildSlaReportFromJsonl(fs.readFileSync(ledgerPath, 'utf8'), slaOpts);
+        } else {
+          report = buildSlaReport(hub, slaOpts);
+        }
+        const output = flags.json ? formatSlaJson(report) : flags.markdown ? formatSlaMarkdown(report) : formatSlaText(report);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, output, 'utf8');
+          console.log(`Wrote ${outPath} (SLA verdict ${report.verdict}, ${report.counts.total} provider route(s))`);
+        } else {
+          process.stdout.write(output);
+        }
+        if (flags.strict && report.verdict === 'BREACH') process.exitCode = 2;
+        break;
+      }
+
+      // v2.2.0 — Read-only offline webhook payload preview & SSRF URL validator (zero outbound HTTP / DNS)
+      case 'webhook-preview': {
+        const valueFlags = ['target', 'format', 'event', 'url', 'out', 'db'];
+        const boolFlags = ['json', 'markdown', 'text', 'strict'];
+        const allowed = new Set([...valueFlags, ...boolFlags]);
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for webhook-preview: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        if (positional.length) throw new Error(`Unexpected argument(s) for webhook-preview: ${positional.join(' ')}`);
+        for (const name of valueFlags) {
+          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+        }
+        for (const name of boolFlags) {
+          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+        }
+        if (flags.target !== undefined && flags.format !== undefined) {
+          throw new Error('Specify only one of --target or --format');
+        }
+        const outFormats = ['json', 'markdown', 'text'].filter((f) => flags[f]);
+        if (outFormats.length > 1) throw new Error('Choose only one of --json, --markdown or --text');
+        const preview = buildHubWebhookPreview(hub, {
+          target: flags.target !== undefined ? flags.target : flags.format,
+          event: flags.event,
+          url: flags.url,
+          appVersion: APP_VERSION,
+        });
+        const output = flags.json
+          ? formatWebhookPreviewJson(preview)
+          : flags.markdown
+            ? formatWebhookPreviewMarkdown(preview)
+            : formatWebhookPreviewText(preview);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          fs.writeFileSync(outPath, output, 'utf8');
+          console.log(`Wrote ${outPath} (${preview.target}/${preview.event}, SSRF ${preview.ssrf.status}, 0 network requests)`);
+        } else {
+          process.stdout.write(output);
+        }
+        if (flags.strict && ((preview.ssrf.configured && !preview.ssrf.safe) || !preview.payloadSecretFree)) {
+          process.exitCode = 2;
+        }
+        break;
+      }
+
+      // v2.1.0 — active alerts & incident runbooks (bare `alerts`); v2.2.0 adds `--preview` / `preview`; v1.1.0 webhook subcommands stay as `alerts status|set|clear`
       case 'alerts': {
+        const isPreviewFlag = flags.preview !== undefined;
+        const isPreviewSub = positional.length > 0 && String(positional[0]).toLowerCase() === 'preview';
+        if (isPreviewFlag || isPreviewSub) {
+          if (flags.preview !== undefined && flags.preview !== true) {
+            throw new Error('--preview does not take a value');
+          }
+          if (isPreviewSub && positional.length > 1) {
+            throw new Error(`Unexpected argument(s) for alerts preview: ${positional.slice(1).join(' ')}`);
+          }
+          if (!isPreviewSub && positional.length > 0) {
+            throw new Error(`Unexpected argument(s) for alerts --preview: ${positional.join(' ')}`);
+          }
+          const valueFlags = ['target', 'format', 'event', 'url', 'out', 'db'];
+          const boolFlags = ['preview', 'json', 'markdown', 'text', 'strict'];
+          const allowed = new Set([...valueFlags, ...boolFlags]);
+          const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+          if (unknown.length) throw new Error(`Unknown flag(s) for alerts preview: ${unknown.map((f) => `--${f}`).join(', ')}`);
+          for (const name of valueFlags) {
+            if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+          }
+          for (const name of boolFlags) {
+            if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+          }
+          if (flags.target !== undefined && flags.format !== undefined) {
+            throw new Error('Specify only one of --target or --format');
+          }
+          const outFormats = ['json', 'markdown', 'text'].filter((f) => flags[f]);
+          if (outFormats.length > 1) throw new Error('Choose only one of --json, --markdown or --text');
+          const preview = buildHubWebhookPreview(hub, {
+            target: flags.target !== undefined ? flags.target : flags.format,
+            event: flags.event,
+            url: flags.url,
+            appVersion: APP_VERSION,
+          });
+          const output = flags.json
+            ? formatWebhookPreviewJson(preview)
+            : flags.markdown
+              ? formatWebhookPreviewMarkdown(preview)
+              : formatWebhookPreviewText(preview);
+          if (typeof flags.out === 'string' && flags.out.trim()) {
+            const outPath = path.resolve(flags.out.trim());
+            fs.writeFileSync(outPath, output, 'utf8');
+            console.log(`Wrote ${outPath} (${preview.target}/${preview.event}, SSRF ${preview.ssrf.status}, 0 network requests)`);
+          } else {
+            process.stdout.write(output);
+          }
+          if (flags.strict && ((preview.ssrf.configured && !preview.ssrf.safe) || !preview.payloadSecretFree)) {
+            process.exitCode = 2;
+          }
+          break;
+        }
         if (!positional.length) {
           // read-only, no network; bad / unknown / conflicting flags exit 1; --fail-on exits 2 when matching alerts exist
           const allowed = new Set(['days', 'workspace', 'min-severity', 'json', 'markdown', 'csv', 'out', 'fail-on', 'host', 'db']);

@@ -2,6 +2,26 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.2.0] — 2026-12-28 — Provider SLA compliance monitor, read-only offline webhook payload preview & SSRF validator, Provider SLA Health dashboard card
+
+### Added
+- **Provider SLA Monitor** (`src/sla.mjs`). Computes per-provider and per-tier SLA compliance from AgentRelay's SQLite ledger (`hub.getLedgerCompareRows()`) or a standalone JSONL ledger file (`parseJsonlLedger()` / `buildSlaReportFromJsonl()`), read-only with zero network calls:
+  - Per-provider (`(tier, provider)`), per-tier (`local`, `overflow`, `cloud`), and overall metrics: `requests`, `availabilityPct`, `p50LatencyMs`, `p95LatencyMs`, `p99LatencyMs`, `avgLatencyMs`, `errorRatePct`, `failoverRatePct`, `totalCostUsd`, and `costPer1kRequestsUsd`.
+  - Configurable SLA targets: `--min-availability` (default `99.0%`, `0..100`), `--max-p95-ms` (default `2500 ms`, `1..300000`), and `--max-error-rate` (default `2.0%`, `0..100`).
+  - Crisp `PASS` / `WARN` / `BREACH` verdicts per provider route and overall (`BREACH` when any target is violated; `WARN` when near a threshold or failover rate ≥ 10%; `PASS` otherwise), sorted `BREACH` → `WARN` → `PASS`.
+  - Renderers: `formatSlaText()`, `formatSlaMarkdown()`, and `formatSlaJson()` — all secret-scrubbed and Markdown / HTML-escaped.
+- CLI `agentrelay sla [--days 14] [--workspace <w>] [--ledger file.jsonl] [--min-availability 99.0] [--max-p95-ms 2500] [--max-error-rate 2.0] [--text | --json | --markdown] [--out file] [--strict]`. `--strict` exits with code **2** on any `BREACH` for CI gating; invalid, unknown, or conflicting flags exit with code 1.
+- **Read-Only Offline Webhook Payload Preview & SSRF Validator** (`src/webhook-preview.mjs`). Renders exact `slack`, `discord`, and `generic` JSON alert payloads (`warning`, `exceeded`, `alert_center`, `sla_breach`) and runs static SSRF URL safety checks (`validateWebhookUrlOffline()`) **100% offline with zero outbound HTTP requests and zero DNS lookups**:
+  - Checks URL syntax/limits, embedded credentials, HTTPS scheme, static SSRF host guard (blocking cloud metadata, link-local, RFC1918/CGNAT/ULA private IPs, IPv4-mapped IPv6, `0.0.0.0/8`, multicast/broadcast), target provider domain match, and payload secret hygiene.
+  - Raw webhook URLs and path/query tokens are never echoed anywhere — only `maskWebhookUrl()` (`https://host/***`) and `hostClass` appear.
+- CLI `agentrelay alerts --preview`, `agentrelay alerts preview`, and `agentrelay webhook-preview [--target generic|slack|discord] [--event warning|exceeded|alert_center|sla_breach] [--url https://...] [--json | --markdown | --text] [--out file] [--strict]`. `--strict` exits with code **2** when static SSRF checks fail.
+- REST `GET /api/sla` and `GET /api/alerts/preview` (read-only, behind password auth and the loopback Host check, `nosniff`, `no-store`, strict query allowlists returning `400` on unknown / repeated / out-of-bounds params).
+- **Provider SLA Health dashboard card** (`#v220SlaSection`, script `#v220SlaPanelScript`). Includes lookback, min availability, max p95 latency, and max error rate selectors, Refresh, overall `PASS`/`WARN`/`BREACH` badge, counter pills, 6-tile KPI strip, and per-provider SLA table. Wired exclusively via `addEventListener` inside the nonce'd script with zero `<form>`, `style=`, `on*=`, or external CDN URLs.
+- `test/sla-and-preview.test.mjs` covering SLA metrics, verdict boundaries, JSONL parsing, 100% offline webhook preview & SSRF matrix, CLI & REST contracts, CSP/XSS checks in a `vm` sandbox, and a headless `google-chrome` browser verification.
+
+### Changed
+- Version bumped to **2.2.0** (`package.json`, `APP_VERSION`, MCP `serverInfo`). Zero runtime dependencies preserved.
+
 ## [2.1.0] — 2026-12-27 — Deterministic active alerts & incident runbook center, `agentrelay alerts`, `GET /api/alerts`, Active Alerts & Incident Runbooks card
 
 ### Added

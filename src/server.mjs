@@ -20,6 +20,8 @@ import { buildRoutingExplanation, parseExplainQuery } from './explain.mjs';
 import { exportBundle, formatBundleJson, parseBundleQuery } from './bundle.mjs';
 import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
+import { buildSlaReport, parseSlaQuery } from './sla.mjs';
+import { buildHubWebhookPreview, parseWebhookPreviewQuery } from './webhook-preview.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
 import { exportConfigSnapshot, verifyConfigSnapshot } from './snapshot.mjs';
@@ -873,6 +875,34 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, center); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.2.0 — Read-only offline webhook payload preview & SSRF safety check (zero outbound HTTP / DNS)
+      if (method === 'GET' && pathname === '/api/alerts/preview') {
+        let preview;
+        try {
+          preview = buildHubWebhookPreview(hub, { ...parseWebhookPreviewQuery(url.searchParams), appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid webhook preview request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, preview); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.2.0 — Provider SLA compliance monitor (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/sla') {
+        let report;
+        try {
+          report = buildSlaReport(hub, { ...parseSlaQuery(url.searchParams), appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid sla request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
         return;
       }
 

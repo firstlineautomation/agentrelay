@@ -22,6 +22,21 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.2.0
+
+**Provider SLA compliance monitor & read-only offline webhook preview.** Still **zero runtime dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, and zero `style=` attributes.
+
+- **Provider SLA Monitor** (`src/sla.mjs`). Computes per-provider (`(tier, provider)`) and per-tier SLA compliance from AgentRelay's SQLite ledger or any standalone JSONL ledger (`--ledger file.jsonl`):
+  - Metrics: `availabilityPct`, `p50 / p95 / p99 latency ms`, `errorRatePct`, `failoverRatePct`, and `costPer1kRequestsUsd`.
+  - Configurable targets: `--min-availability 99.0`, `--max-p95-ms 2500`, `--max-error-rate 2.0`.
+  - Verdicts: `PASS`, `WARN` (near-threshold or failover rate ≥ 10%), and `BREACH` (any target violated).
+  - **CLI:** `agentrelay sla [--days 14] [--workspace <w>] [--ledger file.jsonl] [--min-availability 99.0] [--max-p95-ms 2500] [--max-error-rate 2.0] [--text | --json | --markdown] [--out file] [--strict]`. `--strict` exits with code **2** on any `BREACH` for CI gating.
+  - **REST:** read-only `GET /api/sla?days=14&minAvailability=99&maxP95Ms=2500&maxErrorRate=2`, behind dashboard auth and loopback Host protection.
+- **Read-Only Offline Webhook Payload Preview & SSRF Validator** (`src/webhook-preview.mjs`). Renders exact `slack`, `discord`, and `generic` JSON alert payloads (`warning`, `exceeded`, `alert_center`, `sla_breach`) and runs static SSRF URL checks **100% offline with zero outbound HTTP requests and zero DNS lookups**:
+  - **CLI:** `agentrelay alerts --preview` (or `agentrelay webhook-preview`) `[--target generic|slack|discord] [--event warning|exceeded|alert_center|sla_breach] [--url https://...] [--json | --markdown | --text] [--out file] [--strict]`. `--strict` exits with code **2** on SSRF failure. Raw webhook URLs are never echoed — only masked `https://host/***` appears.
+  - **REST:** read-only `GET /api/alerts/preview?target=slack&event=warning`, behind dashboard auth and loopback Host protection.
+- **Provider SLA Health dashboard card** (`#v220SlaSection`). Lookback and SLA target pickers, Refresh, `PASS`/`WARN`/`BREACH` badge, KPI strip, and per-provider SLA table. Adds no `<form>`, `style=`, or `on*=` attributes and HTML-escapes every value.
+
 ## What's new in v2.1.0
 
 **Active alerts & incident runbooks.** One prioritized incident queue built from the engines AgentRelay already has. It still has **zero runtime dependencies** and keeps the strict per-request CSP nonce, the zero-CDN airgap dashboard, zero inline handlers and zero `style=` attributes.
