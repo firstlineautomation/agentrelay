@@ -9299,6 +9299,10 @@
         const n = parseNum(v);
         return Number.isFinite(n) ? String(Math.max(0, Math.round(n))) : '0';
       };
+      const fmtScore100 = (v) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? String(Math.max(0, Math.min(100, Math.round(n)))) : '0';
+      };
       const fmtUsd = (v) => {
         const n = parseNum(v);
         if (!Number.isFinite(n) || n < 0) return '$0.0000';
@@ -9396,12 +9400,12 @@
 
         const advGrade = advisorOf(adv.grade);
         const advPill = $('v280DigestAdvisorPill');
-        advPill.textContent = `Advisor: ${advGrade} (${fmtInt(adv.healthScore)}/100)`;
+        advPill.textContent = `Advisor: ${advGrade} (${fmtScore100(adv.healthScore)}/100)`;
         advPill.className = `v080-pill ${PILL_BY_ADVISOR[advGrade]}`;
 
         const brkState = breakerOf(ano.status);
         const brkPill = $('v280DigestBreakerPill');
-        brkPill.textContent = `Breaker: ${brkState} (Risk ${fmtInt(ano.riskScore)}/100)`;
+        brkPill.textContent = `Breaker: ${brkState} (Risk ${fmtScore100(ano.riskScore)}/100)`;
         brkPill.className = `v080-pill ${PILL_BY_BREAKER[brkState]}`;
 
         $('v280KpiSpend').textContent = fmtUsd(cur.spendUsd);

@@ -891,12 +891,7 @@ async function main() {
     const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
     let digest;
     if (hasExistingDb) {
-      const legacyHub = createHub({ dbPath: candidateDbPath });
-      try {
-        digest = buildSpendDigest(legacyHub, legacyOpts);
-      } finally {
-        legacyHub.close();
-      }
+      digest = buildSpendDigest(candidateDbPath, legacyOpts);
     } else {
       digest = computeSpendDigest({ ...legacyOpts, rows: [] });
     }

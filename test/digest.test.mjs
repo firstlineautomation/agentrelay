@@ -2268,3 +2268,284 @@ test('v2.8.0 edge #10: VM sandbox #v280DigestPanelScript handles JSON null respo
   assert.equal(byId.get('v280DigestError').classList.contains('hidden'), true);
   assert.match(byId.get('v280DigestWsRows').children[0].children[0].textContent, /No active workspaces/);
 });
+
+/* ========================================================================= */
+/* v2.8.0 Security & Audit Polish Regression Tests (F-01..F-08)              */
+/* ========================================================================= */
+
+test('v2.8.0 audit F-01 [MEDIUM]: mixed-case workspace filter ("BILLING" on "billing" rows) propagates to forecast, advisor & anomalies', () => {
+  const rows = [];
+  const DAY = 86_400_000;
+  // Seed heavy cloud spend + burst in lowercase 'billing' so forecast/advisor/anomalies all fire
+  for (let d = 6; d >= 0; d--) {
+    for (let i = 0; i < 6; i++) {
+      rows.push({
+        workspace: 'billing',
+        tier: 'cloud',
+        inputTokens: 6000,
+        outputTokens: 160,
+        actualCostUsd: 0.45,
+        estimatedCloudCostUsd: 0.45,
+        latencyMs: 2200,
+        createdAt: V280_NOW - d * DAY - i * 3600_000,
+      });
+    }
+  }
+  // Rapid retry burst in last 5 minutes -> triggers anomaly breaker
+  for (let i = 0; i < 12; i++) {
+    rows.push({
+      workspace: 'billing',
+      tier: 'cloud',
+      inputTokens: 5800,
+      outputTokens: 900,
+      actualCostUsd: 0.5,
+      estimatedCloudCostUsd: 0.5,
+      latencyMs: 2800,
+      createdAt: V280_NOW - 300_000 + i * 12_000,
+    });
+  }
+  // Unrelated workspace row that must be excluded
+  rows.push({
+    workspace: 'other',
+    tier: 'local',
+    inputTokens: 400,
+    outputTokens: 100,
+    actualCostUsd: 0,
+    estimatedCloudCostUsd: 0.01,
+    latencyMs: 200,
+    createdAt: V280_NOW - 10_000,
+  });
+
+  const mixed = computeExecutiveDigest({
+    rows,
+    period: 'weekly',
+    profile: 'ledger',
+    workspace: 'BILLING',
+    monthlyBudgetUsd: 10,
+    nowMs: V280_NOW,
+  });
+  const exact = computeExecutiveDigest({
+    rows,
+    period: 'weekly',
+    profile: 'ledger',
+    workspace: 'billing',
+    monthlyBudgetUsd: 10,
+    nowMs: V280_NOW,
+  });
+
+  assert.equal(mixed.workspace, 'BILLING');
+  assert.equal(mixed.scorecard.current.requests, exact.scorecard.current.requests);
+  assert.equal(mixed.workspaces.length, 1);
+  assert.equal(mixed.workspaces[0].workspace, 'billing');
+  assert.equal(mixed.healthSynthesis.forecast.status, exact.healthSynthesis.forecast.status);
+  assert.equal(mixed.healthSynthesis.forecast.status, 'OVER_BUDGET');
+  assert.ok(mixed.healthSynthesis.forecast.projectedMonthEndUsd > 10);
+  assert.equal(mixed.healthSynthesis.advisor.grade, exact.healthSynthesis.advisor.grade);
+  assert.equal(mixed.healthSynthesis.anomalies.status, exact.healthSynthesis.anomalies.status);
+  assert.equal(mixed.healthSynthesis.anomalies.status, 'OPEN');
+  assert.equal(mixed.executiveStatus, 'ACTION_REQUIRED');
+});
+
+test('v2.8.0 audit F-02 [LOW]: legacy v1.7.0 digest --days 14 --db ro.db works on chmod 444 read-only SQLite without RW/WAL', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v280-ro-legacy-'));
+  const dbFile = path.join(dir, 'ro-legacy.db');
+  try {
+    const db = new DatabaseSync(dbFile);
+    db.exec(`
+      CREATE TABLE savings_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        actual_cost_usd REAL DEFAULT 0,
+        estimated_cloud_cost_usd REAL DEFAULT 0,
+        latency_ms REAL,
+        status TEXT DEFAULT 'ok',
+        fallback INTEGER DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+    `);
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO savings_ledger (workspace, tier, actual_cost_usd, estimated_cloud_cost_usd, latency_ms, status, fallback, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run('ops', 'local', 0, 0.08, 320, 'ok', 0, nowIso);
+    db.close();
+
+    fs.chmodSync(dbFile, 0o444);
+    const res = runV280Cli(['--days', '14', '--json', '--db', dbFile]);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.format, DIGEST_FORMAT);
+    assert.equal(parsed.totals.requests, 1);
+    assert.deepEqual(parsed.workspaces, ['ops']);
+    assert.equal(fs.existsSync(`${dbFile}-wal`), false, 'no WAL sidecar created');
+    assert.equal(fs.existsSync(`${dbFile}-shm`), false, 'no SHM sidecar created');
+
+    // Also verify buildSpendDigest(path) directly
+    const direct = buildSpendDigest(dbFile, { days: 14 });
+    assert.equal(direct.totals.requests, 1);
+  } finally {
+    try {
+      fs.chmodSync(dbFile, 0o644);
+    } catch {
+      // ignore
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.8.0 audit F-03 [LOW]: >250k direct rows sets truncated: true & priorRows/wsMap are canonically sorted regardless of input order', () => {
+  // 1) Order-independence across current + prior rows (wsMap accumulated after canonical sort)
+  const DAY = 86_400_000;
+  const sampleRows = [
+    { workspace: 'alpha', tier: 'cloud', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0.111111, estimatedCloudCostUsd: 0.111111, latencyMs: 1200, createdAt: V280_NOW - 1 * DAY },
+    { workspace: 'alpha', tier: 'local', inputTokens: 800, outputTokens: 150, actualCostUsd: 0, estimatedCloudCostUsd: 0.033333, latencyMs: 310, createdAt: V280_NOW - 2 * DAY },
+    { workspace: 'alpha', tier: 'overflow', inputTokens: 3000, outputTokens: 250, actualCostUsd: 0.007777, estimatedCloudCostUsd: 0.099999, latencyMs: 750, createdAt: V280_NOW - 9 * DAY },
+    { workspace: 'alpha', tier: 'cloud', inputTokens: 1200, outputTokens: 300, actualCostUsd: 0.222222, estimatedCloudCostUsd: 0.222222, latencyMs: 1400, createdAt: V280_NOW - 10 * DAY },
+    { workspace: 'beta', tier: 'local', inputTokens: 500, outputTokens: 100, actualCostUsd: 0, estimatedCloudCostUsd: 0.022222, latencyMs: 280, createdAt: V280_NOW - 11 * DAY },
+  ];
+  const rFwd = computeExecutiveDigest({ rows: sampleRows, period: 'weekly', nowMs: V280_NOW });
+  const rRev = computeExecutiveDigest({ rows: [...sampleRows].reverse(), period: 'weekly', nowMs: V280_NOW });
+  assert.deepEqual(rFwd, rRev, 'canonical sort makes current, prior, and wsMap 100% order-independent');
+
+  // 2) > EXEC_DIGEST_MAX_ROWS valid rows sets truncated: true
+  const bigRow = {
+    workspace: 'ws',
+    tier: 'local',
+    inputTokens: 10,
+    outputTokens: 10,
+    actualCostUsd: 0,
+    estimatedCloudCostUsd: 0.0001,
+    latencyMs: 100,
+    createdAt: V280_NOW - 1000,
+  };
+  const overCapRows = new Array(EXEC_DIGEST_MAX_ROWS + 1).fill(bigRow);
+  const truncReport = computeExecutiveDigest({ rows: overCapRows, period: 'daily', nowMs: V280_NOW });
+  assert.equal(truncReport.truncated, true);
+  assert.equal(truncReport.scorecard.current.requests, EXEC_DIGEST_MAX_ROWS);
+});
+
+test('v2.8.0 audit F-04..F-08 [INFO]: settings allowlist, monthlyBudget clamp & leaderboard header cap, webhook tier/mentions, isExecBlank(true), fmtScore100', async () => {
+  // F-04: readExecSettingsFromSqlite ignores unknown/polluting keys & non-finite values in routing_rules
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);');
+    db.exec('CREATE TABLE savings_ledger (id INTEGER PRIMARY KEY, workspace TEXT, tier TEXT, input_tokens_est INTEGER, output_tokens_est INTEGER, actual_cost_usd REAL, estimated_cloud_cost_usd REAL, latency_ms REAL, created_at TEXT);');
+    db.prepare("INSERT INTO settings (key, value_json) VALUES ('routing_rules', ?)").run(
+      JSON.stringify({
+        longContextChars: 12000,
+        localMaxChars: 'NaN',
+        localMaxOutputTokens: 300,
+        cloudReservePct: -5,
+        charsPerToken: 4,
+        evilProp: 'injected',
+        __proto__: { polluted: true },
+      })
+    );
+    const rep = buildExecutiveDigest(db, { period: 'weekly', profile: 'balanced' }, { now: () => V280_NOW });
+    assert.equal(({}).polluted, undefined);
+    assert.equal(rep.format, EXEC_DIGEST_FORMAT);
+  } finally {
+    db.close();
+  }
+
+  // F-05: negative/huge monthlyBudgetUsd clamped in formatters & HTML/text leaderboard header capped at 50
+  const manyWs = Array.from({ length: 65 }, (_, i) => ({
+    workspace: `ws-${i}`,
+    requests: 1,
+    spendUsd: 0.1,
+    savingsUsd: 0.2,
+    offloadRatePct: 90,
+    dominantTier: 'local',
+    trend: 'STEADY',
+  }));
+  const crafted = {
+    executiveStatus: 'HEALTHY',
+    period: 'weekly',
+    periodDays: 7,
+    profile: 'ledger',
+    workspace: 'all',
+    monthlyBudgetUsd: -999,
+    totalWorkspaces: 65,
+    workspaces: manyWs,
+    scorecard: { current: { spendUsd: 1, savingsUsd: 2, offloadRatePct: 80, requests: 65, tokenVolume: 1000, avgLatencyMs: 200 }, deltas: {} },
+    healthSynthesis: { forecast: {}, advisor: {}, anomalies: {} },
+    actionItems: [],
+  };
+  const txtOut = formatDigestText(crafted);
+  const mdOut = formatDigestMarkdown({ format: EXEC_DIGEST_FORMAT, ...crafted });
+  const htmlOut = formatDigestHtml(crafted);
+  assert.ok(!txtOut.includes('$-999'), 'text clamps negative monthlyBudgetUsd');
+  assert.ok(!mdOut.includes('$-999'), 'markdown clamps negative monthlyBudgetUsd');
+  assert.ok(!htmlOut.includes('$-999'), 'HTML clamps negative monthlyBudgetUsd');
+  assert.ok(htmlOut.includes('Workspace Leaderboard (50 of 65)'), 'HTML leaderboard header capped at 50');
+  assert.ok(txtOut.includes('Workspace Leaderboard (50 of 65):'), 'Text leaderboard header capped at 50');
+
+  // F-06: webhook returns normalized EXEC_TIER_ALIASES & neutralizes Slack/Discord broadcast mentions
+  const wh = buildDigestWebhookPayload({
+    executiveStatus: 'ATTENTION',
+    period: 'weekly',
+    workspace: '<!channel> <!here> <!everyone> @everyone @here ops',
+    workspaces: [
+      { workspace: 't1-ws', spendUsd: 0, savingsUsd: 1, offloadRatePct: 100, dominantTier: 'tier3', trend: 'STEADY' },
+      { workspace: 't2-ws', spendUsd: 0.1, savingsUsd: 0.5, offloadRatePct: 90, dominantTier: 'T2', trend: 'IMPROVING' },
+    ],
+    actionItems: [
+      { priority: 'HIGH', title: 'Alert <!channel> and @everyone', detail: 'Ping <!here> <!everyone> @here now', impact: 'high' },
+    ],
+  });
+  assert.equal(wh.generic.topWorkspaces[0].dominantTier, 'cloud');
+  assert.equal(wh.generic.topWorkspaces[1].dominantTier, 'overflow');
+  const whStr = JSON.stringify(wh);
+  assert.ok(!whStr.includes('<!channel>'));
+  assert.ok(!whStr.includes('<!here>'));
+  assert.ok(!whStr.includes('<!everyone>'));
+  assert.ok(!whStr.includes('@everyone'));
+  assert.ok(!whStr.includes('@here'));
+
+  // F-07: programmatic `true` fails 400 consistently with `false`
+  for (const field of ['period', 'profile', 'workspace', 'monthlyBudgetUsd']) {
+    assert.throws(() => normalizeExecDigestOptions({ [field]: true }), (e) => e.statusCode === 400, `${field}: true -> 400`);
+    assert.throws(() => normalizeExecDigestOptions({ [field]: false }), (e) => e.statusCode === 400, `${field}: false -> 400`);
+  }
+
+  // F-08: fmtScore100 clamps healthScore & riskScore to [0, 100] in #v280DigestPanelScript
+  const { document, byId } = createV280MockDom();
+  const queue = [];
+  vm.runInNewContext(v280PanelScript.body, {
+    document,
+    fetch: () => new Promise((resolve) => queue.push(resolve)),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+  queue[0]({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        format: EXEC_DIGEST_FORMAT,
+        executiveStatus: 'ATTENTION',
+        period: 'weekly',
+        profile: 'ledger',
+        monthlyBudgetUsd: 10,
+        totalWorkspaces: 0,
+        scorecard: { current: {}, deltas: {} },
+        healthSynthesis: {
+          forecast: { status: 'ON_TRACK' },
+          advisor: { grade: 'TUNABLE', healthScore: 999 },
+          anomalies: { status: 'HALF_OPEN', riskScore: 250 },
+        },
+        workspaces: [],
+        actionItems: [],
+      }),
+  });
+  await flush();
+  assert.equal(byId.get('v280DigestAdvisorPill').textContent, 'Advisor: TUNABLE (100/100)');
+  assert.equal(byId.get('v280DigestBreakerPill').textContent, 'Breaker: HALF_OPEN (Risk 100/100)');
+});

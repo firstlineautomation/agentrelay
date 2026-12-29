@@ -390,17 +390,95 @@ export function computeSpendDigest({ rows = [], nowMs = Date.now(), truncated = 
   };
 }
 
+function readLegacySpendRowsFromSqlite(db, days, nowMs) {
+  let prevQueryOnly = 0;
+  try {
+    const row = db.prepare('PRAGMA query_only;').get();
+    prevQueryOnly = Number(row && (row.query_only ?? Object.values(row)[0])) || 0;
+  } catch {
+    prevQueryOnly = 0;
+  }
+  db.exec('PRAGMA query_only = ON;');
+  try {
+    const sinceIso = new Date(nowMs - days * DAY).toISOString();
+    const untilIso = new Date(nowMs).toISOString();
+    let raw = [];
+    try {
+      const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
+      const hasEst = cols.has('estimated_cloud_cost_usd');
+      const hasLat = cols.has('latency_ms');
+      const hasStatus = cols.has('status');
+      const hasFallback = cols.has('fallback');
+      const selCols = [
+        'workspace',
+        'tier',
+        'actual_cost_usd',
+        hasEst ? 'estimated_cloud_cost_usd' : '0 AS estimated_cloud_cost_usd',
+        hasLat ? 'latency_ms' : 'NULL AS latency_ms',
+        hasStatus ? 'status' : "'ok' AS status",
+        hasFallback ? 'fallback' : '0 AS fallback',
+        'created_at',
+      ].join(', ');
+      raw = db
+        .prepare(
+          `SELECT ${selCols} FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+           ORDER BY created_at DESC, id DESC LIMIT ?`
+        )
+        .all(sinceIso, untilIso, DIGEST_MAX_ROWS + 1);
+    } catch {
+      raw = [];
+    }
+    const truncated = raw.length > DIGEST_MAX_ROWS;
+    const rows = raw
+      .slice(0, DIGEST_MAX_ROWS)
+      .reverse()
+      .map((r) => ({
+        workspace: r.workspace,
+        tier: r.tier,
+        actualCostUsd: Number(r.actual_cost_usd || 0),
+        estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+        latencyMs: r.latency_ms === null || r.latency_ms === undefined ? null : Number(r.latency_ms),
+        status: r.status,
+        fallback: Boolean(r.fallback),
+        createdAt: r.created_at,
+      }));
+    return { rows, nowMs, truncated };
+  } finally {
+    if (!prevQueryOnly) {
+      try {
+        db.exec('PRAGMA query_only = OFF;');
+      } catch {
+        // Ignore if database was opened with { readOnly: true }
+      }
+    }
+  }
+}
+
 /**
  * Build the spend digest. Options: { days, workspace } (validated; 400 on bad input).
- * `source`: the AgentRelay hub (uses the read-only getLedgerCompareRows()).
+ * `source`: the AgentRelay hub (uses read-only getLedgerCompareRows()), a raw SQLite DatabaseSync,
+ * or a SQLite file path (opened with `{ readOnly: true }` and `PRAGMA query_only = ON`).
  */
-export function buildSpendDigest(source, options = {}) {
+export function buildSpendDigest(source, options = {}, { now = () => Date.now() } = {}) {
   const opts = normalizeDigestOptions(options);
-  if (!source || typeof source.getLedgerCompareRows !== 'function') {
-    throw new Error('buildSpendDigest requires an AgentRelay hub');
+  if (source && typeof source.getLedgerCompareRows === 'function') {
+    const data = source.getLedgerCompareRows({ days: opts.days, limit: DIGEST_MAX_ROWS });
+    return computeSpendDigest({ ...opts, rows: data.rows, nowMs: data.nowMs, truncated: data.truncated });
   }
-  const data = source.getLedgerCompareRows({ days: opts.days, limit: DIGEST_MAX_ROWS });
-  return computeSpendDigest({ ...opts, rows: data.rows, nowMs: data.nowMs, truncated: data.truncated });
+  if (source && typeof source.prepare === 'function') {
+    const data = readLegacySpendRowsFromSqlite(source, opts.days, now());
+    return computeSpendDigest({ ...opts, rows: data.rows, nowMs: data.nowMs, truncated: data.truncated });
+  }
+  if (typeof source === 'string' && source.trim()) {
+    const db = new DatabaseSync(source.trim(), { readOnly: true });
+    try {
+      const data = readLegacySpendRowsFromSqlite(db, opts.days, now());
+      return computeSpendDigest({ ...opts, rows: data.rows, nowMs: data.nowMs, truncated: data.truncated });
+    } finally {
+      db.close();
+    }
+  }
+  throw new Error('buildSpendDigest requires an AgentRelay hub, SQLite database, or SQLite path');
 }
 
 /* ------------------------------------------------------------------------- */
@@ -598,8 +676,10 @@ const execHashTag = (s) => crypto.createHash('sha256').update(String(s ?? ''), '
 /* Option Validation & Strict 4-Param Query Allowlist                        */
 /* ------------------------------------------------------------------------- */
 
+const isExecBlank = (v) => v === undefined || v === null || v === '';
+
 function parseExecPeriod(val) {
-  if (isBlank(val)) return EXEC_DIGEST_DEFAULT_PERIOD;
+  if (isExecBlank(val)) return EXEC_DIGEST_DEFAULT_PERIOD;
   if (typeof val !== 'string') {
     throw badRequest(`period must be one of: ${EXEC_DIGEST_PERIODS.join(', ')}`);
   }
@@ -611,7 +691,7 @@ function parseExecPeriod(val) {
 }
 
 function parseExecProfile(val) {
-  if (isBlank(val)) return EXEC_DIGEST_DEFAULT_PROFILE;
+  if (isExecBlank(val)) return EXEC_DIGEST_DEFAULT_PROFILE;
   if (typeof val !== 'string') {
     throw badRequest(`profile must be one of: ${EXEC_DIGEST_PROFILES.join(', ')}`);
   }
@@ -623,7 +703,7 @@ function parseExecProfile(val) {
 }
 
 function parseExecWorkspace(val) {
-  if (isBlank(val)) return null;
+  if (isExecBlank(val)) return null;
   if (typeof val !== 'string') throw badRequest('workspace must be a string');
   if (val.length > EXEC_DIGEST_MAX_WORKSPACE_LENGTH) {
     throw badRequest(`workspace must be ${EXEC_DIGEST_MAX_WORKSPACE_LENGTH} characters or fewer`);
@@ -637,7 +717,7 @@ function parseExecWorkspace(val) {
 }
 
 function parseExecMonthlyBudget(val) {
-  if (isBlank(val)) return null;
+  if (isExecBlank(val)) return null;
   const n =
     typeof val === 'number'
       ? val
@@ -1028,6 +1108,7 @@ export function computeExecutiveDigest({
   const currentRows = [];
   const priorRows = [];
   const wsMap = Object.create(null);
+  let wasTruncated = Boolean(truncated);
 
   for (const r of rawRows) {
     const item = normalizeExecRow(r, clampedBudget);
@@ -1035,28 +1116,48 @@ export function computeExecutiveDigest({
     if (item.ts < priorStart || item.ts > nowTs) continue;
     if (opts.workspace && item.workspace.toLowerCase() !== opts.workspace.toLowerCase()) continue;
 
-    allWindowRows.push(item);
-    if (!Object.hasOwn(wsMap, item.workspace)) {
-      wsMap[item.workspace] = { current: emptyExecAcc(), prior: emptyExecAcc() };
+    if (allWindowRows.length >= EXEC_DIGEST_MAX_ROWS) {
+      wasTruncated = true;
+      break;
     }
+    allWindowRows.push(item);
     if (item.ts >= currentStart) {
       currentRows.push(item);
-      addExecAcc(wsMap[item.workspace].current, item);
     } else {
       priorRows.push(item);
-      addExecAcc(wsMap[item.workspace].prior, item);
     }
-    if (allWindowRows.length >= EXEC_DIGEST_MAX_ROWS) break;
   }
 
-  // Canonical sort for deterministic downstream math
-  allWindowRows.sort((a, b) => a.ts - b.ts || cmpStr(a.workspace, b.workspace) || cmpStr(a.tier, b.tier));
-  currentRows.sort((a, b) => a.ts - b.ts || cmpStr(a.workspace, b.workspace) || cmpStr(a.tier, b.tier));
+  // Canonical sort for deterministic downstream math and wsMap accumulation
+  const cmpExecRow = (a, b) =>
+    a.ts - b.ts ||
+    cmpStr(a.workspace, b.workspace) ||
+    cmpStr(a.tier, b.tier) ||
+    a.actualCostUsd - b.actualCostUsd ||
+    a.estimatedCloudCostUsd - b.estimatedCloudCostUsd ||
+    a.inputTokens - b.inputTokens ||
+    a.outputTokens - b.outputTokens ||
+    (a.latencyMs ?? -1) - (b.latencyMs ?? -1);
+  allWindowRows.sort(cmpExecRow);
+  currentRows.sort(cmpExecRow);
+  priorRows.sort(cmpExecRow);
 
   const curAcc = emptyExecAcc();
   const prevAcc = emptyExecAcc();
-  for (const r of currentRows) addExecAcc(curAcc, r);
-  for (const r of priorRows) addExecAcc(prevAcc, r);
+  for (const r of currentRows) {
+    addExecAcc(curAcc, r);
+    if (!Object.hasOwn(wsMap, r.workspace)) {
+      wsMap[r.workspace] = { current: emptyExecAcc(), prior: emptyExecAcc() };
+    }
+    addExecAcc(wsMap[r.workspace].current, r);
+  }
+  for (const r of priorRows) {
+    addExecAcc(prevAcc, r);
+    if (!Object.hasOwn(wsMap, r.workspace)) {
+      wsMap[r.workspace] = { current: emptyExecAcc(), prior: emptyExecAcc() };
+    }
+    addExecAcc(wsMap[r.workspace].prior, r);
+  }
 
   const currentSummary = finalizeExecAcc(curAcc);
   const priorSummary = finalizeExecAcc(prevAcc);
@@ -1130,11 +1231,12 @@ export function computeExecutiveDigest({
   const workspacesTruncated = totalWorkspaces > EXEC_DIGEST_MAX_WORKSPACES;
   const workspaces = allWorkspaces.slice(0, EXEC_DIGEST_MAX_WORKSPACES);
 
-  // Unified Executive Health Synthesis across Forecast, Policy Advisor, and Anomaly Circuit-Breaker
+  // Unified Executive Health Synthesis across Forecast, Policy Advisor, and Anomaly Circuit-Breaker.
+  // Pass workspace: null because currentRows/allWindowRows are already case-insensitively filtered above.
   const forecastReport = computeBudgetForecast({
     rows: currentRows,
     days: opts.periodDays,
-    workspace: opts.workspace,
+    workspace: null,
     monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
     budget: clampedBudget,
     nowMs: nowTs,
@@ -1144,7 +1246,7 @@ export function computeExecutiveDigest({
     rows: currentRows,
     days: opts.periodDays,
     profile: 'ledger',
-    workspace: opts.workspace,
+    workspace: null,
     monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
     budget: clampedBudget,
     routingRules: routingRules || DEFAULT_ROUTING_RULES,
@@ -1155,7 +1257,7 @@ export function computeExecutiveDigest({
     rows: allWindowRows,
     days: Math.min(90, totalLookbackDays),
     profile: 'ledger',
-    workspace: opts.workspace,
+    workspace: null,
     monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
     budget: clampedBudget,
     nowMs: nowTs,
@@ -1340,7 +1442,7 @@ export function computeExecutiveDigest({
       priorEnd: new Date(currentStart).toISOString(),
     },
     monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
-    truncated: Boolean(truncated),
+    truncated: wasTruncated,
     executiveStatus,
     advice: EXEC_STATUS_ADVICE[executiveStatus],
     scorecard: {
@@ -1387,7 +1489,14 @@ function readExecSettingsFromSqlite(db) {
     if (rRow && typeof rRow.value_json === 'string') {
       const parsed = JSON.parse(rRow.value_json);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        routingRules = { ...DEFAULT_ROUTING_RULES, ...parsed };
+        for (const k of ['longContextChars', 'localMaxChars', 'localMaxOutputTokens', 'cloudReservePct', 'charsPerToken']) {
+          if (Object.hasOwn(parsed, k) && isNumericSetting(parsed[k])) {
+            const num = Number(parsed[k]);
+            if (Number.isFinite(num) && num >= 0) {
+              routingRules[k] = num;
+            }
+          }
+        }
       }
     }
   } catch {
@@ -1583,14 +1692,15 @@ export function formatDigestText(report) {
     `Period   : ${execSafeText(r.period || 'weekly')} (${Math.max(1, Math.round(execFiniteNum(r.periodDays || 7)))}d vs prior) | Profile: ${execSafeText(r.profile || 'ledger')} | Workspace: ${execSafeText(r.workspace || 'all')}`,
     `PoP KPIs : Spend ${execUsd(cur.spendUsd)} (${execDeltaPctStr(dlt.spendUsd && dlt.spendUsd.deltaPct)}) | Saved ${execUsd(cur.savingsUsd)} (${execDeltaPctStr(dlt.savingsUsd && dlt.savingsUsd.deltaPct)}) | Offload ${execPctStr(cur.offloadRatePct)} (${execPpStr(dlt.offloadRatePct && dlt.offloadRatePct.deltaPp)})`,
     `Volume   : ${Math.round(execFiniteNum(cur.requests))} reqs (${execDeltaPctStr(dlt.requests && dlt.requests.deltaPct)}) | ${Math.round(execFiniteNum(cur.tokenVolume))} tokens (${execDeltaPctStr(dlt.tokenVolume && dlt.tokenVolume.deltaPct)}) | Avg Latency ${execMsStr(cur.avgLatencyMs)} (${execDeltaPctStr(dlt.avgLatencyMs && dlt.avgLatencyMs.deltaPct)})`,
-    `Health   : Forecast=${execSafeText(fc.status || 'ON_TRACK')} (EOM ${execUsd(fc.projectedMonthEndUsd, 2)}/$${execRound2(r.monthlyBudgetUsd).toFixed(2)}) | Advisor=${execSafeText(adv.grade || 'OPTIMAL')} (${Math.round(execFiniteNum(adv.healthScore))}/100) | Breaker=${execSafeText(ano.status || 'CLOSED')} (Risk ${Math.round(execFiniteNum(ano.riskScore))}/100)`,
+    `Health   : Forecast=${execSafeText(fc.status || 'ON_TRACK')} (EOM ${execUsd(fc.projectedMonthEndUsd, 2)}/$${execRound2(execSafeNonNeg(r.monthlyBudgetUsd, EXEC_DIGEST_MAX_BUDGET_USD)).toFixed(2)}) | Advisor=${execSafeText(adv.grade || 'OPTIMAL')} (${Math.round(execFiniteNum(adv.healthScore))}/100) | Breaker=${execSafeText(ano.status || 'CLOSED')} (Risk ${Math.round(execFiniteNum(ano.riskScore))}/100)`,
     '',
   ];
 
   if (!wss.length) {
     lines.push('Workspaces: none active in this period.');
   } else {
-    lines.push(`Workspace Leaderboard (${wss.length} of ${Math.max(wss.length, Math.round(execFiniteNum(r.totalWorkspaces)))}):`);
+    const shownWsCount = Math.min(wss.length, EXEC_DIGEST_MAX_WORKSPACES);
+    lines.push(`Workspace Leaderboard (${shownWsCount} of ${Math.max(shownWsCount, wss.length, Math.round(execFiniteNum(r.totalWorkspaces)))}):`);
     for (const w of wss.slice(0, EXEC_DIGEST_MAX_WORKSPACES)) {
       if (!w || typeof w !== 'object') continue;
       lines.push(
@@ -1626,7 +1736,7 @@ export function formatExecDigestMarkdown(report) {
     '# AgentRelay Executive Multi-Workspace Digest',
     '',
     `- **Executive Status:** \`${execSafeCode(r.executiveStatus || 'HEALTHY')}\` — ${execMd(r.advice || EXEC_STATUS_ADVICE.HEALTHY)}`,
-    `- **Period:** \`${execSafeCode(r.period || 'weekly')}\` (${Math.max(1, Math.round(execFiniteNum(r.periodDays || 7)))}d vs prior) · **Profile:** \`${execSafeCode(r.profile || 'ledger')}\` · **Workspace:** ${execMd(r.workspace || 'all')} · **Monthly Budget:** $${execRound2(r.monthlyBudgetUsd).toFixed(2)}`,
+    `- **Period:** \`${execSafeCode(r.period || 'weekly')}\` (${Math.max(1, Math.round(execFiniteNum(r.periodDays || 7)))}d vs prior) · **Profile:** \`${execSafeCode(r.profile || 'ledger')}\` · **Workspace:** ${execMd(r.workspace || 'all')} · **Monthly Budget:** $${execRound2(execSafeNonNeg(r.monthlyBudgetUsd, EXEC_DIGEST_MAX_BUDGET_USD)).toFixed(2)}`,
     `- **Health Synthesis:** Forecast \`${execSafeCode(fc.status || 'ON_TRACK')}\` (EOM ${execUsd(fc.projectedMonthEndUsd, 2)}) · Advisor \`${execSafeCode(adv.grade || 'OPTIMAL')}\` (${Math.round(execFiniteNum(adv.healthScore))}/100) · Circuit Breaker \`${execSafeCode(ano.status || 'CLOSED')}\` (Risk ${Math.round(execFiniteNum(ano.riskScore))}/100)`,
     '',
     '## Period-over-Period Scorecard',
@@ -1682,19 +1792,26 @@ export function buildDigestWebhookPayload(report) {
 
   const status = EXEC_DIGEST_STATUSES.includes(String(r.executiveStatus)) ? String(r.executiveStatus) : 'HEALTHY';
   const period = EXEC_DIGEST_PERIODS.includes(String(r.period)) ? String(r.period) : 'weekly';
-  const cleanStr = (v) => defangUrls(cleanSecretSafe(v));
+  const neutralizeMentions = (s) =>
+    String(s ?? '')
+      .replace(/<!(channel|here|everyone)>/gi, '<![$1]>')
+      .replace(/@(everyone|here)\b/gi, '[@]$1');
+  const cleanStr = (v) => neutralizeMentions(defangUrls(cleanSecretSafe(v)));
 
   const topWorkspaces = (Array.isArray(r.workspaces) ? r.workspaces : [])
     .filter((w) => w && typeof w === 'object')
     .slice(0, 10)
-    .map((w) => ({
-      workspace: cleanStr(w.workspace || 'default'),
-      spendUsd: execRound6(w.spendUsd),
-      savingsUsd: execRound6(w.savingsUsd),
-      offloadRatePct: execRound2(w.offloadRatePct),
-      dominantTier: Object.hasOwn(EXEC_TIER_ALIASES, String(w.dominantTier)) ? String(w.dominantTier) : 'local',
-      trend: EXEC_DIGEST_TRENDS.includes(String(w.trend)) ? String(w.trend) : 'STEADY',
-    }));
+    .map((w) => {
+      const rawTierKey = String(w.dominantTier ?? '').trim().toLowerCase();
+      return {
+        workspace: cleanStr(w.workspace || 'default'),
+        spendUsd: execRound6(w.spendUsd),
+        savingsUsd: execRound6(w.savingsUsd),
+        offloadRatePct: execRound2(w.offloadRatePct),
+        dominantTier: Object.hasOwn(EXEC_TIER_ALIASES, rawTierKey) ? EXEC_TIER_ALIASES[rawTierKey] : 'local',
+        trend: EXEC_DIGEST_TRENDS.includes(String(w.trend)) ? String(w.trend) : 'STEADY',
+      };
+    });
 
   const actionItems = (Array.isArray(r.actionItems) ? r.actionItems : [])
     .filter((a) => a && typeof a === 'object')
@@ -2048,6 +2165,10 @@ export function formatDigestHtml(report) {
         .join('\n')
     : '<tr><td colspan="4">No action items — routing and quota pacing are healthy.</td></tr>';
 
+  const safeMonthlyBudget = execRound2(execSafeNonNeg(r.monthlyBudgetUsd, EXEC_DIGEST_MAX_BUDGET_USD)).toFixed(2);
+  const shownWsCount = Math.min(wss.length, EXEC_DIGEST_MAX_WORKSPACES);
+  const totalWsCount = Math.max(shownWsCount, wss.length, Math.round(execFiniteNum(r.totalWorkspaces)));
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2064,7 +2185,7 @@ export function formatDigestHtml(report) {
 <header>
   <div>
     <h1>AgentRelay Multi-Workspace Executive Digest</h1>
-    <p class="meta">Period: ${escDigestHtml(r.period || 'weekly')} (${escDigestHtml(String(safeDays))}d vs prior) · Profile: ${escDigestHtml(r.profile || 'ledger')} · Workspace: ${escDigestHtml(r.workspace || 'all')} · Budget: $${escDigestHtml(execRound2(r.monthlyBudgetUsd).toFixed(2))}/mo · Generated ${escDigestHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escDigestHtml(r.appVersion)}` : ''}</p>
+    <p class="meta">Period: ${escDigestHtml(r.period || 'weekly')} (${escDigestHtml(String(safeDays))}d vs prior) · Profile: ${escDigestHtml(r.profile || 'ledger')} · Workspace: ${escDigestHtml(r.workspace || 'all')} · Budget: $${escDigestHtml(safeMonthlyBudget)}/mo · Generated ${escDigestHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escDigestHtml(r.appVersion)}` : ''}</p>
   </div>
   <div>${execStatusBadgeHtml(safeStatus)}</div>
 </header>
@@ -2084,7 +2205,7 @@ export function formatDigestHtml(report) {
     <div class="pillar">
       <div class="pillar-title">Budget Forecast Pacing</div>
       <div><strong>${escDigestHtml(fc.status || 'ON_TRACK')}</strong></div>
-      <span class="sub">EOM ${escDigestHtml(execUsd(execSafeNonNeg(fc.projectedMonthEndUsd, EXEC_MAX_TOTAL_COST_USD), 2))} / $${escDigestHtml(execRound2(r.monthlyBudgetUsd).toFixed(2))} (${escDigestHtml(execPctStr(fc.budgetUtilizationPct))})</span>
+      <span class="sub">EOM ${escDigestHtml(execUsd(execSafeNonNeg(fc.projectedMonthEndUsd, EXEC_MAX_TOTAL_COST_USD), 2))} / $${escDigestHtml(safeMonthlyBudget)} (${escDigestHtml(execPctStr(fc.budgetUtilizationPct))})</span>
     </div>
     <div class="pillar">
       <div class="pillar-title">Routing Policy Advisor</div>
@@ -2113,7 +2234,7 @@ export function formatDigestHtml(report) {
 </section>
 
 <section id="leaderboard">
-  <h2>Workspace Leaderboard (${escDigestHtml(String(wss.length))} of ${escDigestHtml(String(Math.max(wss.length, Math.round(execFiniteNum(r.totalWorkspaces)))))})</h2>
+  <h2>Workspace Leaderboard (${escDigestHtml(String(shownWsCount))} of ${escDigestHtml(String(totalWsCount))})</h2>
   <table>
     <thead>
       <tr>
