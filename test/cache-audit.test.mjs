@@ -1195,10 +1195,11 @@ test('v3.4.0 headless Chrome: standalone file:// airgapped dark-mode SVG HTML re
 /* 9. Release Verification & Zero-Dependency Guardrails                      */
 /* ========================================================================= */
 
-test('v3.4.0 release: version 3.4.0 everywhere, zero runtime & dev dependencies, no package-lock.json, README + CHANGELOG updated', () => {
+test('v3.4.0 release: version >= 3.4.0 everywhere, zero runtime & dev dependencies, no package-lock.json, README + CHANGELOG updated', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.4.0');
-  assert.equal(APP_VERSION, '3.4.0');
+  const [maj, min] = String(pkg.version).split('.').map(Number);
+  assert.ok(maj > 3 || (maj === 3 && min >= 4), `expected version >= 3.4.0, got ${pkg.version}`);
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.devDependencies ?? {}, {});
   assert.equal(fs.existsSync(path.join(ROOT, 'package-lock.json')), false, 'no package-lock.json');
@@ -1206,7 +1207,7 @@ test('v3.4.0 release: version 3.4.0 everywhere, zero runtime & dev dependencies,
   const hub = createHub({ dbPath: ':memory:' });
   try {
     const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    assert.equal(init.result.serverInfo.version, '3.4.0');
+    assert.equal(init.result.serverInfo.version, pkg.version);
   } finally {
     hub.close();
   }

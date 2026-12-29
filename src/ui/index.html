@@ -3163,6 +3163,108 @@
 
       <!-- v3.4.0: Deterministic Prompt-Cache Efficiency & Token-Waste Auditor card (read-only GET /api/cache-audit; zero inline handlers / styles / forms / CDNs / innerHTML) -->
       <style>
+        #v350SloSection { background: #0f172a; color: #f1f5f9; border-color: #23304a; }
+        #v350SloSection .sheet-bar { border-bottom-color: #23304a; }
+        #v350SloSection .sheet-helper { background: #162033; color: #94a3b8; border-bottom-color: #23304a; }
+        #v350SloSection .sheet-helper code { color: #e2e8f0; }
+        #v350SloSection .btn-link { color: #38bdf8; text-decoration-color: rgba(56, 189, 248, 0.45); }
+        #v350SloSection .btn-link:hover { color: #7dd3fc; }
+        #v350SloSection .v080-meta { color: #94a3b8; }
+        #v350SloSection .v140-kpi { background: #162033; border-color: #23304a; }
+        #v350SloSection .v140-kpi-label { color: #94a3b8; }
+        #v350SloSection .v140-kpi-value { color: #f1f5f9; }
+        #v350SloSection .v070-table th { color: #94a3b8; border-bottom-color: #23304a; background: #162033; }
+        #v350SloSection .v070-table td { color: #f1f5f9; border-bottom-color: #23304a; }
+        .v350-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v350-controls label { color: #cbd5e1; }
+        .v350-controls select, .v350-controls input { padding: 0.3rem 0.5rem; border: 1px solid #334155; border-radius: 4px; background: #162033; color: #f1f5f9; font-family: var(--font-mono); }
+        .v350-controls input[type="number"] { width: 5.75rem; }
+        .v350-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 1.25rem 0; }
+        .v350-status-badge { display: inline-block; padding: 0.2rem 0.85rem; border-radius: 999px; font-weight: 800; letter-spacing: 0.05em; border: 1px solid currentColor; font-family: var(--font-mono); }
+        .v350-status-badge.s-ok { color: #34d399; background: rgba(52, 211, 153, 0.16); border-color: #34d399; }
+        .v350-status-badge.s-warn { color: #fbbf24; background: rgba(251, 191, 36, 0.16); border-color: #fbbf24; }
+        .v350-status-badge.s-fail { color: #f87171; background: rgba(248, 113, 113, 0.16); border-color: #f87171; }
+        .v350-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v350-body-pad { padding: 0 1.25rem 1.25rem; }
+        .v350-mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+        .v350-kpi-note { display: block; font-size: 0.75rem; color: #94a3b8; font-family: var(--font-mono); margin-top: 0.15rem; }
+        .v350-subhead { margin: 1rem 0 0.4rem; font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; }
+        .v350-sub { display: block; font-size: 0.75rem; color: #94a3b8; margin-top: 0.15rem; }
+        .v350-rec-list { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.45rem; }
+        .v350-rec-list li { background: #162033; border: 1px solid #23304a; border-radius: 6px; padding: 0.55rem 0.75rem; font-size: var(--text-sm); }
+      </style>
+      <section class="sheet" id="v350SloSection" aria-labelledby="v350SloHeading">
+        <div class="sheet-bar">
+          <h2 id="v350SloHeading">AI FinOps SLO, Error-Budget &amp; Pareto Frontier Scorecard</h2>
+          <div class="inline-actions v350-controls">
+            <label class="v080-row" for="v350SloProfile">Profile
+              <select id="v350SloProfile" data-change-action="v350-slo-profile">
+                <option value="ledger" selected>Live Ledger</option>
+                <option value="multi-provider">Multi-Provider</option>
+                <option value="slo-breach">SLO Breach</option>
+                <option value="optimal">Optimal Frontier</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v350SloTargetP95">p95 ms
+              <input id="v350SloTargetP95" type="number" min="50" max="120000" step="100" value="2500" data-change-action="v350-slo-target-p95" />
+            </label>
+            <label class="v080-row" for="v350SloTargetSuccess">SLO %
+              <input id="v350SloTargetSuccess" type="number" min="50" max="99.99" step="0.1" value="99.0" data-change-action="v350-slo-target-success" />
+            </label>
+            <button type="button" class="btn-link" id="v350SloRunBtn" data-action="v350-slo-run">Run SLO Scorecard</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Zero-dependency, read-only SLO &amp; Pareto Frontier scorecard computing deterministic p50/p95/p99 latency, error-budget burn rate, and Pareto-dominated model spend with exact BigInt penny reconciliation. Export CSV via <code>agentrelay slo --format csv</code> or airgapped SVG Pareto chart via <code>--html slo.html</code>.
+        </div>
+        <div class="v080-error hidden" id="v350SloError" role="alert"></div>
+        <div class="v350-summary">
+          <span class="v350-status-badge s-ok" id="v350SloStatusBadge" aria-live="polite">CHECKING</span>
+          <span class="v350-pills">
+            <span class="v080-pill ok" id="v350SloScorePill">Score: &ndash;</span>
+            <span class="v080-pill ok" id="v350SloBurnPill">Burn: &ndash;</span>
+            <span class="v080-pill ok" id="v350SloParetoPill">Pareto: &ndash;</span>
+            <span class="v080-pill ok" id="v350SloReconPill">Math: &ndash;</span>
+          </span>
+        </div>
+        <div class="v350-body-pad">
+          <p class="v080-meta" id="v350SloMeta" aria-live="polite">Evaluating SLO error budget &amp; Latency-vs-Cost Pareto Frontier...</p>
+          <div class="v140-kpis" id="v350SloKpis">
+            <div class="v140-kpi"><span class="v140-kpi-label">p95 Latency</span><span class="v140-kpi-value" id="v350KpiP95">&ndash;</span><span class="v350-kpi-note" id="v350KpiP95Note">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Success Rate</span><span class="v140-kpi-value" id="v350KpiSuccess">&ndash;</span><span class="v350-kpi-note" id="v350KpiSuccessNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Error Budget Burn</span><span class="v140-kpi-value" id="v350KpiBurn">&ndash;</span><span class="v350-kpi-note" id="v350KpiBurnNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Cost / 1k Reqs</span><span class="v140-kpi-value" id="v350KpiCost1k">&ndash;</span><span class="v350-kpi-note" id="v350KpiCost1kNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Dominated Spend</span><span class="v140-kpi-value" id="v350KpiDominated">&ndash;</span><span class="v350-kpi-note" id="v350KpiDominatedNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Pareto Reclaimable</span><span class="v140-kpi-value" id="v350KpiReclaim">&ndash;</span><span class="v350-kpi-note" id="v350KpiReclaimNote">&ndash;</span></div>
+          </div>
+          <h3 class="v350-subhead">Model Latency-vs-Cost Pareto Frontier</h3>
+          <div class="v070-table-wrap">
+            <table class="v070-table v140-table" id="v350SloTable">
+              <caption class="v090-sr-only">Model Latency-vs-Cost Pareto Frontier showing model, requests, p95 latency, success rate, cost per 1,000 requests, Pareto status, and reclaimable spend</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Model</th>
+                  <th scope="col" class="num">Requests</th>
+                  <th scope="col" class="num">p95 Latency</th>
+                  <th scope="col" class="num">Success %</th>
+                  <th scope="col" class="num">Cost / 1k</th>
+                  <th scope="col">Pareto</th>
+                  <th scope="col" class="num">Reclaimable</th>
+                </tr>
+              </thead>
+              <tbody id="v350SloRows">
+                <tr><td colspan="7">Running SLO &amp; Pareto Frontier scorecard...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3 class="v350-subhead">Actionable SLO &amp; Pareto Recommendations</h3>
+          <ul class="v350-rec-list" id="v350SloRecs">
+            <li>Waiting for SLO scorecard results...</li>
+          </ul>
+        </div>
+      </section>
+
+      <style>
         #v340CacheAuditSection { background: #0f172a; color: #f1f5f9; border-color: #23304a; }
         #v340CacheAuditSection .sheet-bar { border-bottom-color: #23304a; }
         #v340CacheAuditSection .sheet-helper { background: #162033; color: #94a3b8; border-bottom-color: #23304a; }
@@ -11793,6 +11895,342 @@
       });
 
       loadAudit();
+    })();
+  </script>
+
+  <!-- v3.5.0 — AI FinOps SLO, Error-Budget & Pareto Frontier Scorecard panel script (read-only GET /api/slo; zero innerHTML, zero inline handlers/styles, server-injected CSP nonce) -->
+  <script id="v350SloPanelScript">
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const section = $('v350SloSection');
+      if (!section) return;
+
+      const ALLOWED_PROFILES = Object.assign(Object.create(null), {
+        ledger: 'ledger',
+        'multi-provider': 'multi-provider',
+        'slo-breach': 'slo-breach',
+        optimal: 'optimal',
+      });
+      const STATUS_META = Object.assign(Object.create(null), {
+        HEALTHY: { label: 'HEALTHY', cls: 's-ok' },
+        AT_RISK: { label: 'AT_RISK', cls: 's-warn' },
+        BREACHED: { label: 'BREACHED', cls: 's-fail' },
+      });
+      const PARETO_META = Object.assign(Object.create(null), {
+        PARETO_OPTIMAL: { label: 'PARETO_OPTIMAL', pill: 'ok' },
+        DOMINATED: { label: 'DOMINATED', pill: 'exceeded' },
+      });
+      const PRIO_META = Object.assign(Object.create(null), {
+        LOW: { label: 'LOW', pill: 'ok' },
+        MEDIUM: { label: 'MEDIUM', pill: 'ok' },
+        HIGH: { label: 'HIGH', pill: 'warning' },
+        CRITICAL: { label: 'CRITICAL', pill: 'exceeded' },
+      });
+
+      const state = {
+        profile: 'ledger',
+        targetP95Ms: 2500,
+        targetSuccessPct: 99.0,
+      };
+      let seq = 0;
+
+      const parseNum = (v) => {
+        if (v === null || v === undefined || v === '' || typeof v === 'boolean') return NaN;
+        return Number(v);
+      };
+      const clampNum = (v, min, max, fallback = 0) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+      };
+      const fmtInt = (v) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? String(Math.max(0, Math.min(9007199254740991, Math.round(n)))) : '0';
+      };
+      const MAX_USD = 2500000000000000;
+      const fmtUsd = (v) => {
+        const n = clampNum(v, -MAX_USD, MAX_USD, 0);
+        return `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
+      };
+      const fmtPct = (v, dp = 2) => `${clampNum(v, 0, 100, 0).toFixed(dp)}%`;
+      const fmtMs = (v) => `${Math.round(clampNum(v, 0, 600000, 0))}ms`;
+      const fmtBurn = (v) => `${clampNum(v, 0, 1000, 0).toFixed(2)}x`;
+
+      const statusOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(STATUS_META, k) ? STATUS_META[k] : STATUS_META.HEALTHY;
+      };
+      const paretoOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(PARETO_META, k) ? PARETO_META[k] : PARETO_META.PARETO_OPTIMAL;
+      };
+      const prioOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(PRIO_META, k) ? PRIO_META[k] : PRIO_META.LOW;
+      };
+
+      function showError(message) {
+        const box = $('v350SloError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function sloUrl() {
+        const params = new URLSearchParams({
+          profile: state.profile,
+          targetP95Ms: String(state.targetP95Ms),
+          targetSuccessPct: String(state.targetSuccessPct),
+        });
+        return `/api/slo?${params.toString()}`;
+      }
+
+      function renderSlo(report) {
+        const s = (report && typeof report.summary === 'object' && report.summary) || {};
+        const t = (report && typeof report.targets === 'object' && report.targets) || {};
+        const bd = (report && typeof report.breakdowns === 'object' && report.breakdowns) || {};
+        const sm = statusOf(s.status);
+        const score = Math.round(clampNum(s.sloScore, 0, 100, 100));
+        const reconOk = Boolean(s.reconciliationOk);
+        const profKey = String(report && report.profile).toLowerCase();
+        const safeProfile = Object.hasOwn(ALLOWED_PROFILES, profKey) ? ALLOWED_PROFILES[profKey] : state.profile;
+        const burn = clampNum(s.errorBudgetBurnRate, 0, 1000, 0);
+        const domCount = Number(fmtInt(s.dominatedModelCount));
+
+        const badge = $('v350SloStatusBadge');
+        badge.textContent = sm.label;
+        badge.className = `v350-status-badge ${sm.cls}`;
+
+        const scorePill = $('v350SloScorePill');
+        scorePill.textContent = `Score: ${score}/100`;
+        scorePill.className = `v080-pill ${score < 55 ? 'exceeded' : score < 80 ? 'warning' : 'ok'}`;
+
+        const burnPill = $('v350SloBurnPill');
+        burnPill.textContent = `Burn: ${fmtBurn(burn)}`;
+        burnPill.className = `v080-pill ${burn > 1 ? 'exceeded' : burn >= 0.7 ? 'warning' : 'ok'}`;
+
+        const paretoPill = $('v350SloParetoPill');
+        paretoPill.textContent = `Pareto: ${fmtInt(s.paretoOptimalCount)} opt / ${domCount} dom`;
+        paretoPill.className = `v080-pill ${domCount > 0 ? 'warning' : 'ok'}`;
+
+        const recPill = $('v350SloReconPill');
+        recPill.textContent = reconOk ? 'Math: Penny Exact' : 'Math: Mismatch';
+        recPill.className = `v080-pill ${reconOk ? 'ok' : 'exceeded'}`;
+
+        $('v350KpiP95').textContent = fmtMs(s.p95LatencyMs);
+        $('v350KpiP95Note').textContent = `p50 ${fmtMs(s.p50LatencyMs)} · p99 ${fmtMs(s.p99LatencyMs)}`;
+        $('v350KpiSuccess').textContent = fmtPct(s.successRatePct, 2);
+        $('v350KpiSuccessNote').textContent = `${fmtInt(s.errorCount)} err · ${fmtPct(s.fallbackRatePct, 1)} fallback`;
+        $('v350KpiBurn').textContent = fmtBurn(burn);
+        $('v350KpiBurnNote').textContent = `${fmtPct(s.errorBudgetRemainingPct, 1)} remaining`;
+        $('v350KpiCost1k').textContent = fmtUsd(s.costPer1kRequestsUsd);
+        $('v350KpiCost1kNote').textContent = `Target ${fmtUsd(t.targetCostPer1kUsd ?? 5)}/1k`;
+        $('v350KpiDominated').textContent = fmtUsd(s.dominatedSpendUsd);
+        $('v350KpiDominatedNote').textContent = `${domCount} dominated (${fmtPct(s.dominatedSpendSharePct, 1)})`;
+        $('v350KpiReclaim').textContent = fmtUsd(s.frontierReclaimableUsd);
+        $('v350KpiReclaimNote').textContent = `${fmtUsd(s.projectedMonthlyReclaimableUsd)}/mo projected`;
+
+        const modelList = Array.isArray(bd.models)
+          ? bd.models.filter((m) => m && typeof m === 'object' && !Array.isArray(m)).slice(0, 25)
+          : [];
+        const tbody = $('v350SloRows');
+        if (modelList.length) {
+          const trs = modelList.map((m) => {
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-slo-model', String(m.model || 'unknown').slice(0, 64));
+
+            const tdModel = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.className = 'v350-mono';
+            strong.textContent = String(m.model || 'unknown').slice(0, 96);
+            tdModel.appendChild(strong);
+            const subTier = document.createElement('span');
+            subTier.className = 'v350-sub';
+            subTier.textContent = `${String(m.tier || 'cloud').slice(0, 16)} · ${String(m.provider || 'unknown').slice(0, 32)}`;
+            tdModel.appendChild(subTier);
+            tr.appendChild(tdModel);
+
+            const tdReqs = document.createElement('td');
+            tdReqs.className = 'num v350-mono';
+            tdReqs.textContent = fmtInt(m.requests);
+            tr.appendChild(tdReqs);
+
+            const tdP95 = document.createElement('td');
+            tdP95.className = 'num v350-mono';
+            tdP95.textContent = fmtMs(m.p95LatencyMs);
+            const latSub = document.createElement('span');
+            latSub.className = 'v350-sub';
+            latSub.textContent = `p50 ${fmtMs(m.p50LatencyMs)}`;
+            tdP95.appendChild(latSub);
+            tr.appendChild(tdP95);
+
+            const tdOk = document.createElement('td');
+            tdOk.className = 'num v350-mono';
+            tdOk.textContent = fmtPct(m.successRatePct, 2);
+            tr.appendChild(tdOk);
+
+            const tdC1k = document.createElement('td');
+            tdC1k.className = 'num v350-mono';
+            tdC1k.textContent = fmtUsd(m.costPer1kUsd);
+            tr.appendChild(tdC1k);
+
+            const tdPareto = document.createElement('td');
+            const pm = paretoOf(m.paretoStatus);
+            const pPill = document.createElement('span');
+            pPill.className = `v080-pill ${pm.pill}`;
+            pPill.textContent = pm.label;
+            tdPareto.appendChild(pPill);
+            if (m.dominatedBy) {
+              const domSub = document.createElement('span');
+              domSub.className = 'v350-sub';
+              domSub.textContent = `by ${String(m.dominatedBy).slice(0, 48)}`;
+              tdPareto.appendChild(domSub);
+            }
+            tr.appendChild(tdPareto);
+
+            const tdRec = document.createElement('td');
+            tdRec.className = 'num v350-mono';
+            const recStrong = document.createElement('strong');
+            recStrong.textContent = fmtUsd(m.reclaimableUsd);
+            tdRec.appendChild(recStrong);
+            const spendSub = document.createElement('span');
+            spendSub.className = 'v350-sub';
+            spendSub.textContent = `${fmtUsd(m.spendUsd)} spend`;
+            tdRec.appendChild(spendSub);
+            tr.appendChild(tdRec);
+
+            return tr;
+          });
+          tbody.replaceChildren(...trs);
+        } else {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.setAttribute('colspan', '7');
+          td.textContent = 'No model telemetry recorded in this window. Pick a synthetic profile or log AI usage to evaluate SLOs.';
+          tr.appendChild(td);
+          tbody.replaceChildren(tr);
+        }
+
+        const recsRaw = Array.isArray(report && report.recommendations)
+          ? report.recommendations.filter((m) => m && typeof m === 'object' && !Array.isArray(m)).slice(0, 8)
+          : [];
+        const recUl = $('v350SloRecs');
+        if (recsRaw.length) {
+          const lis = recsRaw.map((rec) => {
+            const pm = prioOf(rec.priority);
+            const li = document.createElement('li');
+            const pill = document.createElement('span');
+            pill.className = `v080-pill ${pm.pill}`;
+            pill.textContent = pm.label;
+            li.appendChild(pill);
+            li.appendChild(document.createTextNode(' '));
+            const title = document.createElement('strong');
+            title.textContent = String(rec.title || '').slice(0, 160);
+            li.appendChild(title);
+            const est = document.createElement('span');
+            est.className = 'v350-mono';
+            est.textContent = ` (est. ${fmtUsd(rec.estimatedMonthlySavingsUsd)}/mo)`;
+            li.appendChild(est);
+            const sub = document.createElement('span');
+            sub.className = 'v350-sub';
+            sub.textContent = String(rec.action || '').slice(0, 260);
+            li.appendChild(sub);
+            return li;
+          });
+          recUl.replaceChildren(...lis);
+        } else {
+          const li = document.createElement('li');
+          li.textContent = 'No SLO or Pareto optimizations required.';
+          recUl.replaceChildren(li);
+        }
+
+        $('v350SloMeta').textContent =
+          `Profile ${safeProfile} · ${fmtInt(s.totalRequests)} req(s) · Status ${sm.label} (score ${score}/100) · p95 ${fmtMs(s.p95LatencyMs)} · Burn ${fmtBurn(burn)} · Reclaimable ${fmtUsd(s.frontierReclaimableUsd)}.`;
+      }
+
+      async function loadSlo() {
+        const mine = ++seq;
+        const url = sloUrl();
+        $('v350SloMeta').textContent = 'Evaluating SLO error budget & Latency-vs-Cost Pareto Frontier...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (!data || typeof data !== 'object') data = {};
+          if (mine !== seq) return;
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          if (data.format !== 'agentrelay-slo') throw new Error('unexpected response');
+          renderSlo(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            showError('');
+            $('v350SloMeta').textContent = 'Unlock the board to evaluate AI FinOps SLOs & Pareto Frontiers.';
+            return;
+          }
+          $('v350SloMeta').textContent = 'SLO & Pareto Frontier scorecard unavailable.';
+          showError(`Could not run SLO scorecard: ${err.message}`);
+        }
+      }
+
+      function applyP95Input(el) {
+        const clamped = Math.round(clampNum(el.value, 50, 120000, 2500));
+        state.targetP95Ms = clamped;
+        el.value = String(clamped);
+      }
+
+      function applySuccessInput(el) {
+        const clamped = Math.round(clampNum(el.value, 50, 99.99, 99.0) * 100) / 100;
+        state.targetSuccessPct = clamped;
+        el.value = String(clamped);
+      }
+
+      function applyControl(action, el) {
+        const v = String(el.value ?? '').trim();
+        if (action === 'v350-slo-profile') {
+          state.profile = Object.hasOwn(ALLOWED_PROFILES, v) ? ALLOWED_PROFILES[v] : 'ledger';
+          el.value = state.profile;
+        } else if (action === 'v350-slo-target-p95') {
+          applyP95Input(el);
+        } else if (action === 'v350-slo-target-success') {
+          applySuccessInput(el);
+        } else {
+          return;
+        }
+        loadSlo();
+      }
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'v350-slo-run') {
+          const pEl = $('v350SloTargetP95');
+          const sEl = $('v350SloTargetSuccess');
+          if (pEl) applyP95Input(pEl);
+          if (sEl) applySuccessInput(sEl);
+          loadSlo();
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'v350-slo-profile' || action === 'v350-slo-target-p95' || action === 'v350-slo-target-success') {
+          applyControl(action, el);
+        }
+      });
+
+      loadSlo();
     })();
   </script>
 </body>
