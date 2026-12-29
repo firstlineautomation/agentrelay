@@ -7434,22 +7434,26 @@
       const section = document.getElementById('v230ForecastSection');
       if (!section) return;
       const $ = (id) => document.getElementById(id);
-      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
       const ALLOWED_DAYS = ['7', '14', '30', '60', '90'];
       const ALLOWED_BUDGETS = ['', '10', '25', '50', '100', '250', '500'];
       const ALLOWED_OFFLOAD = ['0', '25', '50', '75', '100'];
       const ALLOWED_TARGETS = ['local', 'overflow'];
-      const STATUSES = { ON_TRACK: 'on_track', AT_RISK: 'at_risk', OVER_BUDGET: 'over_budget' };
-      const PILL_BY_STATUS = { ON_TRACK: 'ok', AT_RISK: 'warning', OVER_BUDGET: 'exceeded' };
-      const TIERS = { local: 'Tier 1 free local', overflow: 'Tier 2 overflow', cloud: 'Tier 3 cloud' };
+      const STATUSES = Object.assign(Object.create(null), { ON_TRACK: 'on_track', AT_RISK: 'at_risk', OVER_BUDGET: 'over_budget' });
+      const PILL_BY_STATUS = Object.assign(Object.create(null), { ON_TRACK: 'ok', AT_RISK: 'warning', OVER_BUDGET: 'exceeded' });
+      const TIERS = Object.assign(Object.create(null), { local: 'Tier 1 free local', overflow: 'Tier 2 overflow', cloud: 'Tier 3 cloud' });
       const state = { days: '30', monthlyBudgetUsd: '', offloadPct: '0', offloadTarget: 'local' };
       let seq = 0;
 
       const fmtUsd = (v) => (Number.isFinite(Number(v)) ? `$${Number(v).toFixed(4)}` : '$0.0000');
       const fmtNum = (v) => (Number.isFinite(Number(v)) ? String(Math.round(Number(v) * 100) / 100) : '0');
-      const statusOf = (v) => (STATUSES[String(v)] ? String(v) : 'ON_TRACK');
-      const tierOf = (v) => (TIERS[String(v)] ? String(v) : 'cloud');
+      const statusOf = (v) => {
+        const k = String(v);
+        return Object.hasOwn(STATUSES, k) ? k : 'ON_TRACK';
+      };
+      const tierOf = (v) => {
+        const k = String(v);
+        return Object.hasOwn(TIERS, k) ? k : 'cloud';
+      };
       const fmtRunway = (b) => {
         if (!b || b.monthlyBudgetUsd === null || b.monthlyBudgetUsd === undefined) return 'n/a';
         if (b.alreadyExhausted) return '0.00 d';
@@ -7489,7 +7493,8 @@
         const runwayStr = fmtRunway(b);
         $('v230ForecastRunway').textContent = `Runway: ${runwayStr}`;
         $('v230ForecastRunway').className = `v080-pill ${PILL_BY_STATUS[st]}`;
-        $('v230ForecastSimStatus').textContent = `Simulated (${fmtNum(sim.offloadPct)}% -> ${String(sim.offloadTarget || 'local')}): ${simSt}`;
+        const simTarget = ALLOWED_TARGETS.includes(String(sim.offloadTarget)) ? String(sim.offloadTarget) : 'local';
+        $('v230ForecastSimStatus').textContent = `Simulated (${fmtNum(sim.offloadPct)}% -> ${simTarget}): ${simSt}`;
         $('v230ForecastSimStatus').className = `v080-pill ${PILL_BY_STATUS[simSt]}`;
 
         $('v230KpiDaily').textContent = `${fmtUsd(v.weightedUsdPerDay)}/d`;
@@ -7499,27 +7504,51 @@
         $('v230KpiRunway').textContent = runwayStr;
         $('v230KpiSaved').textContent = fmtUsd(sim.savings30dUsd);
 
+        const tbody = $('v230ForecastRows');
         const list = Array.isArray(d && d.tiers) ? d.tiers : [];
-        $('v230ForecastRows').innerHTML = list.length
-          ? list.map((row) => {
-              const t = tierOf(row && row.tier);
-              return (
-                `<tr data-forecast-tier="${esc(t)}">` +
-                `<td><strong>${esc(TIERS[t])}</strong></td>` +
-                `<td class="num v230-mono">${esc(fmtUsd(row && row.weightedUsdPerDay))}</td>` +
-                `<td class="num v230-mono">${esc(fmtUsd(row && row.projected7dSpendUsd))}</td>` +
-                `<td class="num v230-mono">${esc(fmtUsd(row && row.projected30dSpendUsd))}</td>` +
-                `<td class="num v230-mono">${esc(fmtUsd(row && row.projectedEomSpendUsd))}</td>` +
-                `<td class="num v230-mono">${esc(fmtUsd(row && row.simulated30dSpendUsd))}</td>` +
-                `<td class="num v230-mono">${esc(fmtNum(row && row.simulated30dRequests))}</td></tr>`
-              );
-            }).join('')
-          : '<tr><td colspan="7">No ledger rows available in this window.</td></tr>';
+        if (list.length) {
+          const rows = list.map((row) => {
+            const t = tierOf(row && row.tier);
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-forecast-tier', t);
 
+            const tdLabel = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.textContent = TIERS[t];
+            tdLabel.appendChild(strong);
+            tr.appendChild(tdLabel);
+
+            const cells = [
+              fmtUsd(row && row.weightedUsdPerDay),
+              fmtUsd(row && row.projected7dSpendUsd),
+              fmtUsd(row && row.projected30dSpendUsd),
+              fmtUsd(row && row.projectedEomSpendUsd),
+              fmtUsd(row && row.simulated30dSpendUsd),
+              fmtNum(row && row.simulated30dRequests),
+            ];
+            for (const text of cells) {
+              const td = document.createElement('td');
+              td.className = 'num v230-mono';
+              td.textContent = text;
+              tr.appendChild(td);
+            }
+            return tr;
+          });
+          tbody.replaceChildren(...rows);
+        } else {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.setAttribute('colspan', '7');
+          td.textContent = 'No ledger rows available in this window.';
+          tr.appendChild(td);
+          tbody.replaceChildren(tr);
+        }
+
+        const capNum = Number(b.monthlyBudgetUsd);
         const capTxt =
-          b.monthlyBudgetUsd === null || b.monthlyBudgetUsd === undefined
+          b.monthlyBudgetUsd === null || b.monthlyBudgetUsd === undefined || !Number.isFinite(capNum)
             ? 'no monthly cap configured'
-            : `cap $${Number(b.monthlyBudgetUsd).toFixed(2)} (${String(b.budgetSource || 'configured')})`;
+            : `cap $${capNum.toFixed(2)} (${String(b.budgetSource || 'configured')})`;
         $('v230ForecastMeta').textContent =
           `${String((d && d.advice) || '')} Month ${String(b.month || '')} · ${capTxt} · MTD ${fmtUsd(b.mtdSpendUsd)} · workspace ${String((d && d.workspace) || 'all')}.`;
       }

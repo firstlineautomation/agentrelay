@@ -61,7 +61,7 @@ export function normalizeReportHtmlOptions({ days, workspace } = {}) {
 
 const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
 /** Defang scheme://host text so the report contains zero URLs. */
-export const defangUrls = (s) => String(s ?? '').replace(/\b([a-z][a-z0-9+.-]*):\/\//gi, '$1[:]//');
+export const defangUrls = (s) => String(s ?? '').replace(/(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*):\/\//gi, '$1[:]//');
 /** Scrub secrets → defang URLs → HTML-escape. Every dynamic value goes through this. */
 export const escHtml = (value) => defangUrls(scrubSecrets(String(value ?? ''))).replace(/[&<>"'`]/g, (ch) => HTML_ESCAPES[ch]);
 

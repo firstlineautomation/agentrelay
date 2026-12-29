@@ -67,12 +67,37 @@ function openBrowserUrl(targetUrl) {
   }
 }
 
+function writeFileSecureNoFollow(targetPath, content) {
+  const openFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_TRUNC |
+    (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(targetPath, openFlags, 0o600);
+  try {
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+      if (written <= 0) throw new Error(`Short write while writing ${targetPath}`);
+      offset += written;
+    }
+    try {
+      fs.fchmodSync(fd, 0o600);
+    } catch {
+      // Platforms/filesystems without fchmod support
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function parseArgs(argv) {
   const first = argv[0];
   const hasExplicitCommand = first && !first.startsWith('-');
   const command = hasExplicitCommand ? first : 'serve';
   const rest = hasExplicitCommand ? argv.slice(1) : argv;
-  const flags = {};
+  const flags = Object.create(null);
   const positional = [];
 
   for (let i = 0; i < rest.length; i++) {
@@ -1180,7 +1205,8 @@ async function main() {
         if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
         if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
         if (flags.html !== undefined && !String(flags.html).trim()) throw new Error('--html must be given a file path');
-        if (flags.html && flags.out) throw new Error('Specify either --html <path> or --out <path>, not both');
+        if (flags.out !== undefined && !String(flags.out).trim()) throw new Error('--out must be given a file path');
+        if (flags.html !== undefined && flags.out !== undefined) throw new Error('Specify either --html <path> or --out <path>, not both');
 
         const report = buildBudgetForecast(hub, {
           days: flags.days,
@@ -1194,7 +1220,7 @@ async function main() {
         if (typeof flags.html === 'string' && flags.html.trim()) {
           const htmlPath = path.resolve(flags.html.trim());
           const htmlDoc = formatForecastHtml(report);
-          fs.writeFileSync(htmlPath, htmlDoc, 'utf8');
+          writeFileSecureNoFollow(htmlPath, htmlDoc);
           if (formats.length === 0) {
             console.log(`Wrote ${htmlPath} (Forecast ${report.status}, EOM $${report.budget.projectedMonthEndSpendUsd.toFixed(4)}, 0 external URLs)`);
           } else {
@@ -1213,7 +1239,7 @@ async function main() {
               : formatForecastText(report);
           if (typeof flags.out === 'string' && flags.out.trim()) {
             const outPath = path.resolve(flags.out.trim());
-            fs.writeFileSync(outPath, output, 'utf8');
+            writeFileSecureNoFollow(outPath, output);
             console.log(`Wrote ${outPath} (Forecast ${report.status}, EOM $${report.budget.projectedMonthEndSpendUsd.toFixed(4)})`);
           } else {
             process.stdout.write(output);

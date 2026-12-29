@@ -139,7 +139,10 @@ export function deepRedact(value, counter = { count: 0 }) {
 }
 
 function round6(n) {
-  return Math.round((Number(n) || 0) * 1e6) / 1e6;
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  const scaled = v * 1e6;
+  return Number.isFinite(scaled) ? Math.round(scaled) / 1e6 : 0;
 }
 
 function optionalRate(value, label) {
@@ -3021,10 +3024,15 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return Math.round(n * 1000) / 1000;
   }
 
-  function nonNegativeOrUndefined(value, label) {
+  const MAX_LOG_COST_USD = 1e9;
+  const MAX_LOG_TOKENS = 1e12;
+  const MAX_LOG_CHARS = 1e12;
+
+  function nonNegativeOrUndefined(value, label, max = Infinity) {
     if (value === undefined || value === null || value === '') return undefined;
     const n = Number(value);
     if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be a non-negative number`);
+    if (Number.isFinite(max) && n > max) throw new Error(`${label} must be at most ${max}`);
     return n;
   }
 
@@ -3058,17 +3066,20 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     const budget = getBudget();
 
     const inTok =
-      nonNegativeOrUndefined(inputTokensEst, 'inputTokensEst') ??
-      estimateTokensFromChars(nonNegativeOrUndefined(inputChars, 'inputChars') || 0, rules.charsPerToken);
+      nonNegativeOrUndefined(inputTokensEst, 'inputTokensEst', MAX_LOG_TOKENS) ??
+      estimateTokensFromChars(nonNegativeOrUndefined(inputChars, 'inputChars', MAX_LOG_CHARS) || 0, rules.charsPerToken);
     const outTok =
-      nonNegativeOrUndefined(outputTokensEst, 'outputTokensEst') ??
-      estimateTokensFromChars(nonNegativeOrUndefined(outputChars, 'outputChars') || 0, rules.charsPerToken);
+      nonNegativeOrUndefined(outputTokensEst, 'outputTokensEst', MAX_LOG_TOKENS) ??
+      estimateTokensFromChars(nonNegativeOrUndefined(outputChars, 'outputChars', MAX_LOG_CHARS) || 0, rules.charsPerToken);
 
     const cloudEst =
-      nonNegativeOrUndefined(estimatedCloudCostUsd, 'estimatedCloudCostUsd') ??
+      nonNegativeOrUndefined(estimatedCloudCostUsd, 'estimatedCloudCostUsd', MAX_LOG_COST_USD) ??
       estimateCostUsd({ inputTokens: inTok, outputTokens: outTok, inputPerM: budget.cloudInputPerM, outputPerM: budget.cloudOutputPerM });
+    if (!Number.isFinite(cloudEst) || cloudEst < 0 || cloudEst > MAX_LOG_COST_USD) {
+      throw new Error(`estimatedCloudCostUsd must be a finite number between 0 and ${MAX_LOG_COST_USD}`);
+    }
 
-    let actual = nonNegativeOrUndefined(actualCostUsd, 'actualCostUsd');
+    let actual = nonNegativeOrUndefined(actualCostUsd, 'actualCostUsd', MAX_LOG_COST_USD);
     if (actual === undefined) {
       if (resolvedTier === 'local') actual = 0;
       else if (resolvedTier === 'overflow') {
@@ -3079,6 +3090,9 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
           outputPerM: agent?.outputCostPerM ?? budget.overflowOutputPerM,
         });
       } else actual = cloudEst;
+    }
+    if (!Number.isFinite(actual) || actual < 0 || actual > MAX_LOG_COST_USD) {
+      throw new Error(`actualCostUsd must be a finite number between 0 and ${MAX_LOG_COST_USD}`);
     }
     const saved = round6(Math.max(0, cloudEst - actual));
     const ws = normalizeWorkspace(workspace || agent?.workspace);

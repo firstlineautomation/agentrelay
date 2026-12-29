@@ -61,10 +61,35 @@ const TIER_LABELS = Object.freeze({
 });
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
+const MAX_ENTRY_COST_USD = 1e9;
+const MAX_ENTRY_TOKENS = 1e12;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
-const round6 = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
-const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const pct = (part, whole) => (whole > 0 ? round2((part / whole) * 100) : 0);
+const finiteNum = (n) => {
+  const v = Number(n);
+  return Number.isFinite(v) ? v : 0;
+};
+const safeNonNeg = (v, max = Infinity) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Number.isFinite(max) ? Math.min(n, max) : n;
+};
+const round6 = (n) => {
+  const v = finiteNum(n);
+  const scaled = v * 1e6;
+  return Number.isFinite(scaled) ? Math.round(scaled) / 1e6 : 0;
+};
+const round2 = (n) => {
+  const v = finiteNum(n);
+  const scaled = v * 100;
+  return Number.isFinite(scaled) ? Math.round(scaled) / 100 : 0;
+};
+const safeRoundInt = (n) => {
+  const r = Math.round(finiteNum(n));
+  return Number.isFinite(r) ? r : 0;
+};
+const pct = (part, whole) => (Number.isFinite(part) && Number.isFinite(whole) && whole > 0 ? round2((part / whole) * 100) : 0);
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const badRequest = (message) => Object.assign(new Error(message), { statusCode: 400 });
 const isBlank = (v) => v === undefined || v === null || v === '' || v === true;
@@ -85,12 +110,11 @@ function parseDays(value) {
 function parseWorkspace(value) {
   if (isBlank(value)) return null;
   if (typeof value !== 'string') throw badRequest('workspace must be a string');
-  const w = value.trim();
-  if (!w || w.toLowerCase() === 'all') return null;
-  // eslint-disable-next-line no-control-regex
-  if (w.length > FORECAST_MAX_WORKSPACE_LENGTH || /[\u0000-\u001f\u007f]/.test(w)) {
+  if (value.length > FORECAST_MAX_WORKSPACE_LENGTH || CONTROL_CHARS_RE.test(value)) {
     throw badRequest(`workspace must be at most ${FORECAST_MAX_WORKSPACE_LENGTH} printable characters`);
   }
+  const w = value.trim();
+  if (!w || w.toLowerCase() === 'all') return null;
   return w;
 }
 
@@ -155,7 +179,7 @@ export function normalizeForecastOptions({
  * Strict allowlist: unknown, repeated, or out-of-bounds params throw 400 without echoing bad input.
  */
 export function parseForecastQuery(searchParams) {
-  const raw = {};
+  const raw = Object.create(null);
   for (const name of new Set(searchParams.keys())) {
     if (!FORECAST_QUERY_PARAMS.includes(name)) {
       throw badRequest(`unknown query parameter (allowed: ${FORECAST_QUERY_PARAMS.join(', ')})`);
@@ -188,15 +212,18 @@ function normalizeEntry(row) {
   if (!Number.isFinite(ts)) return null;
   const rawTier = String(row.tier ?? '').trim().toLowerCase();
   const tier = TIERS.includes(rawTier) ? rawTier : 'cloud';
-  const nonNeg = (v) => Math.max(0, Number(v) || 0);
-  const ws = scrubSecrets(String(row.workspace ?? 'default').trim().slice(0, FORECAST_MAX_WORKSPACE_LENGTH)) || 'default';
+  const nonNeg = (v, max = MAX_ENTRY_TOKENS) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(n, max) : 0;
+  };
+  const ws = scrubSecrets(String(row.workspace ?? 'default').trim()).slice(0, FORECAST_MAX_WORKSPACE_LENGTH).trim() || 'default';
   return {
     ts,
     tier,
     workspace: ws,
-    tokens: nonNeg(row.inputTokens) + nonNeg(row.outputTokens),
-    actualUsd: nonNeg(row.actualCostUsd),
-    baselineUsd: nonNeg(row.estimatedCloudCostUsd),
+    tokens: Math.min(MAX_ENTRY_TOKENS, nonNeg(row.inputTokens, MAX_ENTRY_TOKENS) + nonNeg(row.outputTokens, MAX_ENTRY_TOKENS)),
+    actualUsd: nonNeg(row.actualCostUsd, MAX_ENTRY_COST_USD),
+    baselineUsd: nonNeg(row.estimatedCloudCostUsd, MAX_ENTRY_COST_USD),
   };
 }
 
@@ -298,8 +325,10 @@ export function computeBudgetForecast({
   const monthStartMs = Date.UTC(utcYear, utcMonth, 1, 0, 0, 0, 0);
   const nextMonthStartMs = Date.UTC(utcYear, utcMonth + 1, 1, 0, 0, 0, 0);
   const daysInMonth = Math.round((nextMonthStartMs - monthStartMs) / DAY);
-  const elapsedDaysInMonth = round2(Math.max(1 / 24, (nowMs - monthStartMs) / DAY));
-  const remainingDaysInMonth = round2(Math.max(0, (nextMonthStartMs - nowMs) / DAY));
+  const elapsedDaysRaw = Math.max(0, (nowMs - monthStartMs) / DAY);
+  const remainingDaysRaw = Math.max(0, (nextMonthStartMs - nowMs) / DAY);
+  const elapsedDaysInMonth = round2(Math.max(1 / 24, elapsedDaysRaw));
+  const remainingDaysInMonth = round2(remainingDaysRaw);
   const monthLabel = `${utcYear}-${String(utcMonth + 1).padStart(2, '0')}`;
   const currentUtcDay = nowDate.getUTCDate(); // 1..daysInMonth
 
@@ -387,7 +416,7 @@ export function computeBudgetForecast({
     weightedSpendUsd: round6(weightedUsdPerDay * horizonDays),
     spendUsd: round6(weightedUsdPerDay * horizonDays),
     requests: round2(weightedRequestsPerDay * horizonDays),
-    tokens: Math.round(weightedTokensPerDay * horizonDays),
+    tokens: safeRoundInt(weightedTokensPerDay * horizonDays),
     byTier: Object.fromEntries(
       TIERS.map((t) => [
         t,
@@ -396,7 +425,7 @@ export function computeBudgetForecast({
           weightedSpendUsd: round6(tierVelocity[t]._rawWeightedUsdPerDay * horizonDays),
           spendUsd: round6(tierVelocity[t]._rawWeightedUsdPerDay * horizonDays),
           requests: round2(tierVelocity[t]._rawWeightedReqPerDay * horizonDays),
-          tokens: Math.round(tierVelocity[t]._rawWeightedTokPerDay * horizonDays),
+          tokens: safeRoundInt(tierVelocity[t]._rawWeightedTokPerDay * horizonDays),
         },
       ])
     ),
@@ -405,8 +434,8 @@ export function computeBudgetForecast({
   const eomByTier = Object.fromEntries(
     TIERS.map((t) => {
       const mtd = mtdByTier[t];
-      const remLinear = tierVelocity[t]._rawLinearUsdPerDay * remainingDaysInMonth;
-      const remWeighted = tierVelocity[t]._rawWeightedUsdPerDay * remainingDaysInMonth;
+      const remLinear = tierVelocity[t]._rawLinearUsdPerDay * remainingDaysRaw;
+      const remWeighted = tierVelocity[t]._rawWeightedUsdPerDay * remainingDaysRaw;
       return [
         t,
         {
@@ -415,8 +444,8 @@ export function computeBudgetForecast({
           linearSpendUsd: round6(mtd.actualUsd + remLinear),
           weightedSpendUsd: round6(mtd.actualUsd + remWeighted),
           spendUsd: round6(mtd.actualUsd + remWeighted),
-          requests: round2(mtd.requests + tierVelocity[t]._rawWeightedReqPerDay * remainingDaysInMonth),
-          tokens: Math.round(mtd.tokens + tierVelocity[t]._rawWeightedTokPerDay * remainingDaysInMonth),
+          requests: round2(mtd.requests + tierVelocity[t]._rawWeightedReqPerDay * remainingDaysRaw),
+          tokens: safeRoundInt(mtd.tokens + tierVelocity[t]._rawWeightedTokPerDay * remainingDaysRaw),
         },
       ];
     })
@@ -432,12 +461,12 @@ export function computeBudgetForecast({
       remainingDaysInMonth,
       mtdSpendUsd: round6(mtdTotal.actualUsd),
       mtdRequests: mtdTotal.requests,
-      remainingProjectedSpendUsd: round6(weightedUsdPerDay * remainingDaysInMonth),
-      linearSpendUsd: round6(mtdTotal.actualUsd + linearUsdPerDay * remainingDaysInMonth),
-      weightedSpendUsd: round6(mtdTotal.actualUsd + weightedUsdPerDay * remainingDaysInMonth),
-      spendUsd: round6(mtdTotal.actualUsd + weightedUsdPerDay * remainingDaysInMonth),
-      requests: round2(mtdTotal.requests + weightedRequestsPerDay * remainingDaysInMonth),
-      tokens: Math.round(mtdTotal.tokens + weightedTokensPerDay * remainingDaysInMonth),
+      remainingProjectedSpendUsd: round6(weightedUsdPerDay * remainingDaysRaw),
+      linearSpendUsd: round6(mtdTotal.actualUsd + linearUsdPerDay * remainingDaysRaw),
+      weightedSpendUsd: round6(mtdTotal.actualUsd + weightedUsdPerDay * remainingDaysRaw),
+      spendUsd: round6(mtdTotal.actualUsd + weightedUsdPerDay * remainingDaysRaw),
+      requests: round2(mtdTotal.requests + weightedRequestsPerDay * remainingDaysRaw),
+      tokens: safeRoundInt(mtdTotal.tokens + weightedTokensPerDay * remainingDaysRaw),
       byTier: eomByTier,
     },
   };
@@ -448,7 +477,7 @@ export function computeBudgetForecast({
   if (monthlyBudgetUsd === null) {
     const cap = Number(configuredMonthlyCapUsd);
     if (Number.isFinite(cap) && cap > 0) {
-      monthlyBudgetUsd = round6(cap);
+      monthlyBudgetUsd = round6(Math.min(cap, MAX_ENTRY_COST_USD));
       budgetSource = 'configured';
     } else {
       budgetSource = 'none';
@@ -459,7 +488,7 @@ export function computeBudgetForecast({
     monthlyBudgetUsd,
     mtdSpendUsd: mtdTotal.actualUsd,
     dailyRateUsd: weightedUsdPerDay,
-    remainingDaysInMonth,
+    remainingDaysInMonth: remainingDaysRaw,
     nowMs,
   });
 
@@ -495,7 +524,7 @@ export function computeBudgetForecast({
       monthlyBudgetUsd,
       mtdSpendUsd: mtdTotal.actualUsd,
       dailyRateUsd: simulatedDailySpendUsd,
-      remainingDaysInMonth,
+      remainingDaysInMonth: remainingDaysRaw,
       nowMs,
     });
 
@@ -533,8 +562,9 @@ export function computeBudgetForecast({
       dailySavingsUsd: round6(dailySavingsUsd),
       savings7dUsd: round6(dailySavingsUsd * 7),
       savings30dUsd: round6(dailySavingsUsd * 30),
-      savingsEomUsd: round6(dailySavingsUsd * remainingDaysInMonth),
+      savingsEomUsd: round6(dailySavingsUsd * remainingDaysRaw),
       simulatedDailySpendUsd: round6(simulatedDailySpendUsd),
+      _rawSimulatedDailySpendUsd: simulatedDailySpendUsd,
       simulated7dSpendUsd: round6(simulatedDailySpendUsd * 7),
       simulated30dSpendUsd: round6(simulatedDailySpendUsd * 30),
       simulatedMonthEndSpendUsd: simEval.projectedMonthEndSpendUsd,
@@ -548,7 +578,7 @@ export function computeBudgetForecast({
     };
   };
 
-  const simulation = simulateAtPct(offloadPct, offloadTarget);
+  const { _rawSimulatedDailySpendUsd: rawSimulatedDailySpendUsd, ...simulation } = simulateAtPct(offloadPct, offloadTarget);
   const scenarios = FORECAST_SCENARIO_PCTS.map((p) => {
     const s = simulateAtPct(p, offloadTarget);
     return {
@@ -564,7 +594,7 @@ export function computeBudgetForecast({
     };
   });
 
-  // Daily cumulative burn curve across current UTC month (days 1..daysInMonth)
+  // Daily cumulative burn curve across current UTC month (days 1..daysInMonth), aligned to exact remainingDaysRaw
   const burnCurve = [];
   let runningActual = 0;
   for (let d = 1; d <= daysInMonth; d++) {
@@ -581,17 +611,29 @@ export function computeBudgetForecast({
         budgetCapUsd: monthlyBudgetUsd,
       });
     } else {
-      const daysAhead = d - currentUtcDay;
+      const dayEndMs = Date.UTC(utcYear, utcMonth, d + 1, 0, 0, 0, 0);
+      const daysAhead = Math.max(0, (dayEndMs - nowMs) / DAY);
       burnCurve.push({
         day: d,
         date: `${monthLabel}-${String(d).padStart(2, '0')}`,
         kind: 'projected',
         actualCumulativeUsd: null,
         baselineCumulativeUsd: round6(mtdTotal.actualUsd + weightedUsdPerDay * daysAhead),
-        simulatedCumulativeUsd: round6(mtdTotal.actualUsd + simulation.simulatedDailySpendUsd * daysAhead),
+        simulatedCumulativeUsd: round6(mtdTotal.actualUsd + rawSimulatedDailySpendUsd * daysAhead),
         budgetCapUsd: monthlyBudgetUsd,
       });
     }
+  }
+  if (currentUtcDay === daysInMonth && remainingDaysRaw > 0) {
+    burnCurve.push({
+      day: daysInMonth,
+      date: `${monthLabel}-${String(daysInMonth).padStart(2, '0')}`,
+      kind: 'projected',
+      actualCumulativeUsd: null,
+      baselineCumulativeUsd: round6(mtdTotal.actualUsd + weightedUsdPerDay * remainingDaysRaw),
+      simulatedCumulativeUsd: round6(mtdTotal.actualUsd + rawSimulatedDailySpendUsd * remainingDaysRaw),
+      budgetCapUsd: monthlyBudgetUsd,
+    });
   }
 
   const tiers = TIERS.map((t) => {
@@ -754,7 +796,7 @@ export function buildBudgetForecast(source, options = {}, { now = () => Date.now
 /* ------------------------------------------------------------------------- */
 
 const usd = (n, dp = 4) => {
-  const v = Number(n) || 0;
+  const v = finiteNum(n);
   return `${v < 0 ? '-' : ''}$${Math.abs(v).toFixed(dp)}`;
 };
 const usd2 = (n) => usd(n, 2);
@@ -777,10 +819,11 @@ export function formatForecastText(forecast) {
   const b = f.budget;
   const p = f.projections;
   const s = f.simulation;
+  const trendVal = finiteNum(v.burnTrendPct);
   const lines = [
     `AgentRelay Budget Burn & Quota Forecast [${f.status}]`,
     `Workspace: ${scrubSecrets(f.workspace)} | Lookback: ${f.lookbackDays}d (7d weight ${Math.round(f.weights.recent7d * 100)}%) | Month: ${b.month}`,
-    `Velocity : linear ${usd(v.linearUsdPerDay)}/day | 7d ${usd(v.recent7dUsdPerDay)}/day | weighted ${usd(v.weightedUsdPerDay)}/day (trend ${v.burnTrendPct >= 0 ? '+' : ''}${v.burnTrendPct.toFixed(2)}%)`,
+    `Velocity : linear ${usd(v.linearUsdPerDay)}/day | 7d ${usd(v.recent7dUsdPerDay)}/day | weighted ${usd(v.weightedUsdPerDay)}/day (trend ${trendVal >= 0 ? '+' : ''}${trendVal.toFixed(2)}%)`,
     `Horizon  : 7d ${usd(p['7d'].spendUsd)} (${p['7d'].requests} req) | 30d ${usd(p['30d'].spendUsd)} (${p['30d'].requests} req) | EOM ${usd(p.eom.spendUsd)} (${p.eom.requests} req)`,
     `Budget   : ${b.monthlyBudgetUsd === null ? 'none configured' : `${usd2(b.monthlyBudgetUsd)} cap (${b.budgetSource})`} | MTD ${usd(b.mtdSpendUsd)} | EOM ${usd(b.projectedMonthEndSpendUsd)} (${pctText(b.projectedUtilizationPct)}) | Runway ${daysText(b.daysUntilExhaustion, b.exhaustionUnbounded, b.alreadyExhausted)}${b.exhaustionDate ? ` (${b.exhaustionDate})` : ''}`,
     `Offload  : ${s.offloadPct}% cloud -> ${s.offloadTarget} | saves ${usd(s.savings7dUsd)} (7d), ${usd(s.savings30dUsd)} (30d), ${usd(s.savingsEomUsd)} (EOM) | sim EOM ${usd(s.simulatedMonthEndSpendUsd)} [${s.simulatedStatus}]`,
@@ -803,13 +846,14 @@ export function formatForecastMarkdown(forecast) {
   const b = f.budget;
   const p = f.projections;
   const s = f.simulation;
+  const trendVal = finiteNum(v.burnTrendPct);
   const lines = [
     '# AgentRelay Budget Burn & Quota Forecast',
     '',
     `- **Status:** \`${f.status}\` — ${md(f.advice)}`,
     `- **Workspace:** ${md(f.workspace)}`,
     `- **Lookback:** last ${f.lookbackDays} day(s) · 7d-weighted burn (${Math.round(f.weights.recent7d * 100)}% 7d / ${Math.round(f.weights.linear * 100)}% linear) · ${f.totals.lookbackRequests} request(s)`,
-    `- **Daily Velocity:** linear ${usd(v.linearUsdPerDay)}/day · recent 7d ${usd(v.recent7dUsdPerDay)}/day · weighted **${usd(v.weightedUsdPerDay)}/day** (trend ${v.burnTrendPct >= 0 ? '+' : ''}${v.burnTrendPct.toFixed(2)}%)`,
+    `- **Daily Velocity:** linear ${usd(v.linearUsdPerDay)}/day · recent 7d ${usd(v.recent7dUsdPerDay)}/day · weighted **${usd(v.weightedUsdPerDay)}/day** (trend ${trendVal >= 0 ? '+' : ''}${trendVal.toFixed(2)}%)`,
     `- **Monthly Budget (${md(b.month)}):** ${b.monthlyBudgetUsd === null ? 'no cap set' : `${usd2(b.monthlyBudgetUsd)} (${b.budgetSource})`} · MTD ${usd(b.mtdSpendUsd)} · projected EOM **${usd(b.projectedMonthEndSpendUsd)}** (${pctText(b.projectedUtilizationPct)})`,
     `- **Days Until Cap Exhaustion:** ${daysText(b.daysUntilExhaustion, b.exhaustionUnbounded, b.alreadyExhausted)}${b.exhaustionDate ? ` (est. ${b.exhaustionDate})` : ''}`,
     '',
@@ -952,18 +996,19 @@ function renderBurnCurveSvg(forecast) {
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const curve = Array.isArray(forecast.burnCurve) && forecast.burnCurve.length ? forecast.burnCurve : [{ day: 1, kind: 'today', actualCumulativeUsd: 0, baselineCumulativeUsd: 0, simulatedCumulativeUsd: 0 }];
-  const maxDay = Math.max(2, curve.length);
+  const maxDay = Math.max(2, curve.reduce((m, c) => (Number.isFinite(Number(c.day)) && Number(c.day) > m ? Number(c.day) : m), 0));
   const cap = forecast.budget?.monthlyBudgetUsd;
+  const hasFiniteCap = cap !== null && cap !== undefined && Number.isFinite(Number(cap)) && Number(cap) >= 0;
 
-  const yValues = [
-    ...(cap !== null && cap !== undefined ? [Number(cap)] : []),
-    ...curve.map((c) => Math.max(Number(c.actualCumulativeUsd) || 0, Number(c.baselineCumulativeUsd) || 0, Number(c.simulatedCumulativeUsd) || 0)),
-  ];
-  const rawMaxY = Math.max(0, ...yValues);
-  const yMax = rawMaxY > 0 ? rawMaxY * 1.12 : 1;
+  let rawMaxY = hasFiniteCap ? safeNonNeg(cap) : 0;
+  for (const c of curve) {
+    const ptMax = Math.max(safeNonNeg(c.actualCumulativeUsd), safeNonNeg(c.baselineCumulativeUsd), safeNonNeg(c.simulatedCumulativeUsd));
+    if (Number.isFinite(ptMax) && ptMax > rawMaxY) rawMaxY = ptMax;
+  }
+  const yMax = rawMaxY > 0 && Number.isFinite(rawMaxY * 1.12) ? rawMaxY * 1.12 : 1;
 
-  const xOf = (day) => padL + ((day - 1) / Math.max(1, maxDay - 1)) * plotW;
-  const yOf = (val) => padT + plotH - (Math.max(0, Number(val) || 0) / yMax) * plotH;
+  const xOf = (day) => padL + ((finiteNum(day) - 1) / Math.max(1, maxDay - 1)) * plotW;
+  const yOf = (val) => padT + plotH - (safeNonNeg(val) / yMax) * plotH;
 
   // Horizontal grid lines (4 ticks)
   const gridLines = [];
@@ -973,7 +1018,7 @@ function renderBurnCurveSvg(forecast) {
     const y = padT + plotH * frac;
     gridLines.push(
       `<line class="svg-grid" x1="${fmtCoord(padL)}" y1="${fmtCoord(y)}" x2="${fmtCoord(W - padR)}" y2="${fmtCoord(y)}"/>` +
-        `<text class="svg-label" x="${fmtCoord(padL - 6)}" y="${fmtCoord(y + 4)}" text-anchor="end">${escHtml(`$${val.toFixed(2)}`)}</text>`
+        `<text class="svg-label" x="${fmtCoord(padL - 6)}" y="${fmtCoord(y + 4)}" text-anchor="end">${escHtml(usd2(val))}</text>`
     );
   }
 
@@ -985,7 +1030,7 @@ function renderBurnCurveSvg(forecast) {
 
   const actualPts = curve.filter((c) => c.actualCumulativeUsd !== null);
   const todayPt = actualPts[actualPts.length - 1] || curve[0];
-  const futurePts = curve.filter((c) => c.day >= todayPt.day);
+  const futurePts = curve.filter((c) => c === todayPt || c.kind === 'projected');
 
   const polyPath = (pts, key) =>
     pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${fmtCoord(xOf(p.day))} ${fmtCoord(yOf(p[key]))}`).join(' ');
@@ -996,11 +1041,11 @@ function renderBurnCurveSvg(forecast) {
   const todayDot = `<circle class="svg-dot" cx="${fmtCoord(xOf(todayPt.day))}" cy="${fmtCoord(yOf(todayPt.actualCumulativeUsd ?? 0))}" r="4"/>`;
 
   let capLine = '';
-  if (cap !== null && cap !== undefined && Number.isFinite(Number(cap))) {
+  if (hasFiniteCap) {
     const cy = yOf(cap);
     capLine =
       `<line class="svg-cap" x1="${fmtCoord(padL)}" y1="${fmtCoord(cy)}" x2="${fmtCoord(W - padR)}" y2="${fmtCoord(cy)}"/>` +
-      `<text class="svg-val" x="${fmtCoord(W - padR - 4)}" y="${fmtCoord(Math.max(padT + 12, cy - 5))}" text-anchor="end">${escHtml(`Cap $${Number(cap).toFixed(2)}`)}</text>`;
+      `<text class="svg-val" x="${fmtCoord(W - padR - 4)}" y="${fmtCoord(Math.max(padT + 12, cy - 5))}" text-anchor="end">${escHtml(`Cap ${usd2(cap)}`)}</text>`;
   }
 
   return `<svg class="chart" id="burnCurveChart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly cumulative budget burn curve">
@@ -1029,15 +1074,15 @@ function renderTierSavingsSvg(forecast) {
   const p30 = forecast.projections?.['30d'] || {};
   const s = forecast.simulation || {};
   const bars = [
-    { label: 'Local 30d', val: Number(p30.byTier?.local?.spendUsd) || 0, cls: 'bar-local' },
-    { label: 'Overflow 30d', val: Number(p30.byTier?.overflow?.spendUsd) || 0, cls: 'bar-overflow' },
-    { label: 'Cloud 30d', val: Number(p30.byTier?.cloud?.spendUsd) || 0, cls: 'bar-cloud' },
-    { label: 'Sim Total', val: Number(s.simulated30dSpendUsd) || 0, cls: 'bar-sim' },
-    { label: '30d Saved', val: Number(s.savings30dUsd) || 0, cls: 'bar-save' },
+    { label: 'Local 30d', val: safeNonNeg(p30.byTier?.local?.spendUsd), cls: 'bar-local' },
+    { label: 'Overflow 30d', val: safeNonNeg(p30.byTier?.overflow?.spendUsd), cls: 'bar-overflow' },
+    { label: 'Cloud 30d', val: safeNonNeg(p30.byTier?.cloud?.spendUsd), cls: 'bar-cloud' },
+    { label: 'Sim Total', val: safeNonNeg(s.simulated30dSpendUsd), cls: 'bar-sim' },
+    { label: '30d Saved', val: safeNonNeg(s.savings30dUsd), cls: 'bar-save' },
   ];
 
-  const rawMax = Math.max(0, ...bars.map((b) => b.val));
-  const yMax = rawMax > 0 ? rawMax * 1.18 : 1;
+  const rawMax = bars.reduce((m, b) => (Number.isFinite(b.val) && b.val > m ? b.val : m), 0);
+  const yMax = rawMax > 0 && Number.isFinite(rawMax * 1.18) ? rawMax * 1.18 : 1;
 
   const gridLines = [];
   for (let i = 0; i <= 4; i++) {
@@ -1046,7 +1091,7 @@ function renderTierSavingsSvg(forecast) {
     const y = padT + plotH * frac;
     gridLines.push(
       `<line class="svg-grid" x1="${fmtCoord(padL)}" y1="${fmtCoord(y)}" x2="${fmtCoord(W - padR)}" y2="${fmtCoord(y)}"/>` +
-        `<text class="svg-label" x="${fmtCoord(padL - 6)}" y="${fmtCoord(y + 4)}" text-anchor="end">${escHtml(`$${val.toFixed(2)}`)}</text>`
+        `<text class="svg-label" x="${fmtCoord(padL - 6)}" y="${fmtCoord(y + 4)}" text-anchor="end">${escHtml(usd2(val))}</text>`
     );
   }
 
@@ -1059,7 +1104,7 @@ function renderTierSavingsSvg(forecast) {
     const cx = x + barW / 2;
     return (
       `<rect class="${b.cls}" x="${fmtCoord(x)}" y="${fmtCoord(y)}" width="${fmtCoord(barW)}" height="${fmtCoord(bh)}" rx="4"/>` +
-      `<text class="svg-val" x="${fmtCoord(cx)}" y="${fmtCoord(Math.max(padT + 10, y - 5))}" text-anchor="middle">${escHtml(`$${b.val.toFixed(2)}`)}</text>` +
+      `<text class="svg-val" x="${fmtCoord(cx)}" y="${fmtCoord(Math.max(padT + 10, y - 5))}" text-anchor="middle">${escHtml(usd2(b.val))}</text>` +
       `<text class="svg-label" x="${fmtCoord(cx)}" y="${fmtCoord(H - 10)}" text-anchor="middle">${escHtml(b.label)}</text>`
     );
   });

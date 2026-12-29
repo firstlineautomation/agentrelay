@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { APP_VERSION, createHub } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
+import { defangUrls, escHtml } from '../src/report-html.mjs';
 import { startServer } from '../src/server.mjs';
 import {
   FORECAST_AT_RISK_PCT,
@@ -795,7 +796,7 @@ test('v2.3.0 UI & CSP: Budget Forecast card has zero inline handlers/styles/form
     assert.doesNotMatch(chunk, /setAttribute\(\s*['"`](on[a-z]+|style)/i);
   }
   assert.doesNotMatch(s, /<form\b|data-submit-action|\sstyle\s*=/);
-  assert.doesNotMatch(panelScript.body, /\sstyle\s*=|\.style\.|\beval\(|new Function|document\.write|insertAdjacentHTML|outerHTML/);
+  assert.doesNotMatch(panelScript.body, /\sstyle\s*=|\.style\.|\beval\(|new Function|document\.write|insertAdjacentHTML|outerHTML|innerHTML/);
   assert.deepEqual(html.match(/<[a-z][^>]*\sstyle\s*=/gi) || [], [], 'zero style= attributes anywhere');
   assert.equal((html.match(/<form\s[^>]*>/gi) || []).length, 13, 'still exactly 13 <form> tags');
   assert.equal((html.match(/\sdata-submit-action\s*=\s*"/g) || []).length, 12, 'still exactly 12 delegated forms');
@@ -812,31 +813,40 @@ test('v2.3.0 UI & CSP: Budget Forecast card has zero inline handlers/styles/form
 function fakeDom(fetchImpl) {
   const els = new Map();
   const listeners = {};
-  const mkEl = (id) => {
+  const mkNode = (tagName, id = '') => {
     const classes = new Set();
     const attrs = {};
-    return {
+    const node = {
+      tagName: String(tagName || 'div').toUpperCase(),
       id,
-      innerHTML: '',
       textContent: '',
       value: '',
       className: '',
       dataset: {},
       section: SECTION,
       attrs,
+      children: [],
       classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c) },
       setAttribute: (k, v) => {
         attrs[k] = String(v);
       },
       getAttribute: (k) => attrs[k] ?? null,
-      contains: (node) => node?.section === id,
+      appendChild: (child) => {
+        node.children.push(child);
+        return child;
+      },
+      replaceChildren: (...nodes) => {
+        node.children = [...nodes];
+      },
+      contains: (other) => other?.section === id,
       closest() {
         return this;
       },
     };
+    return node;
   };
   const el = (id) => {
-    if (!els.has(id)) els.set(id, mkEl(id));
+    if (!els.has(id)) els.set(id, mkNode('div', id));
     return els.get(id);
   };
   el('v230ForecastDays').value = '30';
@@ -847,13 +857,17 @@ function fakeDom(fetchImpl) {
   el('v230ForecastBudget').dataset.changeAction = 'forecast-budget';
   el('v230ForecastOffloadPct').dataset.changeAction = 'forecast-offload-pct';
   el('v230ForecastTarget').dataset.changeAction = 'forecast-target';
-  const document = { getElementById: el, addEventListener: (type, fn) => (listeners[type] ||= []).push(fn) };
+  const document = {
+    getElementById: el,
+    createElement: (tag) => mkNode(tag),
+    addEventListener: (type, fn) => (listeners[type] ||= []).push(fn),
+  };
   const fire = (type, target) => {
     const ev = { target, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
     for (const fn of listeners[type] || []) fn(ev);
     return ev;
   };
-  return { els: el, fire, context: { document, fetch: fetchImpl, URLSearchParams, JSON, Number, String, Array, Math, Error, Promise, console } };
+  return { els: el, fire, context: { document, fetch: fetchImpl, URLSearchParams, JSON, Object, Number, String, Array, Math, Error, Promise, console } };
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 15));
@@ -880,7 +894,11 @@ test('v2.3.0 vm sandbox: renders forecast, updates offload controls, escapes hos
   assert.equal(calls[0], '/api/forecast?days=30&offloadPct=0&offloadTarget=local');
   assert.equal(dom.els('v230ForecastStatus').textContent, 'OVER_BUDGET');
   assert.equal(dom.els('v230ForecastStatus').className, 'v230-status over_budget');
-  assert.doesNotMatch(dom.els('v230ForecastRows').innerHTML, /<(img|script|svg|iframe)\b/i);
+  assert.equal(dom.els('v230ForecastRows').children.length, 3);
+  assert.deepEqual(
+    dom.els('v230ForecastRows').children.map((tr) => tr.getAttribute('data-forecast-tier')),
+    ['local', 'overflow', 'cloud']
+  );
 
   // Change monthly budget & offload pct & target
   dom.els('v230ForecastBudget').value = '50';
@@ -1341,4 +1359,260 @@ test('v2.3.0 release: version 2.3.0 everywhere, zero runtime & dev dependencies,
   const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
   assert.match(changelog, /## \[2\.3\.0\]/);
   assert.ok(changelog.indexOf('[2.3.0]') < changelog.indexOf('[2.2.0]'));
+});
+
+/* ========================================================================= */
+/* 11. Security & Data-Integrity Hardening Regression Tests (All 7 Findings) */
+/* ========================================================================= */
+
+test('v2.3.0 security #1: non-finite & 1e303 overflow rows capped; hub.logSavings rejects non-finite / >1e9 costs; zero $Infinity/$NaN', () => {
+  const rows = [
+    { workspace: 'inf', tier: 'cloud', inputTokens: Infinity, outputTokens: -Infinity, actualCostUsd: Infinity, estimatedCloudCostUsd: -Infinity, createdAt: NOW - DAY },
+    { workspace: 'huge', tier: 'cloud', inputTokens: 1e303, outputTokens: 5e15, actualCostUsd: 1e303, estimatedCloudCostUsd: 1e303, createdAt: NOW - 2 * DAY },
+    { workspace: 'nan', tier: 'overflow', inputTokens: NaN, outputTokens: NaN, actualCostUsd: NaN, estimatedCloudCostUsd: NaN, createdAt: NOW - 3 * DAY },
+  ];
+  const r = computeBudgetForecast({ rows, days: 30, nowMs: NOW, monthlyBudgetUsd: 100, offloadPct: 50 });
+
+  // Non-finite row contributed 0; oversized row capped at 1e9 cost and 1e12 tokens
+  assert.equal(r.totals.lookbackSpendUsd, 1e9);
+  assert.equal(r.totals.lookbackBaselineCloudUsd, 1e9);
+  assert.equal(r.totals.lookbackTokens, 1e12);
+  assert.ok(Number.isFinite(r.velocity.weightedUsdPerDay));
+  assert.ok(Number.isFinite(r.projections.eom.spendUsd));
+
+  for (const out of [formatForecastJson(r), formatForecastText(r), formatForecastMarkdown(r), formatForecastHtml(r)]) {
+    assert.doesNotMatch(out, /\$Infinity|\$NaN|\bInfinity\b|\bNaN\b/);
+  }
+
+  // Even a hand-crafted corrupted forecast object passed directly to formatForecastHtml/Text/Markdown emits zero Infinity/NaN
+  const crafted = structuredClone(r);
+  crafted.velocity.weightedUsdPerDay = Infinity;
+  crafted.velocity.burnTrendPct = NaN;
+  crafted.budget.monthlyBudgetUsd = Infinity;
+  crafted.projections['30d'].byTier.cloud.spendUsd = 1e308;
+  crafted.simulation.savings30dUsd = NaN;
+  crafted.burnCurve[0].actualCumulativeUsd = 1e308;
+  crafted.burnCurve[1].baselineCumulativeUsd = Infinity;
+  for (const out of [formatForecastText(crafted), formatForecastMarkdown(crafted), formatForecastHtml(crafted)]) {
+    assert.doesNotMatch(out, /\$Infinity|\$NaN|\bInfinity\b|\bNaN\b/);
+  }
+
+  // hub.logSavings rejects non-finite and oversized (> 1e9) costs cleanly
+  const hub = createHub({ dbPath: ':memory:' });
+  try {
+    for (const bad of [
+      { actualCostUsd: Infinity },
+      { actualCostUsd: -Infinity },
+      { actualCostUsd: NaN },
+      { actualCostUsd: 1e9 + 1 },
+      { actualCostUsd: 1e303 },
+      { estimatedCloudCostUsd: Infinity },
+      { estimatedCloudCostUsd: NaN },
+      { estimatedCloudCostUsd: 1e9 + 0.01 },
+      { inputTokensEst: Infinity },
+      { inputTokensEst: 1e12 + 1 },
+      { outputTokensEst: 1e13 },
+    ]) {
+      assert.throws(() => hub.logSavings({ tier: 'cloud', ...bad }), /must be/, JSON.stringify(bad));
+    }
+    // Boundary value (1e9) still accepted cleanly
+    const ok = hub.logSavings({ tier: 'cloud', actualCostUsd: 1e9, estimatedCloudCostUsd: 1e9 });
+    assert.equal(ok.entry.actualCostUsd, 1e9);
+  } finally {
+    hub.close();
+  }
+});
+
+test('v2.3.0 security #2: CLI --html and --out reject symlinks (O_NOFOLLOW) and enforce 0o600 permissions', () => {
+  withTempDb((dir, dbPath) => {
+    const hub = createHub({ dbPath });
+    hub.logSavings({ workspace: 'sec', tier: 'cloud', actualCostUsd: 4 });
+    hub.close();
+
+    const htmlPath = path.join(dir, 'report.html');
+    const outPath = path.join(dir, 'report.json');
+
+    // Pre-create permissive 0o644 file to verify overwrite tightens permissions to 0o600
+    fs.writeFileSync(htmlPath, 'old', { mode: 0o644 });
+    if (process.platform !== 'win32') fs.chmodSync(htmlPath, 0o644);
+
+    const htmlRes = runCli('forecast', ['--db', dbPath, '--html', htmlPath]);
+    assert.equal(htmlRes.status, 0, htmlRes.stderr);
+    const outRes = runCli('forecast', ['--db', dbPath, '--json', '--out', outPath]);
+    assert.equal(outRes.status, 0, outRes.stderr);
+
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(htmlPath).mode & 0o777, 0o600, '--html writes mode 0o600');
+      assert.equal(fs.statSync(outPath).mode & 0o777, 0o600, '--out writes mode 0o600');
+
+      // Symlink rejection via O_NOFOLLOW
+      const sentinel = path.join(dir, 'sentinel.txt');
+      fs.writeFileSync(sentinel, 'DO-NOT-OVERWRITE', 'utf8');
+      const htmlLink = path.join(dir, 'link.html');
+      const outLink = path.join(dir, 'link.json');
+      fs.symlinkSync(sentinel, htmlLink);
+      fs.symlinkSync(sentinel, outLink);
+
+      const symHtml = runCli('forecast', ['--db', dbPath, '--html', htmlLink]);
+      assert.equal(symHtml.status, 1, '--html refuses to follow symlink');
+      assert.equal(fs.readFileSync(sentinel, 'utf8'), 'DO-NOT-OVERWRITE');
+
+      const symOut = runCli('forecast', ['--db', dbPath, '--json', '--out', outLink]);
+      assert.equal(symOut.status, 1, '--out refuses to follow symlink');
+      assert.equal(fs.readFileSync(sentinel, 'utf8'), 'DO-NOT-OVERWRITE');
+    }
+  });
+});
+
+test('v2.3.0 security #3: normalizeEntry scrubs secrets BEFORE slicing workspace to 128 chars', () => {
+  const secretAt115 = `${'a'.repeat(115)}${SECRET_KEY}`;
+  const secretAt124 = `${'b'.repeat(124)}${SECRET_KEY}`;
+  const r = computeBudgetForecast({
+    rows: [
+      { workspace: secretAt115, tier: 'cloud', actualCostUsd: 2, createdAt: NOW - DAY },
+      { workspace: secretAt124, tier: 'cloud', actualCostUsd: 3, createdAt: NOW - 2 * DAY },
+    ],
+    nowMs: NOW,
+  });
+  for (const ws of r.workspaces) {
+    assert.ok(ws.length <= 128, `workspace truncated to <=128 chars: ${ws.length}`);
+    assert.ok(!ws.includes('sk-or-v1'), `no secret prefix leaked: ${ws}`);
+    assert.ok(!ws.includes('99887766'), `no secret body leaked: ${ws}`);
+  }
+  assert.ok(r.workspaces.some((w) => w === `${'a'.repeat(115)}[REDACTED]`));
+  for (const rendered of [formatForecastJson(r), formatForecastText(r), formatForecastMarkdown(r), formatForecastHtml(r)]) {
+    assert.ok(!rendered.includes('sk-or-v1'), 'no secret prefix in any renderer');
+  }
+});
+
+test('v2.3.0 security #4: defangUrls defangs word-char and digit-prefixed URLs (ws_https://, 1https://)', () => {
+  assert.equal(defangUrls('ws_https://evil.example/x'), 'ws_https[:]//evil.example/x');
+  assert.equal(defangUrls('1https://evil.example/x'), '1https[:]//evil.example/x');
+  assert.equal(defangUrls('foo_http://a.example/b and +https://c.example'), 'foo_http[:]//a.example/b and +https[:]//c.example');
+  assert.equal(defangUrls('see https://a.example/x and ftp://b and HTTP://C'), 'see https[:]//a.example/x and ftp[:]//b and HTTP[:]//C');
+  assert.equal(defangUrls('s3://bucket/key and my-app+1.2://host'), 's3[:]//bucket/key and my-app+1.2[:]//host');
+  assert.equal(escHtml('ws_https://evil.example/x 1https://evil.example/y'), 'ws_https[:]//evil.example/x 1https[:]//evil.example/y');
+
+  // Airgapped forecast HTML contains zero live http:// or https:// even with prefixed URLs
+  const f = computeBudgetForecast({
+    rows: [{ workspace: 'ws_https://evil.example/x 1https://evil.example/y', tier: 'cloud', actualCostUsd: 5, createdAt: NOW - DAY }],
+    nowMs: NOW,
+  });
+  const doc = formatForecastHtml(f);
+  assert.doesNotMatch(doc, /https?:\/\//i);
+});
+
+test('v2.3.0 security #5: #v230ForecastPanelScript uses safe DOM APIs (zero innerHTML) and rejects prototype keys', async () => {
+  assert.doesNotMatch(panelScript.body, /\binnerHTML\b/, 'zero innerHTML sink in #v230ForecastPanelScript');
+
+  const protoPayload = {
+    format: FORECAST_FORMAT,
+    status: 'constructor',
+    advice: 'proto test',
+    workspace: 'all',
+    velocity: { weightedUsdPerDay: 1 },
+    projections: { '7d': { spendUsd: 7 }, '30d': { spendUsd: 30 } },
+    budget: { month: '2026-12', monthlyBudgetUsd: 100, budgetSource: 'override', mtdSpendUsd: 10, projectedMonthEndSpendUsd: 25, daysUntilExhaustion: 90 },
+    simulation: { offloadPct: 0, offloadTarget: 'local', savings30dUsd: 0, simulatedStatus: 'toString' },
+    tiers: [
+      { tier: 'constructor', weightedUsdPerDay: 1, projected7dSpendUsd: 7, projected30dSpendUsd: 30, projectedEomSpendUsd: 25, simulated30dSpendUsd: 30, simulated30dRequests: 10 },
+      { tier: '__proto__', weightedUsdPerDay: 0, projected7dSpendUsd: 0, projected30dSpendUsd: 0, projectedEomSpendUsd: 0, simulated30dSpendUsd: 0, simulated30dRequests: 0 },
+      { tier: 'valueOf', weightedUsdPerDay: 0, projected7dSpendUsd: 0, projected30dSpendUsd: 0, projectedEomSpendUsd: 0, simulated30dSpendUsd: 0, simulated30dRequests: 0 },
+    ],
+  };
+
+  const dom = fakeDom(async () => jsonResponse(protoPayload));
+  vm.runInNewContext(panelScript.body, dom.context);
+  await flush();
+
+  assert.equal(dom.els('v230ForecastStatus').textContent, 'ON_TRACK', 'prototype key status falls back to ON_TRACK');
+  assert.equal(dom.els('v230ForecastStatus').className, 'v230-status on_track');
+  assert.match(dom.els('v230ForecastSimStatus').textContent, /ON_TRACK$/);
+  assert.equal(dom.els('v230ForecastSimStatus').className, 'v080-pill ok');
+  assert.equal(dom.els('v230ForecastRows').children.length, 3);
+  for (const tr of dom.els('v230ForecastRows').children) {
+    assert.equal(tr.getAttribute('data-forecast-tier'), 'cloud', 'prototype key tier falls back to cloud');
+    assert.equal(tr.children[0].children[0].textContent, 'Tier 3 cloud');
+  }
+});
+
+test('v2.3.0 security #6: UTC fractional-day EOM & burnCurve alignment (mid-day & last day of month)', () => {
+  // 1) Fractional UTC day: 2026-12-16T08:00:00Z -> remainingDaysRaw = 15 + 16/24 = 15.666666...
+  //    Steady $3/day over 10 days -> projected remaining = 3 * (15 + 16/24) = exact $47.00 (NOT 3 * 15.67 = $47.01)
+  const fracNow = Date.UTC(2026, 11, 16, 8, 0, 0);
+  const rows = [];
+  for (let d = 0; d < 10; d++) {
+    rows.push({ workspace: 'ops', tier: 'cloud', actualCostUsd: 3.0, createdAt: fracNow - d * DAY - HOUR });
+  }
+  const f1 = computeBudgetForecast({ rows, days: 10, nowMs: fracNow, monthlyBudgetUsd: 100, offloadPct: 50 });
+  // All 10 rows are in Dec 2026 (Dec 6..16) -> MTD = $30, remaining = $47.00 -> EOM = $77.00
+  assert.equal(f1.budget.mtdSpendUsd, 30);
+  assert.equal(f1.projections.eom.remainingProjectedSpendUsd, 47);
+  assert.equal(f1.projections.eom.spendUsd, 77);
+  assert.equal(f1.burnCurve.length, 31);
+  assert.equal(f1.burnCurve.at(-1).baselineCumulativeUsd, f1.projections.eom.spendUsd, 'burnCurve final point matches projections.eom exactly');
+  assert.equal(f1.burnCurve.at(-1).simulatedCumulativeUsd, f1.simulation.simulatedMonthEndSpendUsd, 'burnCurve final sim point matches simulatedMonthEndSpendUsd');
+
+  // 2) Last day of month: 2026-12-31T06:00:00Z (currentUtcDay === daysInMonth === 31, remainingDaysRaw = 0.75)
+  const lastDayNow = Date.UTC(2026, 11, 31, 6, 0, 0);
+  const lastDayRows = [];
+  for (let d = 0; d < 7; d++) {
+    lastDayRows.push({ workspace: 'ops', tier: 'cloud', actualCostUsd: 4.0, createdAt: lastDayNow - d * DAY - HOUR });
+  }
+  const f2 = computeBudgetForecast({ rows: lastDayRows, days: 7, nowMs: lastDayNow, monthlyBudgetUsd: 50, offloadPct: 50 });
+  // MTD = $28, daily = $4/day, remainingDaysRaw = 0.75 -> EOM = $28 + $3 = $31; sim daily = $2 -> sim EOM = $29.50
+  assert.equal(f2.budget.mtdSpendUsd, 28);
+  assert.equal(f2.projections.eom.spendUsd, 31);
+  assert.equal(f2.simulation.simulatedMonthEndSpendUsd, 29.5);
+  const lastPt = f2.burnCurve.at(-1);
+  assert.equal(lastPt.day, 31);
+  assert.equal(lastPt.kind, 'projected');
+  assert.equal(lastPt.baselineCumulativeUsd, 31);
+  assert.equal(lastPt.simulatedCumulativeUsd, 29.5);
+
+  const svgDoc = formatForecastHtml(f2);
+  assert.match(svgDoc, /<path class="svg-baseline" d="M[^"]+ L[^"]+"\/>/, 'final-day baseline path is non-empty');
+  assert.match(svgDoc, /<path class="svg-sim" d="M[^"]+ L[^"]+"\/>/, 'final-day simulated path is non-empty');
+  assert.ok(!svgDoc.includes('Day 32'), 'X-axis max tick remains Day 31');
+});
+
+test('v2.3.0 security #7: CLI rejects blank --out="", --__proto__=x, and parseWorkspace rejects pre-trim length/control/C1/line-sep chars', () => {
+  // parseWorkspace pre-trim validation
+  for (const badWs of [
+    `${' '.repeat(130)}ops`,
+    `ops${' '.repeat(130)}`,
+    'ops\n',
+    '\tops',
+    'ops\r',
+    'ops\u0085name',
+    'ops\u009fname',
+    'ops\u2028line',
+    'ops\u2029para',
+  ]) {
+    assert.throws(
+      () => normalizeForecastOptions({ workspace: badWs }),
+      (err) => err.statusCode === 400,
+      `should reject workspace ${JSON.stringify(badWs)}`
+    );
+  }
+
+  // CLI validation: blank --out="", mutual exclusion with blank --out="", and --__proto__=x unknown flag
+  withTempDb((dir, dbPath) => {
+    const hub = createHub({ dbPath });
+    hub.logSavings({ workspace: 'cli', tier: 'cloud', actualCostUsd: 1 });
+    hub.close();
+
+    const htmlOut = path.join(dir, 'f.html');
+    for (const [args, expectErr] of [
+      [['--db', dbPath, '--out='], /--out must be given a file path/],
+      [['--db', dbPath, '--out=   '], /--out must be given a file path/],
+      [['--db', dbPath, '--html='], /--html must be given a file path/],
+      [['--db', dbPath, '--html', htmlOut, '--out='], /--out must be given a file path|Specify either --html/],
+      [['--db', dbPath, '--__proto__=x'], /Unknown flag\(s\) for forecast: --__proto__/],
+    ]) {
+      const r = runCli('forecast', args);
+      assert.equal(r.status, 1, `expected exit 1 for ${args.join(' ')}`);
+      assert.match(r.stderr, expectErr, `stderr for ${args.join(' ')}: ${r.stderr}`);
+    }
+  });
 });
