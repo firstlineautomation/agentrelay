@@ -44,6 +44,7 @@ import {
   ANOMALIES_MAX_ROWS,
   ANOMALIES_MAX_WORKSPACE_LENGTH,
   ANOMALIES_MAX_Z_THRESHOLD,
+  ANOMALIES_MIN_BUDGET_USD,
   ANOMALIES_MIN_DAYS,
   ANOMALIES_MIN_Z_THRESHOLD,
   ANOMALIES_PROFILES,
@@ -53,6 +54,7 @@ import {
   ANOMALIES_SPIKE_FLOOR_USD,
   ANOMALIES_SPIKE_RATIO_THRESHOLD,
   ANOMALIES_VELOCITY_MULTIPLIER,
+  MAX_ANOMALIES_PREVIEW,
   buildAnomaliesHtmlReport,
   buildSpendAnomalies,
   cleanSecretSafe,
@@ -1570,5 +1572,216 @@ test('v2.7.0 HTML report: runaway-loop report embeds #anomalyDailyChart with red
   assert.ok(doc.includes('class="line-cutoff"'));
   assert.ok(doc.includes(`AgentRelay v${APP_VERSION}`));
   assert.ok(doc.includes('class="badge b-open">OPEN</span>'));
+});
+
+/* ========================================================================= */
+/* 11. Security Audit Regression Tests (F-01..F-05)                          */
+/* ========================================================================= */
+
+test('v2.7.0 audit F-01: ANOMALIES_MIN_BUDGET_USD floor, unrounded velocityRatio clamped to 1e6 & budget cap clamping', () => {
+  assert.equal(ANOMALIES_MIN_BUDGET_USD, 0.01);
+  // Tiny sub-cent monthly budgets rejected with 400
+  for (const tiny of [0.0000001, 0.00001, 0.0099, '0.0000001', '0.00001']) {
+    assert.throws(
+      () => normalizeAnomaliesOptions({ monthlyBudgetUsd: tiny }),
+      (err) => err.statusCode === 400,
+      `monthlyBudgetUsd=${tiny} must reject with 400`
+    );
+  }
+  // Exactly 0.01 is accepted
+  assert.equal(normalizeAnomaliesOptions({ monthlyBudgetUsd: 0.01 }).monthlyBudgetUsd, 0.01);
+
+  // velocityRatio computed from unrounded rawDailyPace and clamped to 1e6
+  const extremeBurn = computeSpendAnomalies({
+    rows: [{ workspace: 'whale', tier: 'cloud', inputTokens: 1000, outputTokens: 200, actualCostUsd: 50_000, createdAt: NOW - 3600_000 }],
+    days: 7,
+    monthlyBudgetUsd: 0.01,
+    nowMs: NOW,
+  });
+  assert.equal(extremeBurn.baseline.velocityRatio, 1e6);
+  assert.ok(Number.isFinite(extremeBurn.baseline.velocityRatio));
+
+  // configuredMonthly clamped to <= ANOMALIES_MAX_BUDGET_USD
+  const clampedHub = computeSpendAnomalies({
+    rows: [],
+    days: 7,
+    budget: { monthlyCapUsd: 9_999_999_999 },
+    nowMs: NOW,
+  });
+  assert.equal(clampedHub.thresholds.monthlyBudgetUsd, ANOMALIES_MAX_BUDGET_USD);
+
+  // SQLite monthlyCapUsd clamped to <= ANOMALIES_MAX_BUDGET_USD
+  withTempDb((dir, dbPath) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT); CREATE TABLE savings_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, tier TEXT, input_tokens_est INTEGER, output_tokens_est INTEGER, actual_cost_usd REAL, created_at TEXT);');
+    db.prepare('INSERT INTO settings (key, value_json) VALUES (?, ?)').run('budget', JSON.stringify({ monthlyCapUsd: 50_000_000 }));
+    db.close();
+    const r = buildSpendAnomalies(dbPath, { profile: 'ledger', days: 7 }, { now: () => NOW });
+    assert.equal(r.thresholds.monthlyBudgetUsd, ANOMALIES_MAX_BUDGET_USD);
+  });
+});
+
+test('v2.7.0 audit F-02: high-cardinality retry bursts cap anomalies at MAX_ANOMALIES_PREVIEW (50), preserve exact counts & set anomaliesTruncated', () => {
+  // 65 distinct workspaces each firing a 12-request cloud burst within 2 minutes
+  const rows = [];
+  for (let w = 0; w < 65; w++) {
+    const count = 12 + (w % 5); // 12..16 requests
+    for (let i = 0; i < count; i++) {
+      rows.push({
+        workspace: `burst-ws-${String(w).padStart(3, '0')}`,
+        tier: 'cloud',
+        inputTokens: 500,
+        outputTokens: 120,
+        actualCostUsd: 0.001 + w * 0.0001,
+        createdAt: NOW - 4 * MINUTE + i * 5_000,
+      });
+    }
+  }
+  const report = computeSpendAnomalies({ rows, days: 7, monthlyBudgetUsd: 50_000, nowMs: NOW });
+  assert.equal(report.anomalies.length, MAX_ANOMALIES_PREVIEW);
+  assert.equal(report.anomaliesTruncated, true);
+  assert.ok(report.circuitBreaker.counts.total >= 65, `exact total preserved (${report.circuitBreaker.counts.total})`);
+  assert.ok(report.circuitBreaker.counts.critical >= 65);
+  assert.equal(report.circuitBreaker.status, 'OPEN');
+
+  const clean = computeSpendAnomalies({ profile: 'clean', days: 7, nowMs: NOW });
+  assert.equal(clean.anomaliesTruncated, false);
+});
+
+test('v2.7.0 audit F-03: spendSpikeCutoffUsd never exceeds a flagged spike metricValue (including low-median $0.18 baseline)', () => {
+  const loop = computeSpendAnomalies({ profile: 'runaway-loop', days: 30, nowMs: NOW });
+  const spike = loop.anomalies.find((a) => a.code === 'DAILY_SPEND_SPIKE');
+  assert.ok(spike);
+  assert.ok(
+    spike.threshold <= spike.metricValue,
+    `cutoff ${spike.threshold} must be <= spike metricValue ${spike.metricValue}`
+  );
+
+  // Explicit ratio-triggered spike with low median ($0.17 -> 2.5x = $0.425, floor = $0.50) and high zThreshold=20
+  const lowMedRows = [];
+  for (let d = 8; d >= 1; d--) {
+    lowMedRows.push({ workspace: 'low', tier: 'overflow', inputTokens: 800, outputTokens: 150, actualCostUsd: 0.15 + (d % 3) * 0.02, createdAt: NOW - d * DAY });
+  }
+  lowMedRows.push({ workspace: 'low', tier: 'cloud', inputTokens: 800, outputTokens: 150, actualCostUsd: 0.65, createdAt: NOW - 3600_000 });
+  const rLow = computeSpendAnomalies({ rows: lowMedRows, days: 14, monthlyBudgetUsd: 500, zThreshold: 20, nowMs: NOW });
+  const lowSpike = rLow.anomalies.find((a) => a.code === 'DAILY_SPEND_SPIKE');
+  assert.ok(lowSpike, 'ratio-triggered spike detected at $0.65');
+  assert.ok(
+    lowSpike.threshold <= lowSpike.metricValue,
+    `cutoff ${lowSpike.threshold} must not exceed flagged spike ${lowSpike.metricValue}`
+  );
+  assert.equal(lowSpike.threshold, ANOMALIES_SPIKE_FLOOR_USD);
+});
+
+test('v2.7.0 audit F-04: computeMedian overflow guard, computeRobustZ finite madVal, bounded nowMs & UI zThreshold null/blank guard', async () => {
+  // Overflow-safe median
+  assert.equal(computeMedian([1e308, 1e308]), 1e308);
+  assert.ok(Number.isFinite(computeMedian([1e308, 1e308])));
+
+  // computeRobustZ with non-finite madVal / fallbackScale
+  const zInfMad = computeRobustZ(10, 1, Infinity, NaN);
+  assert.ok(Number.isFinite(zInfMad) && zInfMad > 0, `expected positive finite Z, got ${zInfMad}`);
+
+  // Out-of-range nowMs falls back safely without throwing RangeError
+  assert.doesNotThrow(() => computeSpendAnomalies({ profile: 'clean', days: 30, nowMs: 1e20 }));
+  assert.doesNotThrow(() => computeSpendAnomalies({ profile: 'clean', days: 30, nowMs: -1e20 }));
+
+  // UI #v270AnomaliesPanelScript guards zThreshold: null and zThreshold: '' (must render z>3.0, not z>0.0)
+  const { document, byId, listeners } = createMockDom();
+  const queue = [];
+  vm.runInNewContext(panelScript.body, {
+    document,
+    fetch: () => new Promise((resolve) => queue.push(resolve)),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+
+  queue[0]({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        format: ANOMALIES_FORMAT,
+        circuitBreaker: { status: 'CLOSED', riskScore: 0, counts: { total: 0 } },
+        baseline: { spendSpikeCutoffUsd: 0.5, madDailySpendUsd: 0.01 },
+        thresholds: { zThreshold: null },
+        anomalies: [],
+      }),
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(byId.get('v270AnomaliesMeta').textContent, /\(z>3\.0\)/);
+
+  const scanBtn = byId.get('v270AnomaliesScanBtn');
+  scanBtn.dataset.action = 'v270-anomalies-scan';
+  listeners.click[0]({ target: scanBtn });
+  queue[1]({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        format: ANOMALIES_FORMAT,
+        circuitBreaker: { status: 'CLOSED', riskScore: 0, counts: { total: 0 } },
+        baseline: { spendSpikeCutoffUsd: 0.5, madDailySpendUsd: 0.01 },
+        thresholds: { zThreshold: '' },
+        anomalies: [],
+      }),
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(byId.get('v270AnomaliesMeta').textContent, /\(z>3\.0\)/);
+});
+
+test('v2.7.0 audit F-05: 401 clears stale #v270AnomaliesError, non-object report guards & ?__proto__=1 rejected', async () => {
+  // Non-object report arguments to Text and Markdown formatters
+  for (const bad of ['bad-string', 42, true, false]) {
+    assert.match(formatAnomaliesText(bad), /AgentRelay Spend Anomaly & Circuit-Breaker Report/);
+    assert.match(formatAnomaliesMarkdown(bad), /# AgentRelay Spend Spike & Quota Anomaly Report/);
+  }
+
+  // ?__proto__=1 rejected cleanly without reflection
+  assert.throws(
+    () => parseAnomaliesQuery(new URLSearchParams('__proto__=1')),
+    (err) => err.statusCode === 400 && !err.message.includes('__proto__')
+  );
+  await withServer({}, async (srv) => {
+    const res = await fetch(`${srv.url}/api/anomalies?__proto__=1`);
+    assert.equal(res.status, 400);
+    const body = await res.text();
+    assert.ok(!body.includes('__proto__'));
+  });
+
+  // UI: 500 displays error, then subsequent 401 clears #v270AnomaliesError
+  const { document, byId, listeners } = createMockDom();
+  const queue = [];
+  vm.runInNewContext(panelScript.body, {
+    document,
+    fetch: () => new Promise((resolve) => queue.push(resolve)),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+
+  queue[0]({ ok: false, status: 500, text: async () => JSON.stringify({ error: 'internal anomalies error' }) });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(byId.get('v270AnomaliesError').classList.contains('hidden'), false);
+  assert.ok(byId.get('v270AnomaliesError').textContent.length > 0);
+
+  const scanBtn = byId.get('v270AnomaliesScanBtn');
+  scanBtn.dataset.action = 'v270-anomalies-scan';
+  listeners.click[0]({ target: scanBtn });
+  queue[1]({ ok: false, status: 401, text: async () => JSON.stringify({ error: 'unauthorized' }) });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(byId.get('v270AnomaliesError').classList.contains('hidden'), true, '401 must hide stale error box');
+  assert.equal(byId.get('v270AnomaliesError').textContent, '', '401 must clear stale error text');
 });
 

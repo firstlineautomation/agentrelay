@@ -42,6 +42,7 @@ export const ANOMALIES_MIN_DAYS = 1;
 export const ANOMALIES_MAX_DAYS = 90;
 export const ANOMALIES_DEFAULT_DAYS = 30;
 export const ANOMALIES_MAX_ROWS = 250_000;
+export const ANOMALIES_MIN_BUDGET_USD = 0.01;
 export const ANOMALIES_MAX_BUDGET_USD = 1_000_000;
 export const ANOMALIES_MAX_WORKSPACE_LENGTH = 128;
 
@@ -82,7 +83,9 @@ const MINUTE = 60_000;
 const MAX_ENTRY_COST_USD = 1e9;
 const MAX_TOTAL_COST_USD = MAX_ENTRY_COST_USD * ANOMALIES_MAX_ROWS;
 const MAX_ENTRY_TOKENS = 1e12;
-const MAX_ANOMALIES_PREVIEW = 50;
+export const MAX_ANOMALIES_PREVIEW = 50;
+const MAX_VELOCITY_RATIO = 1e6;
+const MAX_SAFE_DATE_MS = 8.64e15;
 const MAD_SCALE = 1.4826; // 1 / 0.67448975 consistency factor for normal distribution
 
 const TIER_ALIASES = Object.assign(Object.create(null), {
@@ -222,8 +225,8 @@ function parseMonthlyBudget(val) {
       : typeof val === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(val)
         ? Number(val)
         : NaN;
-  if (!Number.isFinite(n) || n <= 0 || n > ANOMALIES_MAX_BUDGET_USD) {
-    throw badRequest(`monthlyBudgetUsd must be a finite number greater than 0 and at most ${ANOMALIES_MAX_BUDGET_USD}`);
+  if (!Number.isFinite(n) || n < ANOMALIES_MIN_BUDGET_USD || round6(n) <= 0 || n > ANOMALIES_MAX_BUDGET_USD) {
+    throw badRequest(`monthlyBudgetUsd must be a finite number between ${ANOMALIES_MIN_BUDGET_USD} and ${ANOMALIES_MAX_BUDGET_USD}`);
   }
   return round6(n);
 }
@@ -297,12 +300,15 @@ export function parseAnomaliesQuery(searchParams) {
  */
 export function generateSyntheticAnomalyRows(profile, { days = ANOMALIES_DEFAULT_DAYS, nowMs = Date.now() } = {}) {
   const span = Math.max(1, Math.min(ANOMALIES_MAX_DAYS, Math.floor(Number(days) || ANOMALIES_DEFAULT_DAYS)));
+  const rawNow = Number(nowMs);
+  const safeNow =
+    Number.isFinite(rawNow) && Math.abs(rawNow) <= MAX_SAFE_DATE_MS - span * DAY ? rawNow : Date.now();
   const rows = [];
   const workspaces = ['hq', 'api', 'docs'];
 
   const addSteadyDay = (dayOffsetFromToday, opts = {}) => {
     // dayOffsetFromToday: 0 = today (within last 24h), 1 = yesterday, ...
-    const dayEnd = nowMs - dayOffsetFromToday * DAY - 30 * MINUTE;
+    const dayEnd = safeNow - dayOffsetFromToday * DAY - 30 * MINUTE;
     const jitter = ((dayOffsetFromToday * 7) % 5) - 2; // deterministic -2..+2
     const cloudCostScale = opts.cloudCostScale ?? 1;
     const driftToCloud = Boolean(opts.driftToCloud);
@@ -311,7 +317,7 @@ export function generateSyntheticAnomalyRows(profile, { days = ANOMALIES_DEFAULT
     // Scaled cleanly for DEFAULT_BUDGET.monthlyCapUsd ($10/mo -> $0.3333/day sustainable pace)
     for (let i = 0; i < 12; i++) {
       const ts = dayEnd - i * 90 * MINUTE;
-      if (ts < nowMs - span * DAY || ts > nowMs) continue;
+      if (ts < safeNow - span * DAY || ts > safeNow) continue;
       const ws = workspaces[(dayOffsetFromToday + i) % workspaces.length];
 
       let tier;
@@ -360,7 +366,7 @@ export function generateSyntheticAnomalyRows(profile, { days = ANOMALIES_DEFAULT
 
     // Inject runaway retry loop: 14 rapid cloud calls on workspace 'billing' within 4 minutes
     // with token bloat (4800..6200 output tokens) and high cost pushing trailing 24h > $8.50
-    const burstStart = nowMs - 6 * MINUTE;
+    const burstStart = safeNow - 6 * MINUTE;
     for (let i = 0; i < 14; i++) {
       const ts = burstStart + i * 16_000; // 16s apart -> 14 calls in 3m 28s
       const bloated = i >= 10;
@@ -386,10 +392,10 @@ export function generateSyntheticAnomalyRows(profile, { days = ANOMALIES_DEFAULT
         addSteadyDay(d, { cloudCostScale: 0.45, driftToCloud: true });
       } else {
         // Prior baseline: 6 local, 4 overflow ($0.035 each = $0.14), 2 cloud ($0.03 each = $0.06) -> 30% cloud share, $0.20/day
-        const dayEnd = nowMs - d * DAY - 30 * MINUTE;
+        const dayEnd = safeNow - d * DAY - 30 * MINUTE;
         for (let i = 0; i < 12; i++) {
           const ts = dayEnd - i * 90 * MINUTE;
-          if (ts < nowMs - span * DAY || ts > nowMs) continue;
+          if (ts < safeNow - span * DAY || ts > safeNow) continue;
           const ws = workspaces[(d + i) % workspaces.length];
           const tier = i < 6 ? 'local' : i < 10 ? 'overflow' : 'cloud';
           rows.push({
@@ -421,7 +427,7 @@ export function computeMedian(values) {
     .sort((a, b) => a - b);
   if (!sorted.length) return 0;
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return sorted.length % 2 === 1 ? sorted[mid] : sorted[mid - 1] + (sorted[mid] - sorted[mid - 1]) / 2;
 }
 
 export function computeMad(values, med = computeMedian(values)) {
@@ -442,9 +448,11 @@ export function computeMad(values, med = computeMedian(values)) {
 export function computeRobustZ(value, med, madVal, fallbackScale = 0) {
   const x = finiteNum(value);
   const m = finiteNum(med);
+  const mad = finiteNum(madVal);
+  const fb = finiteNum(fallbackScale);
   const diff = x - m;
   if (Math.abs(diff) < 1e-12) return 0;
-  const sigma = madVal > 1e-9 ? MAD_SCALE * madVal : fallbackScale > 1e-9 ? fallbackScale : m > 1e-9 ? 0.25 * m : 0.1;
+  const sigma = mad > 1e-9 ? MAD_SCALE * mad : fb > 1e-9 ? fb : m > 1e-9 ? 0.25 * m : 0.1;
   const z = diff / sigma;
   if (!Number.isFinite(z)) return diff > 0 ? 100 : -100;
   return round2(Math.max(-100, Math.min(100, z)));
@@ -548,7 +556,7 @@ function buildDailySeries(rows, days, nowMs, zThreshold) {
   const zCutoff = round6(med + zThreshold * robustSigmaUsd);
   const ratioCutoff = round6(Math.max(ANOMALIES_SPIKE_FLOOR_USD, med * ANOMALIES_SPIKE_RATIO_THRESHOLD));
   const spendSpikeCutoffUsd = round6(
-    Math.max(ANOMALIES_SPIKE_FLOOR_USD, Math.min(zCutoff, ratioCutoff > ANOMALIES_SPIKE_FLOOR_USD ? ratioCutoff : zCutoff))
+    Math.max(ANOMALIES_SPIKE_FLOOR_USD, med > 0 ? Math.min(zCutoff, ratioCutoff) : zCutoff)
   );
 
   for (const d of series) {
@@ -655,23 +663,48 @@ function detectRunawayRetryLoops(rows) {
             ? 'HIGH'
             : 'MEDIUM';
       const durSec = Math.max(1, Math.round((bestEnd - bestStart) / 1000));
+      const costRounded = round6(bestCost);
       findings.push({
-        id: `RUNAWAY_RETRY_LOOP:${hashTag(g.workspace)}:${g.tier}`,
-        code: 'RUNAWAY_RETRY_LOOP',
-        severity,
-        workspace: g.workspace,
-        tier: g.tier,
-        metricValue: bestCount,
-        threshold: ANOMALIES_LOOP_MIN_REQUESTS,
-        unit: 'req/5m',
-        observedAt: new Date(bestEnd).toISOString(),
-        title: `Runaway retry burst on ${g.workspace} (${g.tier})`,
-        detail: `${bestCount} requests to (${g.workspace}, ${g.tier}) within ${durSec}s (<= 5m window), burning $${round6(bestCost).toFixed(4)}.`,
-        remediation: `Halt retry loop in workspace "${g.workspace}", add exponential backoff, and enable circuit-breaker throttling.`,
+        _cost: costRounded,
+        item: {
+          id: `RUNAWAY_RETRY_LOOP:${hashTag(g.workspace)}:${g.tier}`,
+          code: 'RUNAWAY_RETRY_LOOP',
+          severity,
+          workspace: g.workspace,
+          tier: g.tier,
+          metricValue: bestCount,
+          threshold: ANOMALIES_LOOP_MIN_REQUESTS,
+          unit: 'req/5m',
+          observedAt: new Date(bestEnd).toISOString(),
+          title: `Runaway retry burst on ${g.workspace} (${g.tier})`,
+          detail: `${bestCount} requests to (${g.workspace}, ${g.tier}) within ${durSec}s (<= 5m window), burning $${costRounded.toFixed(4)}.`,
+          remediation: `Halt retry loop in workspace "${g.workspace}", add exponential backoff, and enable circuit-breaker throttling.`,
+        },
       });
     }
   }
-  return findings;
+
+  findings.sort(
+    (a, b) =>
+      (SEVERITY_RANK[a.item.severity] ?? 9) - (SEVERITY_RANK[b.item.severity] ?? 9) ||
+      b.item.metricValue - a.item.metricValue ||
+      b._cost - a._cost ||
+      cmpStr(a.item.id, b.item.id)
+  );
+
+  const counts = { total: findings.length, critical: 0, high: 0, medium: 0, low: 0 };
+  for (const f of findings) {
+    if (f.item.severity === 'CRITICAL') counts.critical += 1;
+    else if (f.item.severity === 'HIGH') counts.high += 1;
+    else if (f.item.severity === 'MEDIUM') counts.medium += 1;
+    else counts.low += 1;
+  }
+
+  return {
+    anomalies: findings.slice(0, MAX_ANOMALIES_PREVIEW).map((f) => f.item),
+    counts,
+    truncated: findings.length > MAX_ANOMALIES_PREVIEW,
+  };
 }
 
 function detectCloudTierDrift(rows, days, nowMs) {
@@ -804,8 +837,13 @@ function detectBudgetVelocityBreach(rows, monthlyBudgetUsd, nowMs) {
   }
   trailing24hSpendUsd = round6(trailing24hSpendUsd);
 
-  const sustainableDailyPaceUsd = monthlyBudgetUsd > 0 ? round6(monthlyBudgetUsd / 30) : 0;
-  const velocityRatio = sustainableDailyPaceUsd > 0 ? round2(trailing24hSpendUsd / sustainableDailyPaceUsd) : 0;
+  const rawDailyPace = monthlyBudgetUsd > 0 ? monthlyBudgetUsd / 30 : 0;
+  const sustainableDailyPaceUsd = rawDailyPace > 0 ? round6(rawDailyPace) : 0;
+  const rawVelocity = rawDailyPace > 0 ? trailing24hSpendUsd / rawDailyPace : 0;
+  const velocityRatio =
+    rawDailyPace > 0
+      ? round2(Math.min(MAX_VELOCITY_RATIO, Number.isFinite(rawVelocity) ? rawVelocity : MAX_VELOCITY_RATIO))
+      : 0;
 
   const anomalies = [];
   if (monthlyBudgetUsd > 0 && trailing24hSpendUsd > 0 && velocityRatio >= ANOMALIES_VELOCITY_MULTIPLIER) {
@@ -851,7 +889,9 @@ export function computeSpendAnomalies({
   appVersion = '',
 } = {}) {
   const opts = normalizeAnomaliesOptions({ days, profile, workspace, monthlyBudgetUsd, zThreshold });
-  const nowTs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNow = Number(nowMs);
+  const nowTs =
+    Number.isFinite(rawNow) && Math.abs(rawNow) <= MAX_SAFE_DATE_MS - opts.days * DAY ? rawNow : Date.now();
   const windowStart = nowTs - opts.days * DAY;
 
   const rawRows =
@@ -871,9 +911,11 @@ export function computeSpendAnomalies({
     if (normalized.length >= ANOMALIES_MAX_ROWS) break;
   }
 
+  const rawConfiguredMonthly =
+    budget && typeof budget === 'object' ? Number(budget.monthlyCapUsd) : NaN;
   const configuredMonthly =
-    budget && typeof budget === 'object' && Number.isFinite(Number(budget.monthlyCapUsd)) && Number(budget.monthlyCapUsd) > 0
-      ? Number(budget.monthlyCapUsd)
+    Number.isFinite(rawConfiguredMonthly) && rawConfiguredMonthly > 0
+      ? Math.max(ANOMALIES_MIN_BUDGET_USD, Math.min(ANOMALIES_MAX_BUDGET_USD, rawConfiguredMonthly))
       : DEFAULT_BUDGET.monthlyCapUsd;
   const effectiveMonthlyBudgetUsd = round6(opts.monthlyBudgetUsd ?? configuredMonthly);
 
@@ -883,33 +925,47 @@ export function computeSpendAnomalies({
 
   const dailyInfo = buildDailySeries(normalized, opts.days, nowTs, opts.zThreshold);
   const spikeAnomalies = detectDailySpendSpikes(dailyInfo, opts.zThreshold);
-  const loopAnomalies = detectRunawayRetryLoops(normalized);
+  const loopInfo = detectRunawayRetryLoops(normalized);
   const driftInfo = detectCloudTierDrift(normalized, opts.days, nowTs);
   const bloatInfo = detectTokenBloatOutliers(normalized);
   const velocityInfo = detectBudgetVelocityBreach(normalized, effectiveMonthlyBudgetUsd, nowTs);
 
-  const anomalies = [
+  const nonLoopAnomalies = [
     ...spikeAnomalies,
-    ...loopAnomalies,
     ...driftInfo.anomalies,
     ...bloatInfo.anomalies,
     ...velocityInfo.anomalies,
-  ].sort(
-    (a, b) =>
-      (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9) ||
-      cmpStr(a.code, b.code) ||
-      cmpStr(a.id, b.id)
-  );
+  ];
 
-  const counts = { total: anomalies.length, critical: 0, high: 0, medium: 0, low: 0 };
-  let rawRisk = 0;
-  for (const a of anomalies) {
+  const counts = {
+    total: loopInfo.counts.total + nonLoopAnomalies.length,
+    critical: loopInfo.counts.critical,
+    high: loopInfo.counts.high,
+    medium: loopInfo.counts.medium,
+    low: loopInfo.counts.low,
+  };
+  for (const a of nonLoopAnomalies) {
     if (a.severity === 'CRITICAL') counts.critical += 1;
     else if (a.severity === 'HIGH') counts.high += 1;
     else if (a.severity === 'MEDIUM') counts.medium += 1;
     else counts.low += 1;
-    rawRisk += Object.hasOwn(SEVERITY_WEIGHT, a.severity) ? SEVERITY_WEIGHT[a.severity] : 5;
   }
+
+  const allCombined = [...nonLoopAnomalies, ...loopInfo.anomalies].sort(
+    (a, b) =>
+      (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9) ||
+      cmpStr(a.code, b.code) ||
+      b.metricValue - a.metricValue ||
+      cmpStr(a.id, b.id)
+  );
+  const anomalies = allCombined.slice(0, MAX_ANOMALIES_PREVIEW);
+  const anomaliesTruncated = loopInfo.truncated || allCombined.length > MAX_ANOMALIES_PREVIEW;
+
+  const rawRisk =
+    counts.critical * SEVERITY_WEIGHT.CRITICAL +
+    counts.high * SEVERITY_WEIGHT.HIGH +
+    counts.medium * SEVERITY_WEIGHT.MEDIUM +
+    counts.low * SEVERITY_WEIGHT.LOW;
   const riskScore = Math.max(0, Math.min(100, Math.round(rawRisk)));
 
   const status =
@@ -972,6 +1028,7 @@ export function computeSpendAnomalies({
     },
     dailySeries: dailyInfo.series,
     anomalies,
+    anomaliesTruncated,
     advice,
   };
 }
@@ -992,7 +1049,7 @@ function readSettingsFromSqlite(db) {
           if (Object.hasOwn(parsed, k) && isNumericSetting(parsed[k])) {
             const num = Number(parsed[k]);
             if (Number.isFinite(num) && num >= 0) {
-              budget[k] = num;
+              budget[k] = k === 'monthlyCapUsd' ? Math.min(ANOMALIES_MAX_BUDGET_USD, num) : num;
             }
           }
         }
@@ -1167,11 +1224,11 @@ export function formatAnomaliesJson(report) {
 }
 
 export function formatAnomaliesText(report) {
-  const r = report || computeSpendAnomalies();
-  const cb = r.circuitBreaker || {};
-  const b = r.baseline || {};
-  const t = r.thresholds || {};
-  const c = cb.counts || {};
+  const r = report && typeof report === 'object' ? report : computeSpendAnomalies();
+  const cb = r.circuitBreaker && typeof r.circuitBreaker === 'object' ? r.circuitBreaker : {};
+  const b = r.baseline && typeof r.baseline === 'object' ? r.baseline : {};
+  const t = r.thresholds && typeof r.thresholds === 'object' ? r.thresholds : {};
+  const c = cb.counts && typeof cb.counts === 'object' ? cb.counts : {};
   const list = Array.isArray(r.anomalies) ? r.anomalies : [];
 
   const lines = [
@@ -1204,11 +1261,11 @@ export function formatAnomaliesText(report) {
 }
 
 export function formatAnomaliesMarkdown(report) {
-  const r = report || computeSpendAnomalies();
-  const cb = r.circuitBreaker || {};
-  const b = r.baseline || {};
-  const t = r.thresholds || {};
-  const c = cb.counts || {};
+  const r = report && typeof report === 'object' ? report : computeSpendAnomalies();
+  const cb = r.circuitBreaker && typeof r.circuitBreaker === 'object' ? r.circuitBreaker : {};
+  const b = r.baseline && typeof r.baseline === 'object' ? r.baseline : {};
+  const t = r.thresholds && typeof r.thresholds === 'object' ? r.thresholds : {};
+  const c = cb.counts && typeof cb.counts === 'object' ? cb.counts : {};
   const list = Array.isArray(r.anomalies) ? r.anomalies : [];
 
   const lines = [
