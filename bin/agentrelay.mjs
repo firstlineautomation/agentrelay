@@ -51,6 +51,15 @@ import {
   normalizeAdvisorOptions,
 } from '../src/advisor.mjs';
 import {
+  buildRoutingBenchmark,
+  computeRoutingBenchmark,
+  formatBenchHtml,
+  formatBenchJson,
+  formatBenchMarkdown,
+  formatBenchText,
+  normalizeBenchOptions,
+} from '../src/bench.mjs';
+import {
   buildHubWebhookPreview,
   formatWebhookPreviewJson,
   formatWebhookPreviewMarkdown,
@@ -254,6 +263,9 @@ Usage:
   agentrelay advise [--days 30] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--monthly-budget <usd>]
                     [--text | --json | --markdown] [--html <path> | --out file] [--strict]
                     (routing policy diff & cost/quota optimization advisor + airgapped dark-mode SVG HTML report; --strict exits 2 on UNDER_OPTIMIZED)
+  agentrelay bench [--source golden|ledger] [--days 30] [--workspace <w>] [--local-max-chars <n>] [--overflow-min-chars <n>]
+                   [--local-max-output-tokens <n>] [--text | --json | --markdown] [--html <path> | --out file] [--strict]
+                   (routing policy accuracy benchmark & misroute-cost evaluator + airgapped dark-mode SVG HTML report; --strict exits 2 on FAIL)
   agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
@@ -567,6 +579,97 @@ async function main() {
       }
     }
     if (flags.strict && report.grade === 'UNDER_OPTIMIZED') process.exitCode = 2;
+    return;
+  }
+
+  // v2.6.0 — Routing Policy Benchmark & Misroute-Cost Evaluator.
+  // Dispatched BEFORE createHub() so invalid flags, golden benchmark runs, and read-only SQLite files
+  // never create or write to a database file.
+  if (command === 'bench') {
+    const valueFlags = [
+      'source',
+      'days',
+      'workspace',
+      'local-max-chars',
+      'overflow-min-chars',
+      'local-max-output-tokens',
+      'html',
+      'out',
+      'db',
+    ];
+    const boolFlags = ['text', 'json', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for bench: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for bench: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const benchOpts = {
+      source: flags.source,
+      days: flags.days,
+      workspace: flags.workspace,
+      localMaxChars: flags['local-max-chars'],
+      overflowMinChars: flags['overflow-min-chars'],
+      localMaxOutputTokens: flags['local-max-output-tokens'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeBenchOptions(benchOpts);
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    let report;
+    if (hasExistingDb) {
+      report = buildRoutingBenchmark(candidateDbPath, benchOpts);
+    } else if (normalizedOpts.source === 'golden') {
+      report = buildRoutingBenchmark(null, benchOpts);
+    } else {
+      report = computeRoutingBenchmark({ ...normalizedOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    if (typeof flags.html === 'string' && flags.html.trim()) {
+      const htmlPath = path.resolve(flags.html.trim());
+      const htmlDoc = formatBenchHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (formats.length === 0) {
+        console.log(
+          `Wrote ${htmlPath} (Bench ${report.grade}, accuracy ${report.summary.accuracyPct.toFixed(1)}%, leakage $${report.summary.misrouteCostLeakageUsd.toFixed(4)}, 0 external URLs)`
+        );
+      } else {
+        const output = flags.json
+          ? formatBenchJson(report)
+          : flags.markdown
+            ? formatBenchMarkdown(report)
+            : formatBenchText(report);
+        process.stdout.write(output);
+      }
+    } else {
+      const output = flags.json
+        ? formatBenchJson(report)
+        : flags.markdown
+          ? formatBenchMarkdown(report)
+          : formatBenchText(report);
+      if (typeof flags.out === 'string' && flags.out.trim()) {
+        const outPath = path.resolve(flags.out.trim());
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (Bench ${report.grade}, accuracy ${report.summary.accuracyPct.toFixed(1)}%, leakage $${report.summary.misrouteCostLeakageUsd.toFixed(4)})`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.grade === 'FAIL') process.exitCode = 2;
     return;
   }
 

@@ -1234,17 +1234,18 @@ test('v2.5.0 headless Chrome: standalone file:// airgapped dark-mode SVG HTML re
 /* 10. Release Verification (2.5.0 everywhere, zero deps, docs updated)      */
 /* ========================================================================= */
 
-test('v2.5.0 release: version 2.5.0 everywhere, zero runtime & dev dependencies, README + CHANGELOG updated', () => {
+test('v2.5.0 release: version >= 2.5.0 everywhere, zero runtime & dev dependencies, README + CHANGELOG updated', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.5.0');
-  assert.equal(APP_VERSION, '2.5.0');
+  const [major, minor] = pkg.version.split('.').map(Number);
+  assert.ok(major > 2 || (major === 2 && minor >= 5), `version ${pkg.version} is at least 2.5.0`);
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.devDependencies ?? {}, {});
 
   const hub = createHub({ dbPath: ':memory:' });
   try {
     const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    assert.equal(init.result.serverInfo.version, '2.5.0');
+    assert.equal(init.result.serverInfo.version, pkg.version);
   } finally {
     hub.close();
   }

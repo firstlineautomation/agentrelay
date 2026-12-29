@@ -41,7 +41,7 @@ import {
 } from './providers.mjs';
 import { DEFAULT_ALERT_WEBHOOK, maskWebhookUrl, normalizeAlertWebhookConfig } from './alerts.mjs';
 
-export const APP_VERSION = '2.5.0';
+export const APP_VERSION = '2.6.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -3329,6 +3329,46 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
   }
 
   /**
+   * v2.6.0 — Read-only savings ledger rows including task_type & notes for the Routing Policy Benchmark
+   * & Misroute-Cost Evaluator. `days` is clamped to 1..3650 and at most `limit` (newest) rows are returned.
+   */
+  function getLedgerBenchRows({ days = 30, limit = 250000 } = {}) {
+    const span = Math.max(1, Math.min(3650, Math.floor(Number(days) || 30)));
+    const cap = Math.max(1, Math.min(250000, Math.floor(Number(limit) || 250000)));
+    const nowMs = now();
+    const rows = db
+      .prepare(
+        `SELECT workspace, tier, task_type, input_tokens_est, output_tokens_est, actual_cost_usd,
+                estimated_cloud_cost_usd, notes, created_at
+         FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+         ORDER BY created_at DESC, id DESC LIMIT ?`
+      )
+      .all(nowIso(nowMs - span * 86400000), nowIso(nowMs), cap + 1);
+    const truncated = rows.length > cap;
+    return {
+      days: span,
+      nowMs,
+      generatedAt: nowIso(nowMs),
+      truncated,
+      pricing: getBudget(),
+      rows: rows
+        .slice(0, cap)
+        .reverse()
+        .map((r) => ({
+          workspace: r.workspace,
+          tier: r.tier,
+          taskType: r.task_type,
+          inputTokens: Number(r.input_tokens_est || 0),
+          outputTokens: Number(r.output_tokens_est || 0),
+          actualCostUsd: Number(r.actual_cost_usd || 0),
+          estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+          notes: r.notes,
+          createdAt: r.created_at,
+        })),
+    };
+  }
+
+  /**
    * v0.8.0 — Formula-safe RFC 4180 CSV export of the savings & spend ledger.
    * `days` omitted / 0 = all time. Rows are oldest-first and capped at 100k.
    */
@@ -4188,6 +4228,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     // v1.5.0
     getLedgerPaceRows,
     getLedgerCompareRows,
+    // v2.6.0
+    getLedgerBenchRows,
     exportConfig,
     importConfig,
     // v0.6.0

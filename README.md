@@ -22,6 +22,19 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.6.0
+
+**Routing Policy Benchmark & Misroute-Cost Evaluator + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **Routing Policy Benchmark & Misroute-Cost Evaluator** (`src/bench.mjs`). Evaluates AgentRelay's real `classifyTaskForTier` / `recommendTier` routing rules against:
+  - **Golden Benchmark Suite (`--source golden`, default):** `24` realistic, labeled prompts spanning all 3 tiers (`8` Tier 1 free local, `8` Tier 2 low-cost overflow, `8` Tier 3 primary cloud).
+  - **Ledger Replay Audit (`--source ledger`):** replays historical SQLite ledger rows (`{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, `1..90` days) against optimal policy tiers to quantify exact **Misroute Cost Leakage (USD)** and **Savings Capture Rate (%)**.
+  - **Metrics & A/B Threshold Testing:** overall **Routing Accuracy (%)**, per-tier **Precision / Recall / F1**, **3×3 Confusion Matrix**, **p50/p95 Routing Engine Latency (µs)**, **Benchmark Grade** (`PASS` `>= 90%`, `WARN` `75–89.9%`, `FAIL` `< 75%`), plus optional A/B overrides (`--local-max-chars`, `--overflow-min-chars`, `--local-max-output-tokens`) with automatic `localMaxChars <= overflowMinChars` invariant enforcement.
+  - **Standalone Airgapped Dark-Mode Executive SVG HTML Report** (`agentrelay bench --html <path>`): inline SVG Per-Tier F1 Bar Chart and 3×3 Confusion Matrix heatmap, exact SHA-256 `<meta>` CSP (`default-src 'none'; script-src 'none'; ...`), zero external URLs, `defangUrls()`, `escHtml()`, and `scrubSecrets()`.
+  - **CLI:** `agentrelay bench [--source golden|ledger] [--days 30] [--workspace <w>] [--local-max-chars <n>] [--overflow-min-chars <n>] [--local-max-output-tokens <n>] [--text|--json|--markdown] [--html <path>|--out <path>] [--strict]`. `--strict` exits with code **2** on `FAIL`; `--html`/`--out` write via `O_NOFOLLOW` + `0o600`; invalid/golden runs and `chmod 444` read-only DBs never write to disk.
+  - **REST:** read-only `GET /api/bench?source=golden&days=30`, behind dashboard auth, loopback Host protection, and strict query allowlisting.
+- **Routing Benchmark & Accuracy Evaluator dashboard card** (`#v260BenchSection`). Source (`golden`/`ledger`) & Lookback selectors, Run Benchmark button, Accuracy + Grade badge, 6 KPI tiles (Accuracy %, Local/Overflow/Cloud F1, Misroute Leakage USD, Savings Capture %), 3×3 Confusion Matrix, and Case Breakdown table built 100% with safe DOM APIs (`document.createElement` + `textContent` + `replaceChildren()`, zero `innerHTML`).
+
 ## What's new in v2.5.0
 
 **Routing Policy Diff & Cost/Quota Recommendation Advisor + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.

@@ -24,6 +24,7 @@ import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
 import { buildChaosSimulation, compareSimulationScenarios, parseSimulateQuery } from './simulate.mjs';
 import { buildPolicyAdvice, parseAdvisorQuery } from './advisor.mjs';
+import { buildRoutingBenchmark, parseBenchQuery } from './bench.mjs';
 import { buildHubWebhookPreview, parseWebhookPreviewQuery } from './webhook-preview.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -951,6 +952,25 @@ export async function startServer({
             sendJson(res, 400, { error: err.message });
           } else {
             sendJson(res, 500, { error: 'internal advise error' });
+          }
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.6.0 — Routing policy benchmark & misroute-cost evaluator (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/bench') {
+        let report;
+        try {
+          const opts = parseBenchQuery(url.searchParams);
+          report = buildRoutingBenchmark(hub, { ...opts, appVersion: APP_VERSION });
+        } catch (err) {
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal bench error' });
           }
           return;
         }
