@@ -57,25 +57,14 @@ const MAX_ENTRY_TOKENS = 1e12;
 const MAX_TOTAL_TOKENS = MAX_ENTRY_TOKENS * OTEL_MAX_ROWS;
 const MAX_ENTRY_LATENCY_MS = 3_600_000;
 const MAX_SAFE_DATE_MS = 8.64e15;
+const MAX_OTLP_UNIX_MS = 9_223_372_036_854;
 const MAX_PROVIDER_LEN = 64;
 const MAX_MODEL_LEN = 128;
 
 // eslint-disable-next-line no-control-regex
 const OTEL_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-// eslint-disable-next-line no-control-regex
-const OTEL_ANSI_CSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
-// eslint-disable-next-line no-control-regex
-const OTEL_ANSI_OSC_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
-// eslint-disable-next-line no-control-regex
-const OTEL_CONTROL_GLOBAL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 
-const stripOtelAnsi = (s) =>
-  String(s ?? '')
-    .replace(OTEL_ANSI_OSC_RE, '')
-    .replace(OTEL_ANSI_CSI_RE, '')
-    .replace(OTEL_CONTROL_GLOBAL_RE, '');
-
-const cleanOtelSecretSafe = (s) => cleanSecretSafe(stripOtelAnsi(s));
+const cleanOtelSecretSafe = (s) => cleanSecretSafe(s);
 
 const OTEL_TIER_ALIASES = Object.assign(Object.create(null), {
   local: 'local',
@@ -145,16 +134,26 @@ export function sanitizeOtelAttr(value, maxLen = OTEL_MAX_WORKSPACE_LENGTH, fall
 }
 
 export function sanitizeOtelServiceName(value) {
-  const cleaned = cleanOtelSecretSafe(String(value ?? '').trim())
+  const stripped = cleanOtelSecretSafe(String(value ?? '').trim())
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[<>"'`\\]/g, '')
+    .replace(/[<>"'`\\]/g, '');
+  const cleaned = cleanSecretSafe(stripped)
     .slice(0, OTEL_MAX_SERVICE_NAME_LENGTH)
     .trim();
   return cleaned || OTEL_DEFAULT_SERVICE_NAME;
 }
 
+function resolveSafeNowMs(rawNow, days) {
+  if (rawNow === null || rawNow === undefined || rawNow === '' || typeof rawNow === 'boolean') {
+    return Date.now();
+  }
+  const n = Number(rawNow);
+  const minNow = -MAX_SAFE_DATE_MS + days * DAY_MS;
+  return Number.isFinite(n) && n >= minNow && n <= MAX_SAFE_DATE_MS ? n : Date.now();
+}
+
 function msToUnixNanoStr(ms) {
-  const safe = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0;
+  const safe = Number.isFinite(ms) ? Math.min(MAX_OTLP_UNIX_MS, Math.max(0, Math.round(ms))) : 0;
   return (BigInt(safe) * 1_000_000n).toString();
 }
 
@@ -298,9 +297,7 @@ export function generateSyntheticOtelRows(
   { days = OTEL_DEFAULT_DAYS, nowMs = Date.now() } = {}
 ) {
   const spanDays = Math.max(OTEL_MIN_DAYS, Math.min(OTEL_MAX_DAYS, Math.round(otelFiniteNum(days) || OTEL_DEFAULT_DAYS)));
-  const rawNow = Number(nowMs);
-  const safeNow =
-    Number.isFinite(rawNow) && Math.abs(rawNow) <= MAX_SAFE_DATE_MS - spanDays * DAY_MS ? rawNow : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs, spanDays);
 
   if (profile !== 'balanced' && profile !== 'bulk-heavy' && profile !== 'deep-review') {
     return [];
@@ -402,8 +399,15 @@ export function generateSyntheticOtelRows(
 function normalizeOtelRow(row, pricing) {
   if (!row || typeof row !== 'object') return null;
   const rawTs = row.createdAt ?? row.created_at;
-  const ts = typeof rawTs === 'number' ? rawTs : Date.parse(rawTs);
-  if (!Number.isFinite(ts)) return null;
+  const ts =
+    typeof rawTs === 'number'
+      ? rawTs
+      : rawTs instanceof Date
+        ? rawTs.getTime()
+        : typeof rawTs === 'string'
+          ? Date.parse(rawTs)
+          : NaN;
+  if (!Number.isFinite(ts) || Math.abs(ts) > MAX_SAFE_DATE_MS) return null;
 
   const rawTier = String(row.tier ?? '').trim().toLowerCase();
   if (!Object.hasOwn(OTEL_TIER_ALIASES, rawTier)) return null;
@@ -508,9 +512,7 @@ export function computeOtelExport({
   const safeServiceName = sanitizeOtelServiceName(opts.serviceName);
   const safeWsFilter = opts.workspace ? sanitizeOtelAttr(opts.workspace, OTEL_MAX_WORKSPACE_LENGTH, 'all') : 'all';
 
-  const rawNow = Number(nowMs);
-  const nowTs =
-    Number.isFinite(rawNow) && Math.abs(rawNow) <= MAX_SAFE_DATE_MS - opts.days * DAY_MS ? rawNow : Date.now();
+  const nowTs = resolveSafeNowMs(nowMs, opts.days);
   const sinceTs = nowTs - opts.days * DAY_MS;
 
   const pricing = {
@@ -992,7 +994,7 @@ export function buildOtelExport(source, options = {}, { now = () => Date.now() }
   }
 
   if (source && typeof source.prepare === 'function') {
-    const nowMs = now();
+    const nowMs = resolveSafeNowMs(now(), opts.days);
     const sinceIso = new Date(nowMs - opts.days * DAY_MS).toISOString();
     const untilIso = new Date(nowMs).toISOString();
     const data = readOtelRowsFromSqlite(source, sinceIso, untilIso);
@@ -1000,7 +1002,7 @@ export function buildOtelExport(source, options = {}, { now = () => Date.now() }
   }
 
   if (typeof source === 'string' && source.trim()) {
-    const nowMs = now();
+    const nowMs = resolveSafeNowMs(now(), opts.days);
     const sinceIso = new Date(nowMs - opts.days * DAY_MS).toISOString();
     const untilIso = new Date(nowMs).toISOString();
     const db = new DatabaseSync(source.trim(), { readOnly: true });
@@ -1025,13 +1027,13 @@ const otelUsd = (n, dp = 4) => {
 };
 const otelPctStr = (n) => `${Math.max(0, Math.min(100, otelRound2(n))).toFixed(1)}%`;
 const otelMsStr = (n) => (n === null || n === undefined ? 'n/a' : `${Math.round(otelSafeNonNeg(n, MAX_ENTRY_LATENCY_MS))} ms`);
-const otelKbStr = (bytes) => `${(otelSafeNonNeg(bytes) / 1024).toFixed(1)} KB`;
+const otelKbStr = (bytes) => `${(otelSafeNonNeg(bytes, 1e12) / 1024).toFixed(1)} KB`;
 const otelSafeText = (s) => cleanSecretSafe(s);
 const otelMd = (s) =>
   cleanSecretSafe(s)
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/([\\|`*_[\]<>])/g, '\\$1');
-const otelSafeCode = (s) => otelSafeText(s).replace(/[\r\n\t`|]+/g, '');
+const otelSafeCode = (s) => cleanSecretSafe(otelSafeText(s).replace(/[\r\n\t`|]+/g, ''));
 
 function extractSpans(report) {
   const rs = Array.isArray(report && report.resourceSpans) ? report.resourceSpans : [];
@@ -1083,7 +1085,9 @@ export function formatOtelNdjson(report) {
   const r = report && typeof report === 'object' ? report : computeOtelExport();
   const entries = extractSpans(r);
   if (!entries.length) return '';
-  return `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+  return `${entries
+    .map((entry) => JSON.stringify(entry).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'))
+    .join('\n')}\n`;
 }
 
 export function formatOtelText(report) {
@@ -1105,7 +1109,7 @@ export function formatOtelText(report) {
   ];
 
   for (const tier of OTEL_TIERS) {
-    const t = tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
+    const t = Object.hasOwn(tiers, tier) && tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
     lines.push(
       `  - ${tier.padEnd(8)} : ${String(Math.max(0, Math.round(otelFiniteNum(t.requests)))).padStart(6)} reqs | spend ${otelUsd(t.spendUsd)} | saved ${otelUsd(t.savingsUsd)} | ${Math.max(0, Math.round(otelFiniteNum(t.tokensTotal)))} tokens | p95 ${otelMsStr(t.p95LatencyMs)}`
     );
@@ -1154,7 +1158,7 @@ export function formatOtelMarkdown(report) {
   ];
 
   for (const tier of OTEL_TIERS) {
-    const t = tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
+    const t = Object.hasOwn(tiers, tier) && tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
     lines.push(
       `| \`${tier}\` | ${Math.max(0, Math.round(otelFiniteNum(t.requests)))} | ${otelUsd(t.spendUsd)} | ${otelUsd(t.savingsUsd)} | ${Math.max(0, Math.round(otelFiniteNum(t.tokensTotal)))} | ${otelMsStr(t.p95LatencyMs)} |`
     );
@@ -1290,7 +1294,7 @@ function renderOtelTierChartSvg(report) {
   const m = report && typeof report.meta === 'object' && report.meta ? report.meta : {};
   const tiers = m.tiers && typeof m.tiers === 'object' ? m.tiers : {};
   const series = OTEL_TIERS.map((tier) => {
-    const t = tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
+    const t = Object.hasOwn(tiers, tier) && tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
     return {
       tier,
       requests: Math.max(0, Math.round(otelFiniteNum(t.requests))),
@@ -1370,7 +1374,7 @@ export function formatOtelHtml(report) {
     `<div class="kpi"><div class="kpi-label">${escOtelHtml(label)}</div><div class="kpi-value">${escOtelHtml(value)}</div>${note ? `<div class="kpi-note">${escOtelHtml(note)}</div>` : ''}</div>`;
 
   const tierRows = OTEL_TIERS.map((tier) => {
-    const t = tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
+    const t = Object.hasOwn(tiers, tier) && tiers[tier] && typeof tiers[tier] === 'object' ? tiers[tier] : {};
     return (
       `<tr><td>${tierBadgeHtml(tier)}</td>` +
       `<td class="num">${escOtelHtml(String(Math.max(0, Math.round(otelFiniteNum(t.requests)))))}</td>` +

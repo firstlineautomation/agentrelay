@@ -9977,8 +9977,10 @@
 
         const profLabel = ALLOWED_PROFILES.includes(String(m.profile)) ? String(m.profile) : state.profile;
         const svcLabel = String(m.serviceName || 'agentrelay').slice(0, 64);
+        const daysNum = parseNum(m.days);
+        const daysLabel = Number.isFinite(daysNum) && daysNum > 0 ? String(Math.max(1, Math.round(daysNum))) : fmtInt(state.days);
         $('v300OtelMeta').textContent =
-          `Service ${svcLabel} · profile ${profLabel} · ${fmtInt(m.days || state.days)}d window · ${fmtInt(m.spansExported)} span(s) & ${fmtInt(m.metricsExported)} metric(s) ready for offline OTLP/JSON export.`;
+          `Service ${svcLabel} · profile ${profLabel} · ${daysLabel}d window · ${fmtInt(m.spansExported)} span(s) & ${fmtInt(m.metricsExported)} metric(s) ready for offline OTLP/JSON export.`;
       }
 
       async function loadOtel() {

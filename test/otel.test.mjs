@@ -62,6 +62,7 @@ import {
   sanitizeOtelAttr,
   sanitizeOtelServiceName,
 } from '../src/otel.mjs';
+import { cleanSecretSafe } from '../src/anomalies.mjs';
 import { APP_VERSION, createHub } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
@@ -1448,4 +1449,252 @@ test('v3.0.0 edge #15: payload estimatedPayloadBytes matches actual JSON byte le
   const rep = computeOtelExport({ profile: 'balanced', days: 7, maxSpans: 20, nowMs: NOW });
   const actualCompactBytes = Buffer.byteLength(JSON.stringify(rep), 'utf8');
   assert.equal(rep.meta.compliance.estimatedPayloadBytes, actualCompactBytes);
+});
+
+/* ========================================================================= */
+/* 10. Security Audit Regression Tests (v3.0.0 — All 6 Findings Fixed)       */
+/* ========================================================================= */
+
+test('v3.0.0 audit fix #1 [HIGH]: colon-SGR, private CSI & 8-bit C1 CSI secret splitting scrubbed across all renderers', () => {
+  const colonSgr = 'sk-or-v1-a1b2c3d4e5f6\u001b[38:5:196mg7h8i9j0k1l2m3n4o5p6q7r8s9t0\u001b[0m';
+  const privateCsi = 'sk-or-v1-a1b2c3d4e5f6\u001b[=0mg7h8i9j0k1l2m3n4o5p6q7r8s9t0';
+  const c1Csi = 'sk-or-v1-a1b2c3d4e5f6\u009b31mg7h8i9j0k1l2m3n4o5p6q7r8s9t0\u009b0m';
+
+  for (const sample of [colonSgr, privateCsi, c1Csi]) {
+    const cleaned = cleanSecretSafe(sample);
+    assert.ok(!cleaned.includes('a1b2c3d4e5f6'), 'cleanSecretSafe scrubs prefix');
+    assert.ok(!cleaned.includes('g7h8i9j0k1l2'), 'cleanSecretSafe scrubs suffix');
+    assert.ok(!cleaned.includes('\u001b') && !cleaned.includes('\u009b'), 'no escape residue');
+    assert.ok(!cleaned.includes('[38:5:196m') && !cleaned.includes('[=0m') && !cleaned.includes('31m'));
+
+    const attr = sanitizeOtelAttr(sample);
+    assert.ok(!attr.includes('a1b2c3d4e5f6') && !attr.includes('g7h8i9j0k1l2'));
+    const svc = sanitizeOtelServiceName(sample);
+    assert.ok(!svc.includes('a1b2c3d4e5f6') && !svc.includes('g7h8i9j0k1l2'));
+  }
+
+  const rep = computeOtelExport({
+    rows: [
+      { workspace: colonSgr, tier: 'local', provider: privateCsi, model: c1Csi, inputTokens: 100, outputTokens: 50, actualCostUsd: 0, latencyMs: 120, createdAt: NOW - 1000 },
+    ],
+    nowMs: NOW,
+    appVersion: APP_VERSION,
+  });
+  assert.equal(rep.meta.compliance.zeroSecretLeaks, true);
+  for (const out of [formatOtelText(rep), formatOtelJson(rep), formatOtelNdjson(rep), formatOtelMarkdown(rep), formatOtelHtml(rep)]) {
+    assert.ok(!out.includes('a1b2c3d4e5f6') && !out.includes('g7h8i9j0k1l2'));
+    assert.ok(!out.includes('\u001b') && !out.includes('\u009b'));
+  }
+});
+
+test('v3.0.0 audit fix #2 [MEDIUM]: MAX_SAFE_DATE_MS guards numeric row timestamps & buildOtelExport nowMs', () => {
+  const rep = computeOtelExport({
+    rows: [
+      { workspace: 'bad-max-safe', tier: 'local', createdAt: Number.MAX_SAFE_INTEGER },
+      { workspace: 'bad-huge', tier: 'local', createdAt: 1e20 },
+      { workspace: 'bad-neg-huge', tier: 'local', createdAt: -1e20 },
+      { workspace: 'bad-bool', tier: 'local', createdAt: true },
+      { workspace: 'bad-obj', tier: 'local', createdAt: { toString: () => '2026-12-29T17:00:00Z' } },
+      { workspace: 'good-date-obj', tier: 'local', createdAt: new Date(NOW - 5000) },
+      { workspace: 'good-num', tier: 'overflow', createdAt: NOW - 2000 },
+    ],
+    days: 7,
+    nowMs: NOW,
+  });
+  assert.equal(rep.meta.totalRows, 2);
+
+  // buildOtelExport with out-of-range nowMs on raw DatabaseSync & file path must never throw RangeError
+  const mem = new DatabaseSync(':memory:');
+  try {
+    mem.exec('CREATE TABLE savings_ledger (id INTEGER PRIMARY KEY, workspace TEXT, tier TEXT, created_at TEXT);');
+    for (const badNow of [1e20, -8.64e15, Infinity, -Infinity, NaN, null]) {
+      const out = buildOtelExport(mem, { days: 7 }, { now: () => badNow });
+      assert.match(out.meta.generatedAt, /^\d{4}-\d{2}-\d{2}T/);
+    }
+  } finally {
+    mem.close();
+  }
+
+  withTempDir((dir) => {
+    const dbFile = path.join(dir, 'now-guard.db');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE savings_ledger (id INTEGER PRIMARY KEY, workspace TEXT, tier TEXT, created_at TEXT);');
+    db.close();
+    const out = buildOtelExport(dbFile, { days: 30 }, { now: () => 1e20 });
+    assert.match(out.meta.generatedAt, /^\d{4}-\d{2}-\d{2}T/);
+  });
+});
+
+test('v3.0.0 audit fix #3 [MEDIUM]: msToUnixNanoStr clamps far-future timestamps to OTLP signed int64 max', () => {
+  const MAX_OTLP_NANO = 9_223_372_036_854_000_000n;
+  const INT64_MAX = 9_223_372_036_854_775_807n;
+  const farFutureMs = 1e15; // valid JS Date (year 33658) exceeding OTLP int64 ns max
+  const rep = computeOtelExport({
+    rows: [
+      { workspace: 'future', tier: 'local', inputTokens: 100, outputTokens: 50, latencyMs: 500, createdAt: farFutureMs - 1000 },
+    ],
+    days: 7,
+    nowMs: farFutureMs,
+  });
+  assert.equal(rep.meta.spansExported, 1);
+  const sp = rep.resourceSpans[0].scopeSpans[0].spans[0];
+  assert.equal(BigInt(sp.startTimeUnixNano), MAX_OTLP_NANO);
+  assert.equal(BigInt(sp.endTimeUnixNano), MAX_OTLP_NANO);
+  assert.ok(BigInt(sp.endTimeUnixNano) <= INT64_MAX);
+
+  const reqMetric = rep.resourceMetrics[0].scopeMetrics[0].metrics[0];
+  for (const dp of reqMetric.sum.dataPoints) {
+    assert.ok(BigInt(dp.startTimeUnixNano) <= MAX_OTLP_NANO);
+    assert.ok(BigInt(dp.timeUnixNano) <= MAX_OTLP_NANO);
+  }
+});
+
+test('v3.0.0 audit fix #4 [LOW]: delimiter-split secrets re-scrubbed in sanitizeOtelServiceName & otelSafeCode', () => {
+  const angleSplit = 'sk-or-v1-<a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0';
+  const quoteSplit = 'sk-or-v1-"a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0';
+  const pipeSplit = 'sk-or-v1-|a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0';
+  const tickSplit = 'sk-or-v1-`a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0';
+
+  for (const sample of [angleSplit, quoteSplit]) {
+    const svc = sanitizeOtelServiceName(sample);
+    assert.ok(!svc.includes('a1b2c3d4e5f6'), `sanitizeOtelServiceName scrubbed ${sample}`);
+    assert.ok(!svc.includes('sk-or-v1-'));
+  }
+
+  // Direct formatOtelMarkdown exercises otelSafeCode on serviceName and span model/traceId
+  const crafted = {
+    resourceSpans: [
+      {
+        resource: { attributes: [] },
+        scopeSpans: [
+          {
+            scope: { name: 'agentrelay.finops' },
+            spans: [
+              {
+                traceId: '0123456789ab',
+                spanId: '01234567',
+                attributes: [
+                  { key: 'agentrelay.tier', value: { stringValue: 'local' } },
+                  { key: 'agentrelay.workspace', value: { stringValue: 'ws' } },
+                  { key: 'gen_ai.request.model', value: { stringValue: pipeSplit } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    resourceMetrics: [],
+    meta: {
+      serviceName: tickSplit,
+      profile: 'ledger',
+      days: 7,
+      spansExported: 1,
+      metricsExported: 6,
+      compliance: { zeroSecretLeaks: true, zeroOutboundNetwork: true },
+    },
+  };
+  const md = formatOtelMarkdown(crafted);
+  assert.ok(!md.includes('a1b2c3d4e5f6'), 'otelSafeCode re-scrubs pipe/backtick-split secrets');
+  assert.ok(!md.includes('sk-or-v1-'));
+});
+
+test('v3.0.0 audit fix #5 [LOW]: formatOtelNdjson escapes literal U+2028 and U+2029 line separators', () => {
+  const rawReport = {
+    resourceSpans: [
+      {
+        resource: { attributes: [{ key: 'service.name', value: { stringValue: 'svc\u2028line\u2029para' } }] },
+        scopeSpans: [
+          {
+            scope: { name: 'agentrelay.finops' },
+            spans: [
+              {
+                traceId: '0123456789abcdef0123456789abcdef',
+                spanId: '0123456789abcdef',
+                name: 'gen_ai.chat mod\u2028x\u2029y',
+                attributes: [],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const ndjson = formatOtelNdjson(rawReport);
+  assert.ok(!ndjson.includes('\u2028'), 'no raw U+2028 in NDJSON');
+  assert.ok(!ndjson.includes('\u2029'), 'no raw U+2029 in NDJSON');
+  assert.ok(ndjson.includes('\\u2028') && ndjson.includes('\\u2029'), 'escaped U+2028/U+2029 present');
+  const lines = ndjson.trimEnd().split('\n');
+  assert.equal(lines.length, 1);
+  const parsed = JSON.parse(lines[0]);
+  assert.equal(parsed.span.name, 'gen_ai.chat mod\u2028x\u2029y');
+});
+
+test('v3.0.0 audit fix #6 [INFO]: defense-in-depth (hasOwn tiers, otelKbStr cap, UI m.days fallback, malformed % cookie -> 401)', async () => {
+  // 1) Prototype-inherited tiers & huge estimatedPayloadBytes capped at 1e12
+  const inheritedTiers = Object.create({
+    local: { requests: 9999, spendUsd: 123.45, savingsUsd: 67.89, tokensTotal: 55555, p95LatencyMs: 250 },
+  });
+  const protoReport = {
+    resourceSpans: [],
+    resourceMetrics: [],
+    meta: {
+      serviceName: 'test-svc',
+      profile: 'ledger',
+      days: 7,
+      spansExported: 0,
+      metricsExported: 6,
+      metricDataPoints: 19,
+      summary: { totalRequests: 0 },
+      tiers: inheritedTiers,
+      compliance: { zeroSecretLeaks: true, zeroOutboundNetwork: true, estimatedPayloadBytes: 1e25 },
+    },
+  };
+  const maxKbLabel = `${(1e12 / 1024).toFixed(1)} KB`;
+  for (const out of [formatOtelText(protoReport), formatOtelMarkdown(protoReport), formatOtelHtml(protoReport)]) {
+    assert.ok(!out.includes('9999'), 'prototype-inherited tier data ignored');
+    assert.ok(!out.includes('55555'), 'prototype-inherited tokens ignored');
+    assert.ok(out.includes(maxKbLabel), 'otelKbStr capped at 1e12 bytes');
+  }
+
+  // 2) #v300OtelPanelScript validates parseNum(m.days) so Infinity/non-numeric/<=0 renders 30d window
+  const { document, byId, listeners } = createV300MockDom();
+  const queue = [];
+  vm.runInNewContext(panelScript.body, {
+    document,
+    fetch: () => new Promise((resolve) => queue.push(resolve)),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+  const btn = byId.get('v300OtelRefreshBtn');
+  btn.dataset.action = 'v300-otel-refresh';
+  for (const badDays of ['Infinity', 'not-a-num', -5, 0, '']) {
+    queue[queue.length - 1]({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          resourceSpans: [],
+          resourceMetrics: [],
+          meta: { format: OTEL_FORMAT, profile: 'ledger', days: badDays, spansExported: 0, metricsExported: 6 },
+        }),
+    });
+    await flush();
+    assert.match(byId.get('v300OtelMeta').textContent, /30d window/, `m.days=${JSON.stringify(badDays)} renders 30d window`);
+    listeners.click[0]({ target: btn });
+  }
+
+  // 3) Malformed % cookie on GET /api/otel returns clean 401 (never 400 URI malformed)
+  await withServer({ password: 'cookie-guard-pass' }, async (srv) => {
+    const badCookie1 = await rawGet(srv.port, '/api/otel', { Cookie: 'agentrelay_session=%E0%A4%A' });
+    assert.equal(badCookie1.status, 401);
+    const badCookie2 = await rawGet(srv.port, '/api/otel', { Cookie: 'junk=%ZZ; other=%E0%A4%A' });
+    assert.equal(badCookie2.status, 401);
+  });
 });

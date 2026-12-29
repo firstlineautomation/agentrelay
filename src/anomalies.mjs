@@ -124,19 +124,27 @@ const BREAKER_ACTIONS = Object.assign(Object.create(null), {
 // eslint-disable-next-line no-control-regex
 const ANSI_CSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 // eslint-disable-next-line no-control-regex
+const ANSI_C1_CSI_RE = /\u009b[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex
 const ANSI_OSC_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+// eslint-disable-next-line no-control-regex
+const NON_WS_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/g;
 
-const stripAnsiAndControl = (s) =>
+const stripAnsiAndNonWsControl = (s) =>
   String(s ?? '')
     .replace(ANSI_OSC_RE, '')
     .replace(ANSI_CSI_RE, '')
-    .replace(CONTROL_CHARS_GLOBAL_RE, '');
+    .replace(ANSI_C1_CSI_RE, '')
+    .replace(NON_WS_CONTROL_RE, '');
 
-export const cleanSecretSafe = (s) => scrubSecrets(stripAnsiAndControl(scrubSecrets(String(s ?? ''))));
+const stripAnsiAndControl = (s) => stripAnsiAndNonWsControl(s).replace(CONTROL_CHARS_GLOBAL_RE, '');
+
+export const cleanSecretSafe = (s) =>
+  scrubSecrets(stripAnsiAndControl(scrubSecrets(stripAnsiAndNonWsControl(s))));
 
 const sanitizeLabel = (s, maxLen = ANOMALIES_MAX_WORKSPACE_LENGTH, fallback = 'default') => {
   // Scrub secrets -> strip ANSI/control chars -> re-scrub secrets BEFORE truncation
