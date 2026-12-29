@@ -504,18 +504,16 @@ async function main() {
     if (unknown.length) throw new Error(`Unknown flag(s) for advise: ${unknown.map((f) => `--${f}`).join(', ')}`);
     if (positional.length) throw new Error(`Unexpected argument(s) for advise: ${positional.join(' ')}`);
     for (const name of valueFlags) {
-      if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
     }
     for (const name of boolFlags) {
       if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
     }
     const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
     if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
-    if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
-    if (flags.html !== undefined && !String(flags.html).trim()) throw new Error('--html must be given a file path');
-    if (flags.out !== undefined && !String(flags.out).trim()) throw new Error('--out must be given a file path');
     if (flags.html !== undefined && flags.out !== undefined) throw new Error('Specify either --html <path> or --out <path>, not both');
-    if (flags.db !== undefined && !String(flags.db).trim()) throw new Error('--db must be given a file path');
 
     const adviseOpts = {
       days: flags.days,

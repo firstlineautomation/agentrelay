@@ -947,7 +947,11 @@ export async function startServer({
           const opts = parseAdvisorQuery(url.searchParams);
           report = buildPolicyAdvice(hub, { ...opts, appVersion: APP_VERSION });
         } catch (err) {
-          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid advise request' });
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal advise error' });
+          }
           return;
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');

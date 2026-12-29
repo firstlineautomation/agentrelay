@@ -81,6 +81,8 @@ const SEVERITY_RANK = Object.assign(Object.create(null), {
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 
 const finiteNum = (n) => {
   const v = Number(n);
@@ -243,7 +245,9 @@ export function generateAdvisorSyntheticWorkload(
   const rates = resolvePricing(pricing);
   const spanMs = Math.max(1, days) * DAY;
   const startMs = nowMs - spanMs;
-  const fixedWs = workspace ? scrubSecrets(workspace).slice(0, ADVISOR_MAX_WORKSPACE_LENGTH) : null;
+  const fixedWs = workspace
+    ? scrubSecrets(workspace).replace(CONTROL_CHARS_GLOBAL_RE, '').slice(0, ADVISOR_MAX_WORKSPACE_LENGTH).trim() || null
+    : null;
   const rows = [];
 
   const pushRow = (idx, total, { ws, tier, inputTokens, outputTokens, latencyMs, hourOffset = null }) => {
@@ -431,9 +435,10 @@ function normalizeEntry(row, pricing, charsPerToken) {
   const inputTokens = safeNonNeg(row.inputTokens, MAX_ENTRY_TOKENS);
   const outputTokens = safeNonNeg(row.outputTokens, MAX_ENTRY_TOKENS);
   const totalTokens = Math.min(MAX_ENTRY_TOKENS, inputTokens + outputTokens);
-  // Scrub secrets BEFORE truncating to 128-char workspace length limit
+  // Scrub secrets and strip ANSI/control chars BEFORE truncating to 128-char workspace length limit
   const ws =
     scrubSecrets(String(row.workspace ?? 'default').trim())
+      .replace(CONTROL_CHARS_GLOBAL_RE, '')
       .slice(0, ADVISOR_MAX_WORKSPACE_LENGTH)
       .trim() || 'default';
   const actualCostUsd = safeNonNeg(row.actualCostUsd, MAX_ENTRY_COST_USD);
@@ -627,6 +632,10 @@ export function computePolicyAdvice({
     budgetCapSource = 'configured';
   }
 
+  const filterWs = opts.workspace
+    ? scrubSecrets(opts.workspace).replace(CONTROL_CHARS_GLOBAL_RE, '').slice(0, ADVISOR_MAX_WORKSPACE_LENGTH).trim() || null
+    : null;
+
   const currentPolicy = resolveCurrentPolicy(routingRules, budget, resolvedCap);
   const workloadSource = opts.profile === 'ledger' ? 'ledger' : 'synthetic';
   const rawRows =
@@ -634,7 +643,7 @@ export function computePolicyAdvice({
       ? generateAdvisorSyntheticWorkload(opts.profile, {
           days: opts.days,
           nowMs,
-          workspace: opts.workspace,
+          workspace: filterWs,
           pricing: rates,
         })
       : Array.isArray(rows)
@@ -649,7 +658,7 @@ export function computePolicyAdvice({
     if (!e) continue;
     if (e.ts < cutoffMs || e.ts > nowMs + 60_000) continue;
     workspaceSet.add(e.workspace);
-    if (opts.workspace && e.workspace !== opts.workspace) continue;
+    if (filterWs && e.workspace !== filterWs) continue;
     entries.push(e);
   }
   entries.sort((a, b) => a.ts - b.ts);
@@ -934,6 +943,11 @@ export function computePolicyAdvice({
     });
   }
 
+  // Enforce invariant: Tier 1 localMaxChars must never exceed Tier 2 overflowMinChars
+  if (recommendedPolicy.localMaxChars > recommendedPolicy.overflowMinChars) {
+    recommendedPolicy.localMaxChars = recommendedPolicy.overflowMinChars;
+  }
+
   // Exact counterfactual replay under recommendedPolicy (zero double-counting!)
   const projectedItems = entries.map((e) => {
     // Cloud -> Tier 1 local if within recommended local output & char bounds
@@ -988,10 +1002,16 @@ export function computePolicyAdvice({
   const cloudQuotaSavedPct = pct(cloudTokensSavedMonthly, baselineCloudTokensMonthly);
   const p95LatencyDeltaMs = round2(projectedSummary.p95LatencyMs - baseline.p95LatencyMs);
 
-  // Backfill exact p95LatencyDeltaMs onto SLA_LATENCY_BOTTLENECK if present
+  // Backfill exact p95LatencyDeltaMs and final clamped localMaxChars onto recommendations
   for (const rec of recommendations) {
     if (rec.id === 'SLA_LATENCY_BOTTLENECK') {
       rec.p95LatencyDeltaMs = p95LatencyDeltaMs;
+    } else if (rec.id === 'LOCAL_OFFLOAD_SHORT_CLOUD') {
+      const charClause =
+        recommendedPolicy.localMaxChars > currentPolicy.localMaxChars
+          ? `and localMaxChars to ${recommendedPolicy.localMaxChars}`
+          : `with localMaxChars = ${recommendedPolicy.localMaxChars}`;
+      rec.action = `Raise localMaxOutputTokens to ${recommendedPolicy.localMaxOutputTokens} ${charClause} to route routine calls to Tier 1 local.`;
     }
   }
 
@@ -1070,7 +1090,7 @@ export function computePolicyAdvice({
     lookbackDays: opts.days,
     profile: opts.profile,
     workloadSource,
-    workspace: opts.workspace ? scrubSecrets(opts.workspace) : 'all',
+    workspace: filterWs || 'all',
     workspaces: [...workspaceSet].sort(cmpStr),
     truncated: workloadSource === 'ledger' ? Boolean(truncated) : false,
     config: {
@@ -1302,7 +1322,13 @@ const signedMs = (n) => {
   return `${v > 0 ? '+' : ''}${v} ms`;
 };
 const intStr = (n) => Math.round(finiteNum(n)).toLocaleString('en-US');
-const md = (s) => scrubSecrets(String(s ?? '')).replace(/[\r\n\t]+/g, ' ').replace(/([\\|`*_[\]<>])/g, '\\$1');
+const safeText = (s) => scrubSecrets(String(s ?? '')).replace(CONTROL_CHARS_GLOBAL_RE, '');
+const clampHealthScore = (v) => Math.max(0, Math.min(100, Math.round(finiteNum(v))));
+const md = (s) =>
+  scrubSecrets(String(s ?? ''))
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .replace(/([\\|`*_[\]<>])/g, '\\$1');
 
 export function formatAdvisorJson(report) {
   return `${JSON.stringify(report, null, 2)}\n`;
@@ -1312,9 +1338,10 @@ export function formatAdvisorText(report) {
   const r = report || computePolicyAdvice();
   const b = r.baseline || {};
   const p = r.projected || {};
+  const score = clampHealthScore(r.healthScore);
   const lines = [
-    `AgentRelay Routing Policy Advisor [${r.grade} · Score ${r.healthScore}/100]`,
-    `Workspace: ${scrubSecrets(r.workspace)} | Profile: ${r.profile} (${r.workloadSource}) | Lookback: ${r.lookbackDays}d | Requests: ${b.requests ?? 0}`,
+    `AgentRelay Routing Policy Advisor [${safeText(r.grade || 'OPTIMAL')} · Score ${score}/100]`,
+    `Workspace: ${safeText(r.workspace || 'all')} | Profile: ${safeText(r.profile || 'ledger')} (${safeText(r.workloadSource || 'ledger')}) | Lookback: ${Math.max(0, Math.round(finiteNum(r.lookbackDays)))}d | Requests: ${Math.max(0, Math.round(finiteNum(b.requests)))}`,
     `Monthly  : current ${usd4(b.monthlyCostUsd)}/mo -> optimized ${usd4(p.monthlyCostUsd)}/mo | Projected Savings: ${usd4(p.monthlySavingsUsd)}/mo (${round2(p.monthlySavingsPct)}%)`,
     `Quota    : Cloud Quota Preserved ${round2(p.cloudQuotaSavedPct)}% (${intStr(p.cloudTokensSavedMonthly)} tokens/mo) | p95 Latency Delta: ${signedMs(p.p95LatencyDeltaMs)}`,
     '',
@@ -1324,8 +1351,9 @@ export function formatAdvisorText(report) {
   ];
   for (const d of r.policyDiff || []) {
     const status = d.changed ? 'TUNE' : 'KEEP';
+    const unit = safeText(d.unit);
     lines.push(
-      `${String(d.param).padEnd(24)} | ${`${d.current} ${d.unit}`.padStart(9)} | ${`${d.recommended} ${d.unit}`.padStart(11)} | ${status.padEnd(7)} | ${scrubSecrets(d.impactSummary)}`
+      `${safeText(d.param).padEnd(24)} | ${`${finiteNum(d.current)} ${unit}`.trim().padStart(9)} | ${`${finiteNum(d.recommended)} ${unit}`.trim().padStart(11)} | ${status.padEnd(7)} | ${safeText(d.impactSummary)}`
     );
   }
   lines.push('');
@@ -1336,13 +1364,13 @@ export function formatAdvisorText(report) {
     for (let i = 0; i < r.recommendations.length; i++) {
       const rec = r.recommendations[i];
       lines.push(
-        `  ${i + 1}. [${rec.severity}] ${scrubSecrets(rec.title)} — save ${usd4(rec.monthlySavingsUsd)}/mo, ${round2(rec.cloudQuotaSavedPct)}% cloud quota (${rec.affectedRequests} req)`
+        `  ${i + 1}. [${safeText(rec.severity)}] ${safeText(rec.title)} — save ${usd4(rec.monthlySavingsUsd)}/mo, ${round2(rec.cloudQuotaSavedPct)}% cloud quota (${Math.max(0, Math.round(finiteNum(rec.affectedRequests)))} req)`
       );
-      lines.push(`     Action: ${scrubSecrets(rec.action)}`);
+      lines.push(`     Action: ${safeText(rec.action)}`);
     }
   }
   lines.push('');
-  lines.push(`Advice   : ${scrubSecrets(r.advice)}`);
+  lines.push(`Advice   : ${safeText(r.advice)}`);
   return `${lines.join('\n')}\n`;
 }
 
@@ -1350,11 +1378,13 @@ export function formatAdvisorMarkdown(report) {
   const r = report || computePolicyAdvice();
   const b = r.baseline || {};
   const p = r.projected || {};
+  const score = clampHealthScore(r.healthScore);
+  const safeCode = (s) => safeText(s).replace(/[\r\n\t`]+/g, '');
   const lines = [
     '# AgentRelay Routing Policy Optimization Advisor',
     '',
-    `- **Optimization Grade:** \`${r.grade}\` (**Health Score:** ${r.healthScore}/100) — ${md(r.advice)}`,
-    `- **Workspace:** ${md(r.workspace)} · **Profile:** \`${md(r.profile)}\` (${md(r.workloadSource)}) · **Lookback:** ${r.lookbackDays}d · **Requests:** ${b.requests ?? 0}`,
+    `- **Optimization Grade:** \`${safeCode(r.grade || 'OPTIMAL')}\` (**Health Score:** ${score}/100) — ${md(r.advice)}`,
+    `- **Workspace:** ${md(r.workspace || 'all')} · **Profile:** \`${safeCode(r.profile || 'ledger')}\` (${md(r.workloadSource || 'ledger')}) · **Lookback:** ${Math.max(0, Math.round(finiteNum(r.lookbackDays)))}d · **Requests:** ${Math.max(0, Math.round(finiteNum(b.requests)))}`,
     `- **Projected Impact:** Save **${usd4(p.monthlySavingsUsd)}/mo** (${round2(p.monthlySavingsPct)}%) · Cloud Quota Preserved **${round2(p.cloudQuotaSavedPct)}%** (${intStr(p.cloudTokensSavedMonthly)} tok/mo) · p95 Delta **${signedMs(p.p95LatencyDeltaMs)}**`,
     '',
     '## Side-by-Side Routing Policy Diff',
@@ -1363,7 +1393,7 @@ export function formatAdvisorMarkdown(report) {
     '|---|---:|---:|---|---|',
     ...(r.policyDiff || []).map(
       (d) =>
-        `| \`${md(d.param)}\` | ${d.current} ${md(d.unit)} | ${d.recommended} ${md(d.unit)} | \`${d.changed ? 'TUNE' : 'KEEP'}\` | ${md(d.impactSummary)} |`
+        `| \`${safeCode(d.param)}\` | ${finiteNum(d.current)} ${md(d.unit)} | ${finiteNum(d.recommended)} ${md(d.unit)} | \`${d.changed ? 'TUNE' : 'KEEP'}\` | ${md(d.impactSummary)} |`
     ),
     '',
     '## Ranked Recommendations',
@@ -1377,7 +1407,7 @@ export function formatAdvisorMarkdown(report) {
     for (let i = 0; i < r.recommendations.length; i++) {
       const rec = r.recommendations[i];
       lines.push(
-        `| ${i + 1} | \`${rec.severity}\` | ${md(rec.title)} | ${usd4(rec.monthlySavingsUsd)} | ${round2(rec.cloudQuotaSavedPct)}% | ${md(rec.action)} |`
+        `| ${i + 1} | \`${safeCode(rec.severity)}\` | ${md(rec.title)} | ${usd4(rec.monthlySavingsUsd)} | ${round2(rec.cloudQuotaSavedPct)}% | ${md(rec.action)} |`
       );
     }
   }
@@ -1502,9 +1532,9 @@ function renderImpactBarChartSvg(report) {
   const recs = Array.isArray(report.recommendations) ? report.recommendations : [];
 
   const bars = [
-    { label: 'Current /mo', val: safeNonNeg(b.monthlyCostUsd), cls: 'bar-current' },
-    { label: 'Optimized /mo', val: safeNonNeg(p.monthlyCostUsd), cls: 'bar-optimized' },
-    { label: 'Net Saved /mo', val: safeNonNeg(p.monthlySavingsUsd), cls: 'bar-savings' },
+    { label: 'Current /mo', val: safeNonNeg(b.monthlyCostUsd, MAX_TOTAL_COST_USD), cls: 'bar-current' },
+    { label: 'Optimized /mo', val: safeNonNeg(p.monthlyCostUsd, MAX_TOTAL_COST_USD), cls: 'bar-optimized' },
+    { label: 'Net Saved /mo', val: safeNonNeg(p.monthlySavingsUsd, MAX_TOTAL_COST_USD), cls: 'bar-savings' },
   ];
   const shortLabels = Object.assign(Object.create(null), {
     LOCAL_OFFLOAD_SHORT_CLOUD: 'Local Offload',
@@ -1514,8 +1544,8 @@ function renderImpactBarChartSvg(report) {
     SLA_LATENCY_BOTTLENECK: 'SLA Latency',
   });
   for (const rec of recs.slice(0, 3)) {
-    const label = Object.hasOwn(shortLabels, rec.id) ? shortLabels[rec.id] : 'Rec';
-    bars.push({ label, val: safeNonNeg(rec.monthlySavingsUsd), cls: 'bar-rec' });
+    const label = rec && Object.hasOwn(shortLabels, rec.id) ? shortLabels[rec.id] : 'Rec';
+    bars.push({ label, val: safeNonNeg(rec && rec.monthlySavingsUsd, MAX_TOTAL_COST_USD), cls: 'bar-rec' });
   }
 
   const rawMax = bars.reduce((m, item) => (Number.isFinite(item.val) && item.val > m ? item.val : m), 0);
@@ -1535,7 +1565,8 @@ function renderImpactBarChartSvg(report) {
   const slotW = plotW / bars.length;
   const barW = Math.max(26, slotW * 0.54);
   const rects = bars.map((bar, i) => {
-    const bh = Math.max(2, (bar.val / yMax) * plotH);
+    const rawBh = (bar.val / yMax) * plotH;
+    const bh = Math.max(2, Math.min(plotH, Number.isFinite(rawBh) ? rawBh : 2));
     const x = padL + i * slotW + (slotW - barW) / 2;
     const y = padT + plotH - bh;
     const cx = x + barW / 2;
@@ -1563,31 +1594,36 @@ export function formatAdvisorHtml(report) {
   const r = report || computePolicyAdvice();
   const b = r.baseline || {};
   const p = r.projected || {};
+  const safeHealthScore = clampHealthScore(r.healthScore);
+  const safeGrade = r.grade || 'OPTIMAL';
+  const safeLookbackDays = Math.max(0, Math.round(finiteNum(r.lookbackDays)));
+  const safeRequests = Math.max(0, Math.round(finiteNum(b.requests)));
 
   const kpi = (label, value, note = '') =>
     `<div class="kpi"><div class="kpi-label">${escHtml(label)}</div><div class="kpi-value">${escHtml(value)}</div>${note ? `<div class="kpi-note">${escHtml(note)}</div>` : ''}</div>`;
 
-  const diffRows = (r.policyDiff || [])
+  const diffRows = (Array.isArray(r.policyDiff) ? r.policyDiff : [])
     .map(
       (d) =>
-        `<tr><td><strong>${escHtml(d.param)}</strong><div class="meta">${escHtml(d.label)}</div></td>` +
-        `<td class="num">${escHtml(`${d.current} ${d.unit}`)}</td>` +
-        `<td class="num">${escHtml(`${d.recommended} ${d.unit}`)}</td>` +
-        `<td>${htmlBadge(d.changed ? 'TUNE' : 'KEEP')}</td>` +
-        `<td>${escHtml(d.impactSummary)}</td></tr>`
+        `<tr><td><strong>${escHtml(d && d.param)}</strong><div class="meta">${escHtml(d && d.label)}</div></td>` +
+        `<td class="num">${escHtml(`${finiteNum(d && d.current)} ${String((d && d.unit) ?? '')}`.trim())}</td>` +
+        `<td class="num">${escHtml(`${finiteNum(d && d.recommended)} ${String((d && d.unit) ?? '')}`.trim())}</td>` +
+        `<td>${htmlBadge(d && d.changed ? 'TUNE' : 'KEEP')}</td>` +
+        `<td>${escHtml(d && d.impactSummary)}</td></tr>`
     )
     .join('\n');
 
-  const recRows = (r.recommendations || []).length
-    ? r.recommendations
+  const recsList = Array.isArray(r.recommendations) ? r.recommendations : [];
+  const recRows = recsList.length
+    ? recsList
         .map(
           (rec, idx) =>
             `<tr><td class="num">${escHtml(String(idx + 1))}</td>` +
-            `<td>${htmlBadge(rec.severity)}</td>` +
-            `<td><strong>${escHtml(rec.title)}</strong><div class="meta">${escHtml(rec.summary)}</div></td>` +
-            `<td class="num">${escHtml(usd4(rec.monthlySavingsUsd))}</td>` +
-            `<td class="num">${escHtml(`${round2(rec.cloudQuotaSavedPct)}%`)}</td>` +
-            `<td>${escHtml(rec.action)}</td></tr>`
+            `<td>${htmlBadge(rec && rec.severity)}</td>` +
+            `<td><strong>${escHtml(rec && rec.title)}</strong><div class="meta">${escHtml(rec && rec.summary)}</div></td>` +
+            `<td class="num">${escHtml(usd4(rec && rec.monthlySavingsUsd))}</td>` +
+            `<td class="num">${escHtml(`${round2(rec && rec.cloudQuotaSavedPct)}%`)}</td>` +
+            `<td>${escHtml(rec && rec.action)}</td></tr>`
         )
         .join('\n')
     : '<tr><td colspan="6">No optimization changes needed — routing policy is already optimal.</td></tr>';
@@ -1602,7 +1638,7 @@ export function formatAdvisorHtml(report) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark">
-<title>AgentRelay Routing Policy Advisor · ${escHtml(r.grade || 'OPTIMAL')}</title>
+<title>AgentRelay Routing Policy Advisor · ${escHtml(safeGrade)}</title>
 <style>${ADVISOR_HTML_CSS}</style>
 </head>
 <body>
@@ -1610,20 +1646,20 @@ export function formatAdvisorHtml(report) {
 <header>
   <div>
     <h1>AgentRelay Routing Policy Optimization Advisor</h1>
-    <p class="meta">Workspace: ${escHtml(r.workspace)} · Profile: ${escHtml(r.profile)} (${escHtml(r.workloadSource)}) · Lookback: ${escHtml(String(r.lookbackDays))}d · Requests: ${escHtml(String(b.requests ?? 0))} · Generated ${escHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escHtml(r.appVersion)}` : ''}</p>
+    <p class="meta">Workspace: ${escHtml(r.workspace || 'all')} · Profile: ${escHtml(r.profile || 'ledger')} (${escHtml(r.workloadSource || 'ledger')}) · Lookback: ${escHtml(String(safeLookbackDays))}d · Requests: ${escHtml(String(safeRequests))} · Generated ${escHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escHtml(r.appVersion)}` : ''}</p>
   </div>
-  <div>${htmlBadge(r.grade)}</div>
+  <div>${htmlBadge(safeGrade)}</div>
 </header>
 
 <section id="summary">
   <h2>Executive Optimization Summary</h2>
   <p class="meta">${escHtml(r.advice)}</p>
   <div class="kpis">
-    ${kpi('Health Score', `${r.healthScore}/100`, `Grade: ${r.grade}`)}
+    ${kpi('Health Score', `${safeHealthScore}/100`, `Grade: ${safeGrade}`)}
     ${kpi('Projected Monthly Savings', `${usd4(p.monthlySavingsUsd)}/mo`, `${round2(p.monthlySavingsPct)}% cost reduction`)}
     ${kpi('Cloud Quota Preserved', `${round2(p.cloudQuotaSavedPct)}%`, `${intStr(p.cloudTokensSavedMonthly)} tokens/mo saved`)}
     ${kpi('Current Monthly Spend', `${usd4(b.monthlyCostUsd)}/mo`, `Lookback ${usd4(b.totalCostUsd)}`)}
-    ${kpi('Optimized Monthly Spend', `${usd4(p.monthlyCostUsd)}/mo`, `${(r.recommendations || []).length} recommendation(s)`)}
+    ${kpi('Optimized Monthly Spend', `${usd4(p.monthlyCostUsd)}/mo`, `${recsList.length} recommendation(s)`)}
     ${kpi('p95 Latency Delta', signedMs(p.p95LatencyDeltaMs), `Baseline ${Math.round(finiteNum(b.p95LatencyMs))} ms -> ${Math.round(finiteNum(p.p95LatencyMs))} ms`)}
   </div>
 </section>

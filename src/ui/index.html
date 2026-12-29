@@ -8091,6 +8091,13 @@
         localMaxOutputTokens: 'localMaxOutputTokens',
         cloudReservePct: 'cloudReservePct',
       });
+      const ALLOWED_REC_IDS = Object.assign(Object.create(null), {
+        LOCAL_OFFLOAD_SHORT_CLOUD: 'LOCAL_OFFLOAD_SHORT_CLOUD',
+        OVERFLOW_LARGE_CONTEXT: 'OVERFLOW_LARGE_CONTEXT',
+        WORKSPACE_BURN_HOTSPOT: 'WORKSPACE_BURN_HOTSPOT',
+        PEAK_HOUR_QUOTA_PRESSURE: 'PEAK_HOUR_QUOTA_PRESSURE',
+        SLA_LATENCY_BOTTLENECK: 'SLA_LATENCY_BOTTLENECK',
+      });
       const state = {
         days: '30',
         profile: 'ledger',
@@ -8162,7 +8169,7 @@
         if (diffs.length) {
           const rows = diffs.map((item) => {
             const paramKey = String((item && item.param) || '');
-            const safeParam = Object.hasOwn(ALLOWED_PARAMS, paramKey) ? ALLOWED_PARAMS[paramKey] : paramKey;
+            const safeParam = Object.hasOwn(ALLOWED_PARAMS, paramKey) ? ALLOWED_PARAMS[paramKey] : 'unknown';
             const changed = Boolean(item && item.changed);
             const tr = document.createElement('tr');
             tr.setAttribute('data-advisor-param', safeParam);
@@ -8217,8 +8224,10 @@
         if (recs.length) {
           const rows = recs.map((rec) => {
             const sev = severityOf(rec && rec.severity);
+            const recIdKey = String((rec && rec.id) || '');
+            const safeRecId = Object.hasOwn(ALLOWED_REC_IDS, recIdKey) ? ALLOWED_REC_IDS[recIdKey] : 'REC';
             const tr = document.createElement('tr');
-            tr.setAttribute('data-advisor-rec', String((rec && rec.id) || 'REC'));
+            tr.setAttribute('data-advisor-rec', safeRecId);
 
             const tdSev = document.createElement('td');
             const pill = document.createElement('span');
@@ -8280,6 +8289,7 @@
           } catch {
             data = {};
           }
+          if (!data || typeof data !== 'object') data = {};
           if (mine !== seq) return;
           if (!res.ok) {
             const err = new Error(data.error || `HTTP ${res.status}`);

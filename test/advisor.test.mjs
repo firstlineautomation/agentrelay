@@ -908,7 +908,10 @@ test('v2.5.0 VM sandbox: #v250AdvisorPanelScript neutralizes prototype keys, cla
   assert.equal(dom.els('v250KpiQuotaSaved').textContent, '0.0%');
   assert.equal(dom.els('v250KpiP95Delta').textContent, '0 ms');
   assert.equal(dom.els('v250AdvPolicyRows').children.length, 1);
+  assert.equal(dom.els('v250AdvPolicyRows').children[0].getAttribute('data-advisor-param'), 'unknown', 'F-02: prototype param falls back to unknown');
+  assert.equal(dom.els('v250AdvPolicyRows').children[0].children[0].children[0].textContent, 'unknown', 'F-02: constructor param renders as unknown');
   assert.equal(dom.els('v250AdvRecRows').children.length, 1);
+  assert.equal(dom.els('v250AdvRecRows').children[0].getAttribute('data-advisor-rec'), 'REC', 'F-02: non-allowlisted rec id falls back to REC');
   assert.equal(dom.els('v250AdvRecRows').children[0].children[0].children[0].textContent, 'LOW', 'prototype severity falls back to LOW');
 
   // Control change issues expected URL
@@ -1336,4 +1339,245 @@ test('v2.5.0 REST: GET /api/advise supports workspace filter & monthlyBudgetUsd 
       assert.deepEqual(data.workspaces, ['ws-one', 'ws-two']);
     }
   );
+});
+
+/* ========================================================================= */
+/* 12. Security Audit Regressions (F-01..F-07)                               */
+/* ========================================================================= */
+
+test('v2.5.0 security F-01: recommendedPolicy.localMaxChars <= overflowMinChars across all synthetic profiles, combined detectors & pre-inverted rules', () => {
+  for (const profile of ['balanced', 'bulk-heavy', 'deep-review']) {
+    const r = computePolicyAdvice({ profile, days: 30, nowMs: NOW });
+    assert.ok(
+      r.recommendedPolicy.localMaxChars <= r.recommendedPolicy.overflowMinChars,
+      `${profile}: expected localMaxChars (${r.recommendedPolicy.localMaxChars}) <= overflowMinChars (${r.recommendedPolicy.overflowMinChars})`
+    );
+    const localDiff = r.policyDiff.find((d) => d.param === 'localMaxChars');
+    const ovDiff = r.policyDiff.find((d) => d.param === 'overflowMinChars');
+    assert.equal(localDiff.recommended, r.recommendedPolicy.localMaxChars);
+    assert.equal(ovDiff.recommended, r.recommendedPolicy.overflowMinChars);
+    const localRec = r.recommendations.find((x) => x.id === 'LOCAL_OFFLOAD_SHORT_CLOUD');
+    if (localRec) {
+      assert.ok(
+        localRec.action.includes(String(r.recommendedPolicy.localMaxChars)),
+        `${profile}: LOCAL_OFFLOAD_SHORT_CLOUD action reflects final localMaxChars`
+      );
+    }
+  }
+
+  // Real ledger triggering BOTH Detector 1 & Detector 2 with default routingRules (12k / 15k)
+  const bothRows = [
+    ...Array.from({ length: 4 }, (_, i) => ({
+      workspace: 'combo',
+      tier: 'cloud',
+      inputTokens: 1500, // 6k chars
+      outputTokens: 150, // <= 250
+      actualCostUsd: 0.4,
+      latencyMs: 2000,
+      createdAt: NOW - (i + 1) * DAY,
+    })),
+    ...Array.from({ length: 4 }, (_, i) => ({
+      workspace: 'combo',
+      tier: 'cloud',
+      inputTokens: 7000, // 28k chars > 15k
+      outputTokens: 900,
+      actualCostUsd: 1.2,
+      latencyMs: 3200,
+      createdAt: NOW - (i + 1) * DAY,
+    })),
+  ];
+  const combo = computePolicyAdvice({ rows: bothRows, days: 30, nowMs: NOW });
+  assert.ok(combo.recommendations.some((x) => x.id === 'LOCAL_OFFLOAD_SHORT_CLOUD'));
+  assert.ok(combo.recommendations.some((x) => x.id === 'OVERFLOW_LARGE_CONTEXT'));
+  assert.ok(
+    combo.recommendedPolicy.localMaxChars <= combo.recommendedPolicy.overflowMinChars,
+    `combo: ${combo.recommendedPolicy.localMaxChars} <= ${combo.recommendedPolicy.overflowMinChars}`
+  );
+  assert.ok(combo.projected.monthlySavingsUsd <= combo.baseline.monthlyCostUsd);
+
+  // Pre-inverted custom routingRules are also clamped so recommendedPolicy is never inverted
+  const preInverted = computePolicyAdvice({
+    rows: [],
+    days: 30,
+    routingRules: { localMaxChars: 20_000, longContextChars: 15_000 },
+    nowMs: NOW,
+  });
+  assert.equal(preInverted.recommendedPolicy.localMaxChars, 15_000);
+  assert.equal(preInverted.recommendedPolicy.overflowMinChars, 15_000);
+});
+
+test('v2.5.0 security F-02: dashboard allows known recommendation IDs and falls back unknown/__proto__ IDs to REC & params to unknown', async () => {
+  const dom = createMockDom();
+  const payload = {
+    format: ADVISOR_FORMAT,
+    grade: 'TUNABLE',
+    healthScore: 72,
+    profile: 'ledger',
+    lookbackDays: 30,
+    workspace: 'all',
+    advice: 'Tune thresholds.',
+    baseline: { requests: 10, monthlyCostUsd: 5 },
+    projected: { monthlyCostUsd: 2, monthlySavingsUsd: 3, cloudQuotaSavedPct: 50, p95LatencyDeltaMs: -100 },
+    policyDiff: [
+      { param: 'localMaxChars', label: 'Local Max', unit: 'chars', current: 12000, recommended: 12000, changed: false, impactSummary: 'Keep' },
+      { param: 'constructor', label: 'Evil', unit: 'chars', current: 1, recommended: 2, changed: true, impactSummary: 'Injected' },
+      { param: 'arbitraryParam', label: 'Unknown', unit: 'chars', current: 1, recommended: 2, changed: true, impactSummary: 'Unknown' },
+    ],
+    recommendations: [
+      { id: 'LOCAL_OFFLOAD_SHORT_CLOUD', severity: 'HIGH', title: 'Offload', summary: 's', monthlySavingsUsd: 2, cloudQuotaSavedPct: 30, action: 'a' },
+      { id: '__proto__', severity: 'MEDIUM', title: 'Proto', summary: 's', monthlySavingsUsd: 1, cloudQuotaSavedPct: 10, action: 'a' },
+      { id: 'EVIL_UNLISTED_ID', severity: 'LOW', title: 'Evil', summary: 's', monthlySavingsUsd: 0.5, cloudQuotaSavedPct: 5, action: 'a' },
+    ],
+  };
+  const ctx = vm.createContext({
+    document: dom.document,
+    URLSearchParams,
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(payload) }),
+  });
+  new vm.Script(panelScript.body).runInContext(ctx);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const diffRows = dom.els('v250AdvPolicyRows').children;
+  assert.equal(diffRows[0].getAttribute('data-advisor-param'), 'localMaxChars');
+  assert.equal(diffRows[1].getAttribute('data-advisor-param'), 'unknown');
+  assert.equal(diffRows[1].children[0].children[0].textContent, 'unknown');
+  assert.equal(diffRows[2].getAttribute('data-advisor-param'), 'unknown');
+
+  const recRows = dom.els('v250AdvRecRows').children;
+  assert.equal(recRows[0].getAttribute('data-advisor-rec'), 'LOCAL_OFFLOAD_SHORT_CLOUD');
+  assert.equal(recRows[1].getAttribute('data-advisor-rec'), 'REC');
+  assert.equal(recRows[2].getAttribute('data-advisor-rec'), 'REC');
+});
+
+test('v2.5.0 security F-03: ANSI/OSC-52 and control chars in SQLite row.workspace are stripped from engine, CLI --text, and Markdown', () => {
+  const ansiWs = 'ops\x1b]52;c;ZXZpbA==\x07\x1b[31m_ws\u0085\u2028\r\n';
+  withTempDb((_dir, dbPath) => {
+    const hub = createHub({ dbPath });
+    hub.logSavings({ workspace: ansiWs, tier: 'cloud', inputTokens: 1200, outputTokens: 150, actualCostUsd: 6.5, latencyMs: 2100 });
+    hub.logSavings({ workspace: 'clean-ws', tier: 'local', inputTokens: 800, outputTokens: 120, actualCostUsd: 0, latencyMs: 1200 });
+    hub.close();
+
+    const r = buildPolicyAdvice(dbPath, { days: 30 });
+    const ctrlRe = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+    assert.ok(r.workspaces.every((w) => !ctrlRe.test(w)), 'normalized workspaces contain zero control/ANSI chars');
+
+    const cliRes = runCli('advise', ['--db', dbPath, '--text']);
+    assert.equal(cliRes.status, 0, cliRes.stderr);
+    assert.ok(!cliRes.stdout.includes('\x1b'), 'ESC byte stripped from CLI --text output');
+    assert.ok(!cliRes.stdout.includes('\x07'), 'BEL byte stripped from CLI --text output');
+    assert.ok(!ctrlRe.test(cliRes.stdout), 'zero non-newline control chars in CLI --text output');
+
+    // Defense-in-depth on direct renderer calls with raw untrusted ANSI payloads
+    const rawFake = {
+      grade: 'TUNABLE',
+      healthScore: 70,
+      workspace: ansiWs,
+      profile: 'ledger',
+      workloadSource: 'ledger',
+      lookbackDays: 30,
+      advice: `Tune\x1b]52;c;ZmFrZQ==\x07 now`,
+      baseline: { requests: 1, monthlyCostUsd: 1 },
+      projected: { monthlyCostUsd: 0, monthlySavingsUsd: 1, monthlySavingsPct: 100, cloudQuotaSavedPct: 100, cloudTokensSavedMonthly: 100, p95LatencyDeltaMs: 0 },
+      policyDiff: [{ param: 'localMaxChars', unit: 'chars', current: 12000, recommended: 12000, changed: false, impactSummary: `ok\x1b[2J` }],
+      recommendations: [{ severity: 'HIGH', title: `Hotspot ${ansiWs}`, action: `Cap ${ansiWs}`, monthlySavingsUsd: 1, cloudQuotaSavedPct: 50, affectedRequests: 1 }],
+    };
+    const directText = formatAdvisorText(rawFake);
+    const directMd = formatAdvisorMarkdown(rawFake);
+    assert.ok(!ctrlRe.test(directText), 'formatAdvisorText strips ANSI/control chars directly');
+    assert.ok(!ctrlRe.test(directMd), 'formatAdvisorMarkdown strips ANSI/control chars directly');
+  });
+});
+
+test('v2.5.0 security F-04: CLI rejects blank =-syntax values (--days=, --profile=, --monthly-budget=, --workspace=, --db=) with exit 1', () => {
+  withTempDb((_dir, missingDb) => {
+    for (const badArgs of [
+      ['--db', missingDb, '--days='],
+      ['--db', missingDb, '--days=   '],
+      ['--db', missingDb, '--profile='],
+      ['--db', missingDb, '--profile=   '],
+      ['--db', missingDb, '--monthly-budget='],
+      ['--db', missingDb, '--monthly-budget=   '],
+      ['--db', missingDb, '--workspace='],
+      ['--db='],
+    ]) {
+      const res = runCli('advise', badArgs);
+      assert.equal(res.status, 1, `expected exit 1 for ${badArgs.join(' ')}`);
+      assert.match(res.stderr, /must be given a value/);
+    }
+    assert.equal(fs.existsSync(missingDb), false, 'missing DB never created on blank flag rejections');
+  });
+});
+
+test('v2.5.0 security F-05: scrubbed workspace filter matches normalized row workspace and report.workspace consistently', () => {
+  const secretWs = `team_${SECRET_KEY}_ops`;
+  const rows = [
+    { workspace: secretWs, tier: 'cloud', inputTokens: 1200, outputTokens: 150, actualCostUsd: 1.5, latencyMs: 2000, createdAt: NOW - DAY },
+    { workspace: 'other-ws', tier: 'local', inputTokens: 800, outputTokens: 120, actualCostUsd: 0, latencyMs: 1100, createdAt: NOW - DAY },
+  ];
+  const r = computePolicyAdvice({ rows, days: 30, workspace: secretWs, nowMs: NOW });
+  assert.equal(r.baseline.requests, 1, 'normalized scrubbed workspace filter matches scrubbed ledger row');
+  assert.ok(!r.workspace.includes(SECRET_KEY) && !r.workspace.includes('998877665544'), 'report.workspace scrubbed');
+  assert.ok(r.workspace.length <= ADVISOR_MAX_WORKSPACE_LENGTH);
+  assert.ok(r.workspaces.includes(r.workspace), 'report.workspace aligns identically with normalized workspaces entry');
+});
+
+test('v2.5.0 security F-06: direct formatAdvisorHtml() resilience against NaN/Infinity/1e308 inputs and SVG bar height bounds', () => {
+  const nanDoc = formatAdvisorHtml({ healthScore: 'NaN' });
+  assert.doesNotMatch(nanDoc, /\bNaN\b|\bInfinity\b|\bundefined\b/);
+  assert.ok(nanDoc.includes('0/100'), 'NaN healthScore clamped to 0/100');
+  assert.match(nanDoc, /id="advisorImpactChart"/);
+
+  const extremeDoc = formatAdvisorHtml({
+    grade: 'UNDER_OPTIMIZED',
+    healthScore: 999,
+    lookbackDays: 'Infinity',
+    baseline: { requests: 'Infinity', monthlyCostUsd: 1e308, totalCostUsd: Infinity, p95LatencyMs: 'NaN' },
+    projected: { monthlyCostUsd: Infinity, monthlySavingsUsd: 1e308, monthlySavingsPct: Infinity, cloudQuotaSavedPct: 'NaN', cloudTokensSavedMonthly: Infinity, p95LatencyMs: 'NaN', p95LatencyDeltaMs: 'NaN' },
+    recommendations: [
+      { id: 'LOCAL_OFFLOAD_SHORT_CLOUD', severity: 'HIGH', title: 'Big', summary: 's', monthlySavingsUsd: 1e308, cloudQuotaSavedPct: Infinity, action: 'a' },
+    ],
+  });
+  assert.doesNotMatch(extremeDoc, /\bNaN\b|\bInfinity\b|\bundefined\b/);
+  assert.ok(extremeDoc.includes('100/100'), 'out-of-range healthScore clamped to 100/100');
+  const rectHeights = [...extremeDoc.matchAll(/<rect\b[^>]*\bheight="([^"]+)"/g)].map((m) => Number(m[1]));
+  assert.ok(rectHeights.length >= 4, 'SVG impact bars rendered');
+  for (const h of rectHeights) {
+    assert.ok(Number.isFinite(h) && h >= 2 && h <= 168, `SVG rect height ${h} clamped to [2, 168]`);
+  }
+});
+
+test('v2.5.0 security F-07: client JSON null guard in loadAdvisor() & HTTP 500 with zero detail leakage on internal /api/advise errors', async () => {
+  // 1. Client loadAdvisor() handles JSON `null` on both 200 and 500 responses without TypeError
+  for (const mockRes of [
+    { ok: true, status: 200, text: async () => 'null', expectedErr: /unexpected response/ },
+    { ok: false, status: 500, text: async () => 'null', expectedErr: /HTTP 500/ },
+  ]) {
+    const dom = createMockDom();
+    const ctx = vm.createContext({
+      document: dom.document,
+      URLSearchParams,
+      fetch: async () => mockRes,
+    });
+    new vm.Script(panelScript.body).runInContext(ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(dom.els('v250AdvError').textContent, mockRes.expectedErr);
+    assert.doesNotMatch(dom.els('v250AdvError').textContent, /TypeError|Cannot read/i);
+  }
+
+  // 2. Server returns HTTP 500 with clean static message on unexpected internal error (no secret/path leak)
+  await withServer({}, async (srv, hub) => {
+    const orig = hub.getLedgerCompareRows;
+    hub.getLedgerCompareRows = () => {
+      throw new Error(`SQLITE_CORRUPT: /private/home/relay.db ${SECRET_KEY}`);
+    };
+    try {
+      const res = await fetch(`${srv.url}/api/advise?days=30&profile=ledger`);
+      assert.equal(res.status, 500);
+      const bodyText = await res.text();
+      assert.deepEqual(JSON.parse(bodyText), { error: 'internal advise error' });
+      assert.ok(!bodyText.includes('SQLITE_CORRUPT') && !bodyText.includes('/private/home') && !bodyText.includes(SECRET_KEY));
+    } finally {
+      hub.getLedgerCompareRows = orig;
+    }
+  });
 });
