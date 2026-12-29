@@ -45,7 +45,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { cleanSecretSafe } from './anomalies.mjs';
+import { cleanSecretSafe, cleanWhitespaceSafe, INVISIBLE_FORMAT_RE } from './anomalies.mjs';
 import { isFormulaLike } from './csv.mjs';
 import { defangUrls, escHtml } from './report-html.mjs';
 import { DEFAULT_BUDGET } from './router.mjs';
@@ -112,8 +112,7 @@ const MAX_MODEL_LEN = 128;
 const MAX_BURN_RATE = 1000;
 
 // eslint-disable-next-line no-control-regex
-const SLO_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const BIDI_OVERRIDE_ISOLATE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
+const SLO_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const STRICT_INT_RE = /^\s*-?\d+\s*$/;
 const STRICT_DEC_RE = /^\s*\d+(?:\.\d+)?\s*$/;
 const WINDOW_STR_RE = /^\s*(\d+)(?:d|days?)?\s*$/i;
@@ -264,19 +263,7 @@ function resolveSafeNowMs(rawNow, days) {
 }
 
 /**
- * Normalize whitespace delimiters to spaces for benign text while checking the control-collapsed
- * form through `cleanSecretSafe()` so tab/newline/bidi-split API keys and URL credentials are scrubbed.
- */
-function cleanWhitespaceSafe(value) {
-  const raw = String(value ?? '');
-  if (!/[\r\n\t]/.test(raw)) return cleanSecretSafe(raw);
-  const spaced = cleanSecretSafe(raw.replace(/[\r\n\t]+/g, ' '));
-  const collapsed = cleanSecretSafe(raw);
-  return spaced.replace(/ +/g, '') === collapsed.replace(/ +/g, '') ? spaced : collapsed;
-}
-
-/**
- * Normalize whitespace delimiters -> strip ANSI/C1/control/bidi & scrub secrets/URL credentials BEFORE truncation.
+ * Normalize whitespace delimiters -> strip ANSI/C1/control/invisible-format & scrub secrets/URL credentials BEFORE truncation.
  */
 export function sanitizeSloLabel(value, maxLen = SLO_MAX_WORKSPACE_LENGTH, fallback = 'default') {
   const cleaned = cleanWhitespaceSafe(value)
@@ -903,28 +890,104 @@ function computeModelParetoAnalysis(modelMap, targetP95Ms, targetSuccessPct) {
 
   // Strict transitive 2D Pareto dominance on (p95LatencyMs, costPer1kMicroBig).
   // Models with < 50% success rate cannot dominate healthy (>= 50%) models so fast-fail
-  // stubs never displace working tiers on the frontier. Overflow bucket `(other)` never dominates.
+  // stubs never displace working tiers on the frontier. Models with 0 latency samples
+  // cannot dominate measured models on latency. Overflow bucket `(other)` never dominates.
   const canDominate = (cand, target) => {
     if (cand === target) return false;
     if (cand.model === OTHER_BUCKET_KEY) return false;
     if (cand.requests <= 0 || target.requests <= 0) return false;
     if (target.successRatePct >= 50 && cand.successRatePct < 50) return false;
+    if (target.latencySamples > 0 && cand.latencySamples === 0) return false;
     const latBetterOrEq = cand.p95LatencyMs <= target.p95LatencyMs;
     const costBetterOrEq = cand.costPer1kMicroBig <= target.costPer1kMicroBig;
     const strictlyBetter = cand.p95LatencyMs < target.p95LatencyMs || cand.costPer1kMicroBig < target.costPer1kMicroBig;
     return latBetterOrEq && costBetterOrEq && strictlyBetter;
   };
 
-  // Pass 1: mark PARETO_OPTIMAL vs DOMINATED
-  for (let i = 0; i < entries.length; i++) {
-    const target = entries[i];
-    for (let j = 0; j < entries.length; j++) {
-      if (canDominate(entries[j], target)) {
-        target.paretoStatus = 'DOMINATED';
-        break;
+  // Pass 1: O(M log M) sweep across the 2x2 (healthy >= 50%, measured latencySamples > 0) eligibility lattice
+  const cmpByLatCost = (a, b) => {
+    if (a.p95LatencyMs !== b.p95LatencyMs) return a.p95LatencyMs - b.p95LatencyMs;
+    if (a.costPer1kMicroBig !== b.costPer1kMicroBig) {
+      return a.costPer1kMicroBig < b.costPer1kMicroBig ? -1 : 1;
+    }
+    return 0;
+  };
+
+  const markDominatedBySweep = (candidates, targets) => {
+    if (!candidates.length || !targets.length) return;
+    const sortedC = candidates.slice().sort(cmpByLatCost);
+    const sortedT = targets.slice().sort(cmpByLatCost);
+    let ci = 0;
+    let minCostStrictlyLessLat = null;
+    let minCostAtCurrentLat = null;
+    let lastLat = -1;
+
+    for (let ti = 0; ti < sortedT.length; ti++) {
+      const t = sortedT[ti];
+      if (t.p95LatencyMs !== lastLat) {
+        if (minCostAtCurrentLat !== null) {
+          minCostStrictlyLessLat =
+            minCostStrictlyLessLat === null || minCostAtCurrentLat < minCostStrictlyLessLat
+              ? minCostAtCurrentLat
+              : minCostStrictlyLessLat;
+          minCostAtCurrentLat = null;
+        }
+        while (ci < sortedC.length && sortedC[ci].p95LatencyMs < t.p95LatencyMs) {
+          const cCost = sortedC[ci].costPer1kMicroBig;
+          if (minCostStrictlyLessLat === null || cCost < minCostStrictlyLessLat) {
+            minCostStrictlyLessLat = cCost;
+          }
+          ci += 1;
+        }
+        while (ci < sortedC.length && sortedC[ci].p95LatencyMs === t.p95LatencyMs) {
+          const cCost = sortedC[ci].costPer1kMicroBig;
+          if (minCostAtCurrentLat === null || cCost < minCostAtCurrentLat) {
+            minCostAtCurrentLat = cCost;
+          }
+          ci += 1;
+        }
+        lastLat = t.p95LatencyMs;
+      }
+      if (
+        (minCostStrictlyLessLat !== null && minCostStrictlyLessLat <= t.costPer1kMicroBig) ||
+        (minCostAtCurrentLat !== null && minCostAtCurrentLat < t.costPer1kMicroBig)
+      ) {
+        t.paretoStatus = 'DOMINATED';
       }
     }
+  };
+
+  const candHM = [];
+  const candHU = [];
+  const candBM = [];
+  const candBU = [];
+  const targHM = [];
+  const targHU = [];
+  const targBM = [];
+  const targBU = [];
+  for (const e of entries) {
+    if (e.requests <= 0) continue;
+    const isHealthy = e.successRatePct >= 50;
+    const isMeasured = e.latencySamples > 0;
+    const isCand = e.model !== OTHER_BUCKET_KEY;
+    if (isHealthy && isMeasured) {
+      targHM.push(e);
+      if (isCand) candHM.push(e);
+    } else if (isHealthy && !isMeasured) {
+      targHU.push(e);
+      if (isCand) candHU.push(e);
+    } else if (!isHealthy && isMeasured) {
+      targBM.push(e);
+      if (isCand) candBM.push(e);
+    } else {
+      targBU.push(e);
+      if (isCand) candBU.push(e);
+    }
   }
+  markDominatedBySweep(candHM, targHM);
+  markDominatedBySweep([...candHM, ...candHU], targHU);
+  markDominatedBySweep([...candHM, ...candBM], targBM);
+  markDominatedBySweep([...candHM, ...candHU, ...candBM, ...candBU], targBU);
 
   // Pass 2: link each DOMINATED model to its best PARETO_OPTIMAL dominator (lowest unit cost, then lowest p95)
   const frontier = entries.filter((e) => e.paretoStatus === 'PARETO_OPTIMAL' && e.model !== OTHER_BUCKET_KEY);
@@ -1604,11 +1667,18 @@ function readSloRowsFromSqlite(db, sinceIso, untilIso) {
   } catch {
     prevQueryOnly = 0;
   }
-  db.exec('PRAGMA query_only = ON;');
+  try {
+    db.exec('PRAGMA query_only = ON;');
+  } catch {
+    throw new Error('Unable to read SQLite ledger database');
+  }
   try {
     let raw = [];
     try {
       const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
+      if (cols.size === 0) {
+        return { rows: [], truncated: false };
+      }
       const hasFallbackUsed = cols.has('fallback_used');
       const hasFallback = cols.has('fallback');
       const fallbackExpr =
@@ -1641,8 +1711,11 @@ function readSloRowsFromSqlite(db, sinceIso, untilIso) {
            ORDER BY created_at DESC, id DESC LIMIT ?`
         )
         .all(sinceIso, untilIso, SLO_MAX_ROWS + 1);
-    } catch {
-      raw = [];
+    } catch (err) {
+      if (err && /no such table/i.test(String(err.message || ''))) {
+        return { rows: [], truncated: false };
+      }
+      throw new Error('Unable to read SQLite ledger database');
     }
     const truncated = raw.length > SLO_MAX_ROWS;
     const rows = raw
@@ -1661,7 +1734,7 @@ function readSloRowsFromSqlite(db, sinceIso, untilIso) {
         latencyMs: r.latency_ms === null || r.latency_ms === undefined ? undefined : Number(r.latency_ms),
         status: r.status ?? 'ok',
         errorCode: r.error_code ?? '',
-        fallbackUsed: Boolean(Number(r.fallback_used || 0)),
+        fallbackUsed: parseFallbackFlag(r.fallback_used),
         createdAt: r.created_at,
       }));
     return { rows, truncated };
@@ -1853,17 +1926,26 @@ export function buildSloReport(source, options = {}, { now = () => Date.now() } 
         } catch (err) {
           if (err && err.code === 'ENOENT') continue;
           if (err && /unsafe WAL sidecar/.test(err.message)) throw err;
+          throw new Error('Unable to validate database WAL sidecar');
         }
       }
 
       if (process.platform === 'linux' && !hasWalSidecar) {
-        db = new DatabaseSync(`/proc/self/fd/${fd}`, { readOnly: true });
+        try {
+          db = new DatabaseSync(`/proc/self/fd/${fd}`, { readOnly: true });
+        } catch {
+          throw new Error('Unable to read SQLite ledger database');
+        }
       } else {
         const pre = fs.lstatSync(resolvedDbPath);
         if (pre.isSymbolicLink() || !pre.isFile() || pre.dev !== fdStat.dev || pre.ino !== fdStat.ino) {
           throw new Error('Refusing to open database file that changed during validation');
         }
-        db = new DatabaseSync(resolvedDbPath, { readOnly: true });
+        try {
+          db = new DatabaseSync(resolvedDbPath, { readOnly: true });
+        } catch {
+          throw new Error('Unable to read SQLite ledger database');
+        }
         const post = fs.lstatSync(resolvedDbPath);
         if (post.isSymbolicLink() || !post.isFile() || post.dev !== fdStat.dev || post.ino !== fdStat.ino) {
           throw new Error('Refusing to open database file that changed during open');
@@ -1909,10 +1991,12 @@ const fmtBurn = (n) => `${Math.max(0, Math.min(MAX_BURN_RATE, finiteNum(n))).toF
 const fmtInt = (n) => String(Math.max(0, Math.round(finiteNum(n))));
 
 const safeText = (s) => cleanWhitespaceSafe(s);
+const defangMdLinks = (s) =>
+  defangUrls(s).replace(/(?<![A-Za-z0-9_.-])(www)\.(?=[A-Za-z0-9-]+\.[A-Za-z0-9-])/gi, '$1[.]');
 const safeMd = (s) =>
-  cleanSecretSafe(defangUrls(cleanWhitespaceSafe(s).replace(/([\\|`*_[\]<>])/g, '\\$1')));
+  cleanSecretSafe(defangMdLinks(cleanWhitespaceSafe(s).replace(/([\\|`*_[\]<>])/g, '\\$1')));
 const safeMdCode = (s) => {
-  const scrubbed = defangUrls(cleanSecretSafe(cleanWhitespaceSafe(s).replace(/`/g, '')));
+  const scrubbed = defangMdLinks(cleanSecretSafe(cleanWhitespaceSafe(s).replace(/`/g, '')));
   const escaped = scrubbed.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   return `\`${escaped || 'none'}\``;
 };
@@ -1936,7 +2020,7 @@ export function sanitizeSloCsvCell(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (value === null || value === undefined) return '';
-  const raw = String(value).replace(BIDI_OVERRIDE_ISOLATE_RE, '');
+  const raw = String(value).replace(INVISIBLE_FORMAT_RE, '');
   const hadLeadingTabOrCr = /^[\t\r]/.test(raw);
   const trimmedLead = raw.replace(/^[\t\r\n]+/, '');
   const cleaned = cleanWhitespaceSafe(trimmedLead);
@@ -2344,9 +2428,13 @@ function renderSloParetoChartSvg(report) {
       byName[k] = { m, x: xOf(m.p95LatencyMs), y: yOf(m.costPer1kUsd) };
     }
 
-    // Pareto frontier polyline connecting PARETO_OPTIMAL models ordered by ascending p95 latency
+    // Pareto frontier polyline connecting reliable (successRatePct >= 50) PARETO_OPTIMAL models ordered by ascending p95 latency
     const optPts = models
-      .filter((m) => String(m.paretoStatus || '').toUpperCase() === 'PARETO_OPTIMAL')
+      .filter(
+        (m) =>
+          String(m.paretoStatus || '').toUpperCase() === 'PARETO_OPTIMAL' &&
+          (m.successRatePct === undefined || m.successRatePct === null || finiteNum(m.successRatePct) >= 50)
+      )
       .map((m) => ({ x: xOf(m.p95LatencyMs), y: yOf(m.costPer1kUsd), lat: safeNonNeg(m.p95LatencyMs, MAX_LATENCY_MS) }))
       .sort((a, b) => a.lat - b.lat);
     if (optPts.length >= 2) {

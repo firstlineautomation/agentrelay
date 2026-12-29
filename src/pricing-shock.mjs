@@ -37,7 +37,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { cleanSecretSafe } from './anomalies.mjs';
+import { cleanSecretSafe, cleanWhitespaceSafe, INVISIBLE_FORMAT_RE } from './anomalies.mjs';
 import { isFormulaLike } from './csv.mjs';
 import { defangUrls, escHtml } from './report-html.mjs';
 import { DEFAULT_BUDGET } from './router.mjs';
@@ -125,7 +125,6 @@ const MAX_RUNWAY_DAYS = 9999;
 
 // eslint-disable-next-line no-control-regex
 const SHOCK_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const BIDI_OVERRIDE_ISOLATE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
 const STRICT_INT_RE = /^\s*-?\d+\s*$/;
 const STRICT_DEC_RE = /^\s*\d+(?:\.\d+)?\s*$/;
 const WINDOW_STR_RE = /^\s*(\d+)(?:d|days?)?\s*$/i;
@@ -378,16 +377,8 @@ function resolveSafeNowMs(rawNow, days) {
   return Number.isFinite(n) && n >= minNow && n <= MAX_SAFE_DATE_MS ? n : Date.now();
 }
 
-function cleanWhitespaceSafe(value) {
-  const raw = String(value ?? '');
-  if (!/[\r\n\t]/.test(raw)) return cleanSecretSafe(raw);
-  const spaced = cleanSecretSafe(raw.replace(/[\r\n\t]+/g, ' '));
-  const collapsed = cleanSecretSafe(raw);
-  return spaced.replace(/ +/g, '') === collapsed.replace(/ +/g, '') ? spaced : collapsed;
-}
-
 /**
- * Normalize whitespace delimiters -> strip ANSI/C1-CSI/control/bidi & scrub secrets/URL credentials BEFORE truncation.
+ * Normalize whitespace delimiters -> strip ANSI/C1-CSI/control/invisible-format & scrub secrets/URL credentials BEFORE truncation.
  */
 export function sanitizeShockLabel(value, maxLen = SHOCK_MAX_WORKSPACE_LENGTH, fallback = 'default') {
   const cleaned = cleanWhitespaceSafe(value)
@@ -1942,7 +1933,7 @@ export function sanitizeShockCsvCell(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (value === null || value === undefined) return '';
-  const raw = String(value).replace(BIDI_OVERRIDE_ISOLATE_RE, '');
+  const raw = String(value).replace(INVISIBLE_FORMAT_RE, '');
   const hadLeadingTabOrCr = /^[\t\r]/.test(raw);
   const trimmedLead = raw.replace(/^[\t\r\n]+/, '');
   const cleaned = cleanWhitespaceSafe(trimmedLead);

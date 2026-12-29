@@ -40,10 +40,12 @@ import {
   sanitizeSloCsvCell,
   sanitizeSloLabel,
 } from '../src/slo.mjs';
-import { cleanSecretSafe } from '../src/anomalies.mjs';
-import { csvCell, isFormulaLike } from '../src/csv.mjs';
-import { APP_VERSION, createHub } from '../src/hub.mjs';
+import { cleanSecretSafe, cleanWhitespaceSafe } from '../src/anomalies.mjs';
+import { sanitizeCacheAuditLabel } from '../src/cache-audit.mjs';
+import { csvCell, isFormulaLike, neutralizeFormula } from '../src/csv.mjs';
+import { APP_VERSION, createHub, sanitizeUrl } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
+import { sanitizeShockLabel } from '../src/pricing-shock.mjs';
 import { startServer } from '../src/server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1367,4 +1369,437 @@ test('v3.5.0 release: version 3.5.0 everywhere, zero runtime & dev dependencies,
   assert.ok(SLO_QUERY_PARAMS.includes('targetP95Ms'));
   assert.ok(SLO_QUERY_PARAMS.includes('targetSuccessPct'));
   assert.ok(SLO_QUERY_PARAMS.includes('targetCostPer1kCents'));
+});
+
+/* ========================================================================= */
+/* 9. v3.5.0 Security Audit Regression Tests (ALL 9 Findings)                */
+/* ========================================================================= */
+
+test('v3.5.0 security #1 (HIGH): mid-token \\r/\\n/\\t secret & URL-credential tail leakage eliminated across anomalies/slo/cache-audit/pricing-shock', () => {
+  const antTail = 'sk-ant-api03-123456789012\nLEAKED_TAIL_9988';
+  const antCrLfTail = 'sk-ant-api03-123456789012\r\nLEAKED_CRLF_7766';
+  const bearerTail = 'Bearer abcdefgh1234\nLEAKED_TAIL_9988';
+  const bearerTabTail = 'Bearer\tabcdefgh1234\nLEAKED_TAB_5544';
+  const urlSemiTail = 'https://api.example.com/v1?ok=1;api_key=SLOSEMI\tKEY99';
+
+  for (const fn of [
+    cleanSecretSafe,
+    cleanWhitespaceSafe,
+    sanitizeSloLabel,
+    sanitizeCacheAuditLabel,
+    sanitizeShockLabel,
+    sanitizeSloCsvCell,
+  ]) {
+    assert.ok(!fn(antTail).includes('LEAKED_TAIL_9988'), `${fn.name} scrubbed sk-ant \\n tail`);
+    assert.ok(!fn(antTail).includes('123456789012'), `${fn.name} scrubbed sk-ant prefix`);
+    assert.ok(!fn(antCrLfTail).includes('LEAKED_CRLF_7766'), `${fn.name} scrubbed sk-ant \\r\\n tail`);
+    assert.ok(!fn(bearerTail).includes('LEAKED_TAIL_9988'), `${fn.name} scrubbed Bearer \\n tail`);
+    assert.ok(!fn(bearerTail).includes('abcdefgh1234'), `${fn.name} scrubbed Bearer prefix`);
+    assert.ok(!fn(bearerTabTail).includes('LEAKED_TAB_5544'), `${fn.name} scrubbed Bearer\\t + \\n tail`);
+    assert.ok(!fn(urlSemiTail).includes('SLOSEMI'), `${fn.name} scrubbed URL ;api_key prefix`);
+    assert.ok(!fn(urlSemiTail).includes('KEY99'), `${fn.name} scrubbed URL ;api_key \\t tail`);
+  }
+
+  // Benign whitespace still normalizes cleanly to spaces
+  assert.equal(sanitizeSloLabel('  hello\tworld  '), 'hello world');
+  assert.equal(sanitizeCacheAuditLabel('  hello\tworld  '), 'hello world');
+  assert.equal(sanitizeShockLabel('  hello\tworld  '), 'hello world');
+  assert.equal(cleanWhitespaceSafe('  hello\tworld  ').trim(), 'hello world');
+  assert.equal(sanitizeSloCsvCell('hello\tworld'), '"hello world"');
+
+  // Verify across all 5 SLO renderers with raw unsanitized report input
+  const rawReport = {
+    format: SLO_FORMAT,
+    schemaVersion: 1,
+    generatedAt: new Date(NOW).toISOString(),
+    appVersion: APP_VERSION,
+    days: 30,
+    profile: 'ledger',
+    workspace: antTail,
+    targets: { targetP95Ms: 2500, targetSuccessPct: 99, targetCostPer1kCents: 500, targetCostPer1kUsd: 5 },
+    summary: { status: 'HEALTHY', sloScore: 95, reconciliationOk: true },
+    breakdowns: {
+      models: [
+        {
+          model: `${bearerTail} ${urlSemiTail}`,
+          tier: 'cloud',
+          provider: 'anthropic',
+          requests: 1,
+          p95LatencyMs: 500,
+          successRatePct: 100,
+          costPer1kUsd: 1,
+          spendUsd: 0.01,
+          paretoStatus: 'PARETO_OPTIMAL',
+        },
+      ],
+      workspaces: [{ workspace: urlSemiTail, sloStatus: 'HEALTHY', requests: 1, errorCount: 0, p95LatencyMs: 500, successRatePct: 100, errorBudgetBurnRate: 0, spendUsd: 0.01 }],
+      providers: [],
+    },
+    recommendations: [{ id: 'R1', priority: 'HIGH', title: antTail, action: `${bearerTail} ${urlSemiTail}`, estimatedMonthlySavingsUsd: 0 }],
+  };
+  for (const [name, out] of [
+    ['text', formatSloText(rawReport)],
+    ['json', formatSloJson(rawReport)],
+    ['md', formatSloMarkdown(rawReport)],
+    ['csv', formatSloCsv(rawReport)],
+    ['html', formatSloHtml(rawReport)],
+  ]) {
+    assert.ok(!out.includes('LEAKED_TAIL_9988'), `${name} has zero mid-token \\n secret tail`);
+    assert.ok(!out.includes('SLOSEMI'), `${name} has zero URL ;api_key prefix`);
+    assert.ok(!out.includes('KEY99'), `${name} has zero URL ;api_key \\t tail`);
+  }
+});
+
+test('v3.5.0 security #2 (HIGH): invisible zero-width & directional formatters stripped before secret/URL scrubbing across all 5 renderers & HTTP JSON', async () => {
+  const zwKey = 'sk-ant-\u200bapi03-ZWSPSECRET123456';
+  const lrmKey = 'sk-ant-\u200eapi03-LRMSECRET654321';
+  const shyKey = 'sk-ant-\u00adapi03-SHYSECRET112233';
+  const bomKey = 'sk-ant-\ufeffapi03-BOMSECRET445566';
+  const zwUrl = 'https://api.example.com/v1?api_\u200bkey=ZWURLSECRET9988';
+
+  for (const [input, needle] of [
+    [zwKey, 'ZWSPSECRET123456'],
+    [lrmKey, 'LRMSECRET654321'],
+    [shyKey, 'SHYSECRET112233'],
+    [bomKey, 'BOMSECRET445566'],
+    [zwUrl, 'ZWURLSECRET9988'],
+  ]) {
+    assert.ok(!cleanSecretSafe(input).includes(needle), `cleanSecretSafe scrubbed ${needle}`);
+    assert.ok(!sanitizeSloLabel(input).includes(needle), `sanitizeSloLabel scrubbed ${needle}`);
+    assert.ok(!sanitizeSloCsvCell(input).includes(needle), `sanitizeSloCsvCell scrubbed ${needle}`);
+  }
+
+  const report = computeSloScorecard({
+    rows: [
+      { workspace: zwKey, tier: 'cloud', provider: 'anthropic', model: lrmKey, actualCostUsd: 0.01, latencyMs: 400, createdAt: NOW - HOUR },
+      { workspace: zwUrl, tier: 'overflow', provider: 'openrouter', model: `${shyKey} ${bomKey}`, actualCostUsd: 0.002, latencyMs: 800, createdAt: NOW - HOUR },
+    ],
+    nowMs: NOW,
+  });
+
+  for (const [name, out] of [
+    ['text', formatSloText(report)],
+    ['json', formatSloJson(report)],
+    ['md', formatSloMarkdown(report)],
+    ['csv', formatSloCsv(report)],
+    ['html', formatSloHtml(report)],
+  ]) {
+    assert.ok(!out.includes('ZWSPSECRET123456'), `${name} scrubbed \\u200b secret`);
+    assert.ok(!out.includes('LRMSECRET654321'), `${name} scrubbed \\u200e secret`);
+    assert.ok(!out.includes('SHYSECRET112233'), `${name} scrubbed \\u00ad secret`);
+    assert.ok(!out.includes('BOMSECRET445566'), `${name} scrubbed \\ufeff secret`);
+    assert.ok(!out.includes('ZWURLSECRET9988'), `${name} scrubbed \\u200b URL param`);
+    assert.doesNotMatch(out, /[\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/, `${name} contains zero invisible formatters`);
+  }
+
+  // Verify live HTTP GET /api/slo JSON redacts zero-width / directional-mark secrets
+  await withServer({ seed: false }, async (srv, hub) => {
+    hub.logSavings({ workspace: zwKey, tier: 'cloud', provider: 'anthropic', model: lrmKey, actualCostUsd: 0.01, latencyMs: 300 });
+    hub.logSavings({ workspace: zwUrl, tier: 'overflow', provider: 'openrouter', model: bomKey, actualCostUsd: 0.002, latencyMs: 500 });
+    const res = await fetch(`${srv.url}/api/slo?profile=ledger`);
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    assert.ok(!body.includes('ZWSPSECRET123456'), 'HTTP JSON scrubbed \\u200b key');
+    assert.ok(!body.includes('LRMSECRET654321'), 'HTTP JSON scrubbed \\u200e key');
+    assert.ok(!body.includes('BOMSECRET445566'), 'HTTP JSON scrubbed \\ufeff key');
+    assert.ok(!body.includes('ZWURLSECRET9988'), 'HTTP JSON scrubbed \\u200b URL param');
+  });
+});
+
+test('v3.5.0 security #3 (MEDIUM): RFC 3986 semicolon/matrix path parameters scrubbed in sanitizeUrl & scrubMalformedUrlToken', () => {
+  const m1 = sanitizeUrl('https://api.example.com/v1;api_key=MATRIXSECRET99');
+  assert.ok(!m1.includes('MATRIXSECRET99'), `scrubbed matrix api_key: ${m1}`);
+  assert.equal(m1, 'https://api.example.com/v1');
+
+  const m2 = sanitizeUrl('https://api.example.com/v1;version=2;token=MATTOK88;env=prod/items;password=MATPASS77');
+  assert.ok(!m2.includes('MATTOK88'));
+  assert.ok(!m2.includes('MATPASS77'));
+  assert.equal(m2, 'https://api.example.com/v1;version=2;env=prod/items');
+
+  // Benign matrix params round-trip byte-for-byte
+  const benign = 'https://api.example.com/v1;version=2/items';
+  assert.equal(sanitizeUrl(benign), benign);
+  assert.equal(cleanSecretSafe(benign), benign);
+
+  // Malformed URL (invalid port :99999) matrix path params scrubbed via scrubMalformedUrlToken
+  const malMatrix = 'call https://api.example.com:99999/v1;ok=1;api_key=MALMATRIX99/users;password=MALPASS88?foo=bar';
+  const cleanedMal = cleanSecretSafe(malMatrix);
+  assert.ok(!cleanedMal.includes('MALMATRIX99'), `malformed matrix api_key scrubbed: ${cleanedMal}`);
+  assert.ok(!cleanedMal.includes('MALPASS88'), `malformed matrix password scrubbed: ${cleanedMal}`);
+  assert.ok(cleanedMal.includes(';ok=1'), 'benign matrix param preserved');
+});
+
+test('v3.5.0 security #4 (MEDIUM): unmeasured (latencySamples===0) models cannot dominate measured models & broken (<50% success) models excluded from SVG .svg-frontier polyline', () => {
+  // Part A: unmeasured model (no latencyMs -> latencySamples === 0, p95=0) must NOT dominate measured model
+  const unmeasuredVsMeasured = computeSloScorecard({
+    rows: [
+      { workspace: 'w', tier: 'cloud', provider: 'anthropic', model: 'measured-model', actualCostUsd: 0.01, latencyMs: 500, createdAt: NOW - HOUR },
+      { workspace: 'w', tier: 'overflow', provider: 'openrouter', model: 'unmeasured-cheap', actualCostUsd: 0.005, createdAt: NOW - HOUR },
+      { workspace: 'w', tier: 'cloud', provider: 'openai', model: 'unmeasured-expensive', actualCostUsd: 0.02, createdAt: NOW - HOUR },
+    ],
+    nowMs: NOW,
+  });
+  const byM = Object.fromEntries(unmeasuredVsMeasured.breakdowns.models.map((m) => [m.model, m]));
+  assert.equal(byM['measured-model'].paretoStatus, 'PARETO_OPTIMAL', 'unmeasured model cannot dominate measured model');
+  assert.equal(byM['unmeasured-cheap'].paretoStatus, 'PARETO_OPTIMAL');
+  assert.equal(byM['unmeasured-expensive'].paretoStatus, 'DOMINATED', 'cheaper unmeasured still dominates costlier unmeasured');
+  assert.equal(byM['unmeasured-expensive'].dominatedBy, 'unmeasured-cheap');
+  assert.equal(unmeasuredVsMeasured.summary.reconciliationOk, true);
+
+  // Part B: broken (<50% success) model excluded from green .svg-frontier polyline
+  const withBrokenOneHealthy = computeSloScorecard({
+    rows: [
+      { workspace: 'w', tier: 'cloud', provider: 'anthropic', model: 'healthy-fast', actualCostUsd: 0.008, latencyMs: 600, status: 'ok', createdAt: NOW - HOUR },
+      { workspace: 'w', tier: 'local', provider: 'lm-studio', model: 'broken-fast-fail', actualCostUsd: 0, latencyMs: 25, status: 'error', errorCode: 'HTTP_500', createdAt: NOW - HOUR },
+    ],
+    nowMs: NOW,
+  });
+  const htmlOneHealthy = formatSloHtml(withBrokenOneHealthy);
+  assert.ok(!htmlOneHealthy.includes('class="svg-frontier"'), 'single healthy + broken model must not draw green frontier polyline to broken stub');
+
+  const withBrokenTwoHealthy = computeSloScorecard({
+    rows: [
+      { workspace: 'w', tier: 'cloud', provider: 'anthropic', model: 'healthy-fast', actualCostUsd: 0.01, latencyMs: 500, status: 'ok', createdAt: NOW - HOUR },
+      { workspace: 'w', tier: 'local', provider: 'lm-studio', model: 'healthy-free', actualCostUsd: 0, latencyMs: 1400, status: 'ok', createdAt: NOW - HOUR },
+      { workspace: 'w', tier: 'local', provider: 'lm-studio', model: 'broken-stub', actualCostUsd: 0, latencyMs: 20, status: 'error', errorCode: 'HTTP_500', createdAt: NOW - HOUR },
+    ],
+    nowMs: NOW,
+  });
+  const htmlTwoHealthy = formatSloHtml(withBrokenTwoHealthy);
+  const polyMatch = htmlTwoHealthy.match(/<polyline class="svg-frontier" points="([^"]+)"\/>/);
+  assert.ok(polyMatch, 'two healthy PARETO_OPTIMAL models draw frontier polyline');
+  assert.equal(polyMatch[1].trim().split(/\s+/).length, 2, 'frontier polyline connects ONLY the 2 healthy models, excluding broken-stub');
+});
+
+test('v3.5.0 security #5 (MEDIUM): fail closed on missing AGENTRELAY_DB & corrupt/non-SQLite DB under --strict (zero path reflection)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v350-sec5-'));
+  try {
+    const missingEnvDb = path.join(dir, 'missing-ENVFAILCLOSED88.db');
+    const rEnv = runCli(['slo', '--strict'], { env: { AGENTRELAY_DB: missingEnvDb } });
+    assert.equal(rEnv.status, 1, 'missing AGENTRELAY_DB must fail closed (exit 1, never exit 0)');
+    assert.match(rEnv.stderr, /Database file not found/i);
+    assert.ok(!rEnv.stderr.includes('ENVFAILCLOSED88'), 'zero path reflection on missing AGENTRELAY_DB');
+    assert.equal(fs.existsSync(missingEnvDb), false, 'never creates missing AGENTRELAY_DB');
+
+    const corruptDb = path.join(dir, 'corrupt-CORRUPTSENTINEL99.db');
+    fs.writeFileSync(corruptDb, 'THIS IS NOT A VALID SQLITE DATABASE FILE!!!', 'utf8');
+    assert.throws(
+      () => buildSloReport(corruptDb, { nowMs: NOW }),
+      (err) => {
+        assert.match(err.message, /Unable to read SQLite ledger database/);
+        assert.ok(!err.message.includes('CORRUPTSENTINEL99'), 'zero path reflection on corrupt DB');
+        return true;
+      }
+    );
+    const rCorrupt = runCli(['slo', '--db', corruptDb, '--strict']);
+    assert.equal(rCorrupt.status, 1, 'corrupt DB under --strict must fail closed (exit 1)');
+    assert.match(rCorrupt.stderr, /Unable to read SQLite ledger database/);
+    assert.ok(!rCorrupt.stderr.includes('CORRUPTSENTINEL99'));
+
+    // Valid SQLite DB without savings_ledger table still returns clean empty report
+    const emptyValidDb = path.join(dir, 'valid-no-ledger.db');
+    const db = new DatabaseSync(emptyValidDb);
+    db.exec('CREATE TABLE other_tbl (id INTEGER PRIMARY KEY);');
+    db.close();
+    const emptyRep = buildSloReport(emptyValidDb, {}, { now: () => NOW });
+    assert.equal(emptyRep.summary.totalRequests, 0);
+    assert.equal(emptyRep.summary.status, 'HEALTHY');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.5.0 security #6 (LOW): single getLedgerSloRows in hub.mjs, fallback_used="true"/"yes"/1 parity & PRAGMA query_only restored', () => {
+  // Single declaration in src/hub.mjs (no shadowed duplicate)
+  const hubSrc = fs.readFileSync(path.join(ROOT, 'src', 'hub.mjs'), 'utf8');
+  const declMatches = hubSrc.match(/function\s+getLedgerSloRows\s*\(/g) || [];
+  assert.equal(declMatches.length, 1, 'src/hub.mjs must declare getLedgerSloRows exactly once');
+
+  // Text fallback_used ('true', 'yes', '1') parity between hub.getLedgerSloRows() and buildSloReport(dbPath)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v350-sec6-'));
+  try {
+    const dbFile = path.join(dir, 'fallback-parity.db');
+    const hub = createHub({ dbPath: dbFile });
+    hub.close();
+
+    // Add text fallback_used rows directly into SQLite
+    const rawDb = new DatabaseSync(dbFile);
+    rawDb.exec('ALTER TABLE savings_ledger ADD COLUMN fallback_used TEXT;');
+    const ins = rawDb.prepare(
+      `INSERT INTO savings_ledger (workspace, tier, provider, model, task_type, input_tokens_est, output_tokens_est, actual_cost_usd, estimated_cloud_cost_usd, latency_ms, status, fallback_used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const ts = new Date(NOW - HOUR).toISOString();
+    ins.run('ws', 'cloud', 'anthropic', 'claude-sonnet-4', 'code', 1000, 200, 0.01, 0.01, 500, 'ok', 'true', ts);
+    ins.run('ws', 'cloud', 'anthropic', 'claude-sonnet-4', 'code', 1000, 200, 0.01, 0.01, 520, 'ok', 'yes', ts);
+    ins.run('ws', 'cloud', 'anthropic', 'claude-sonnet-4', 'code', 1000, 200, 0.01, 0.01, 510, 'ok', '1', ts);
+    ins.run('ws', 'cloud', 'anthropic', 'claude-sonnet-4', 'code', 1000, 200, 0.01, 0.01, 490, 'ok', 'false', ts);
+    ins.run('ws', 'cloud', 'anthropic', 'claude-sonnet-4', 'code', 1000, 200, 0.01, 0.01, 480, 'ok', '0', ts);
+    rawDb.close();
+
+    const hub2 = createHub({ dbPath: dbFile });
+    try {
+      const viaHub = buildSloReport(hub2, { days: 30 }, { now: () => NOW });
+      const viaPath = buildSloReport(dbFile, { days: 30 }, { now: () => NOW });
+      assert.equal(viaHub.summary.fallbackCount, 3, 'hub counts true/yes/1 fallback_used rows');
+      assert.equal(viaPath.summary.fallbackCount, 3, 'path loader counts true/yes/1 fallback_used rows');
+      assert.equal(viaHub.summary.fallbackRatePct, viaPath.summary.fallbackRatePct);
+
+      // PRAGMA query_only must be restored so subsequent hub writes succeed
+      hub2.logSavings({ workspace: 'after-read', tier: 'local', provider: 'lm-studio', model: 'qwen3.5-9b', actualCostUsd: 0 });
+    } finally {
+      hub2.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.5.0 security #7 (LOW): O(M log M) Pareto sweep matches exact brute-force dominance & WAL sidecar fails closed on non-ENOENT lstat errors', () => {
+  // Deterministic 120-model stress matrix covering healthy/broken, measured/unmeasured, and ties
+  const rows = [];
+  for (let i = 0; i < 120; i++) {
+    const measured = i % 5 !== 0;
+    const broken = i % 7 === 0;
+    const p95 = measured ? 100 + ((i * 73) % 15) * 100 : undefined; // intentional latency ties
+    const cost = (((i * 37) % 12) * 0.002); // intentional cost ties
+    rows.push({
+      workspace: 'bench',
+      tier: cost === 0 ? 'local' : 'cloud',
+      provider: 'anthropic',
+      model: `m-${String(i).padStart(3, '0')}`,
+      actualCostUsd: cost,
+      latencyMs: p95,
+      status: broken ? 'error' : 'ok',
+      errorCode: broken ? 'HTTP_500' : '',
+      createdAt: NOW - HOUR,
+    });
+  }
+  const rep = computeSloScorecard({ rows, nowMs: NOW });
+  assert.equal(rep.summary.reconciliationOk, true);
+
+  // Independently verify every returned model against the exact O(M^2) definition
+  const metaByModel = Object.create(null);
+  for (const r of rows) {
+    metaByModel[r.model] = {
+      model: r.model,
+      p95: r.latencyMs ?? 0,
+      costMicro: BigInt(Math.round(r.actualCostUsd * 1e6)) * 1000n,
+      healthy: r.status !== 'error',
+      measured: r.latencyMs !== undefined,
+    };
+  }
+  const allMeta = Object.values(metaByModel);
+  const bruteDominates = (c, t) => {
+    if (c === t) return false;
+    if (t.healthy && !c.healthy) return false;
+    if (t.measured && !c.measured) return false;
+    return c.p95 <= t.p95 && c.costMicro <= t.costMicro && (c.p95 < t.p95 || c.costMicro < t.costMicro);
+  };
+  for (const m of rep.breakdowns.models) {
+    const tm = metaByModel[m.model];
+    const shouldBeDom = allMeta.some((c) => bruteDominates(c, tm));
+    assert.equal(m.paretoStatus, shouldBeDom ? 'DOMINATED' : 'PARETO_OPTIMAL', `exact sweep parity for ${m.model}`);
+    if (shouldBeDom) {
+      assert.ok(m.dominatedBy && bruteDominates(metaByModel[m.dominatedBy], tm), `valid dominator for ${m.model}`);
+    }
+  }
+
+  // WAL sidecar fail-closed check (non-ENOENT error such as ENAMETOOLONG on 253-byte filename + '-wal')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v350-sec7-'));
+  try {
+    const longDb = path.join(dir, `${'a'.repeat(250)}.db`);
+    let created = false;
+    try {
+      const db = new DatabaseSync(longDb);
+      db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY);');
+      db.close();
+      created = true;
+    } catch {
+      created = false;
+    }
+    if (created) {
+      assert.throws(
+        () => buildSloReport(longDb, {}, { now: () => NOW }),
+        /Unable to validate database WAL sidecar/
+      );
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.5.0 security #8 (LOW): bidi --out/workspace rejection, CSV leading | & bare www. defanging', () => {
+  // 8a. Bidi override/isolate rejected in workspace option/query AND CLI --out/--html/--db
+  for (const badWs of ['ws\u202eevil', 'ws\u2066evil', 'ws\u202aevil', 'ws\u2069evil']) {
+    assert.throws(() => normalizeSloOptions({ workspace: badWs }), /printable characters only/i);
+    assert.throws(() => parseSloQuery(new URLSearchParams({ workspace: badWs })), /printable characters only/i);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v350-sec8-'));
+  try {
+    const rOutBidi = runCli(['slo', '--profile', 'optimal', '--out', path.join(dir, 'rep\u202e.json')]);
+    assert.equal(rOutBidi.status, 1, 'CLI --out rejects bidi override char');
+    assert.match(rOutBidi.stderr, /valid printable file path/i);
+
+    const rHtmlBidi = runCli(['slo', '--profile', 'optimal', '--html', path.join(dir, 'rep\u2066.html')]);
+    assert.equal(rHtmlBidi.status, 1, 'CLI --html rejects bidi isolate char');
+
+    const rDbBidi = runCli(['slo', '--db', path.join(dir, 'db\u202e.sqlite')]);
+    assert.equal(rDbBidi.status, 1, 'CLI --db rejects bidi override char');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 8b. Leading | neutralized in src/csv.mjs and sanitizeSloCsvCell
+  assert.equal(isFormulaLike('|calc'), true);
+  assert.equal(isFormulaLike('  |calc'), true);
+  assert.equal(isFormulaLike('\uff5ccalc'), true);
+  assert.equal(neutralizeFormula('|calc'), "'|calc");
+  assert.equal(csvCell('|calc'), `"'|calc"`);
+  assert.equal(sanitizeSloCsvCell('|calc'), `"'|calc"`);
+  assert.equal(sanitizeSloCsvCell('  |calc'), `"'  |calc"`);
+  assert.equal(isFormulaLike('a|b'), false, 'non-leading | is not treated as a formula trigger');
+
+  // 8c. Bare www. autolinks defanged in safeMd() & safeMdCode()
+  const md = formatSloMarkdown({
+    format: SLO_FORMAT,
+    profile: 'ledger',
+    workspace: 'www.phish-filter.example/login',
+    targets: { targetP95Ms: 2500, targetSuccessPct: 99, targetCostPer1kCents: 500 },
+    summary: { status: 'HEALTHY', sloScore: 95, reconciliationOk: true },
+    breakdowns: {
+      models: [
+        {
+          model: 'www.evil-model.example/run',
+          tier: 'cloud',
+          requests: 1,
+          p95LatencyMs: 300,
+          successRatePct: 100,
+          costPer1kUsd: 1,
+          spendUsd: 0.01,
+          paretoStatus: 'PARETO_OPTIMAL',
+        },
+      ],
+      workspaces: [{ workspace: 'visit www.evil-ws.example/steal', sloStatus: 'HEALTHY', requests: 1, errorCount: 0, p95LatencyMs: 300, successRatePct: 100, errorBudgetBurnRate: 0, spendUsd: 0.01 }],
+      providers: [],
+    },
+    recommendations: [{ id: 'R1', priority: 'LOW', title: 'Avoid www.bad-rec.example', action: 'Never click WWW.BAD-ACTION.EXAMPLE/x', estimatedMonthlySavingsUsd: 0 }],
+  });
+  assert.ok(!/(?<![a-z0-9_.-])www\./i.test(md), `bare www. autolinks must be defanged in Markdown:\n${md}`);
+  assert.ok(md.includes('www[.]phish-filter.example/login'));
+  assert.ok(md.includes('www[.]evil-model.example/run'));
+  assert.ok(md.includes('www[.]evil-ws.example/steal'));
+  assert.ok(md.includes('www[.]bad-rec.example'));
+  assert.ok(md.includes('WWW[.]BAD-ACTION.EXAMPLE/x'));
+});
+
+test('v3.5.0 security #9 (INFO): index.html comments above #v350SloSection and #v340CacheAuditSection match their cards', () => {
+  const v350Idx = DISK_HTML.indexOf('#v350SloSection');
+  const v340Idx = DISK_HTML.indexOf('#v340CacheAuditSection');
+  assert.ok(v350Idx > 0 && v340Idx > v350Idx);
+  const beforeV350 = DISK_HTML.slice(Math.max(0, v350Idx - 320), v350Idx);
+  const beforeV340 = DISK_HTML.slice(Math.max(0, v340Idx - 320), v340Idx);
+  assert.match(beforeV350, /<!--\s*v3\.5\.0:.*GET \/api\/slo/);
+  assert.doesNotMatch(beforeV350, /<!--\s*v3\.4\.0:/);
+  assert.match(beforeV340, /<!--\s*v3\.4\.0:.*GET \/api\/cache-audit/);
 });

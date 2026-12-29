@@ -155,6 +155,33 @@ function scrubUrlFragment(rawHash, counter) {
   return { value: res.value ? `#${res.value}` : '', changed: true };
 }
 
+function scrubUrlPathMatrixParams(pathname, counter) {
+  if (!pathname || !pathname.includes(';')) return { value: pathname, changed: false };
+  const segments = pathname.split('/');
+  let changed = false;
+  const outSegs = segments.map((seg) => {
+    if (!seg.includes(';')) return seg;
+    const parts = seg.split(';');
+    const kept = [parts[0]];
+    for (let i = 1; i < parts.length; i++) {
+      const param = parts[i];
+      if (!param) continue;
+      const eqIdx = param.indexOf('=');
+      const hasEq = eqIdx !== -1;
+      const rawKey = hasEq ? param.slice(0, eqIdx) : param;
+      if (hasEq && rawKey && isSecretParamName(rawKey)) {
+        counter.count++;
+        changed = true;
+      } else {
+        kept.push(param);
+      }
+    }
+    return kept.join(';');
+  });
+  if (!changed) return { value: pathname, changed: false };
+  return { value: outSegs.join('/'), changed: true };
+}
+
 export function sanitizeUrl(raw, counter = { count: 0 }) {
   const str = String(raw || '').trim();
   if (!str) return '';
@@ -170,6 +197,13 @@ export function sanitizeUrl(raw, counter = { count: 0 }) {
     parsed.password = '';
     counter.count++;
     changed = true;
+  }
+  if (parsed.pathname && parsed.pathname.includes(';')) {
+    const pRes = scrubUrlPathMatrixParams(parsed.pathname, counter);
+    if (pRes.changed) {
+      parsed.pathname = pRes.value;
+      changed = true;
+    }
   }
   if (parsed.search && parsed.search.length > 1) {
     const qRes = scrubUrlParamPairs(parsed.search.slice(1), counter, { requireEquals: false });
@@ -3381,88 +3415,6 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
   }
 
   /**
-   * v3.5.0 — Read-only savings ledger rows including optional latency_ms, status, error_code,
-   * and fallback_used / fallback columns for the AI FinOps SLO, Error-Budget & Pareto Frontier Scorecard (src/slo.mjs).
-   * Strictly bounded by `limit` (clamped to 1..250000); oldest-first ordering.
-   */
-  function getLedgerSloRows({ sinceIso, untilIso, days = 30, limit = 250000 } = {}) {
-    const cap = Math.max(1, Math.min(250000, Math.floor(Number(limit) || 250000)));
-    const nowMs = now();
-    const span = Math.max(1, Math.min(3650, Math.floor(Number(days) || 30)));
-    const effectiveUntilIso =
-      typeof untilIso === 'string' && untilIso.trim() ? untilIso.trim() : nowIso(nowMs);
-    const effectiveSinceIso =
-      typeof sinceIso === 'string' && sinceIso.trim()
-        ? sinceIso.trim()
-        : nowIso(nowMs - span * 86400000);
-
-    const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
-    const hasFallbackUsed = cols.has('fallback_used');
-    const hasFallback = cols.has('fallback');
-    const fallbackExpr =
-      hasFallbackUsed && hasFallback
-        ? 'COALESCE(fallback_used, fallback, 0) AS fallback_used'
-        : hasFallbackUsed
-          ? 'fallback_used'
-          : hasFallback
-            ? 'fallback AS fallback_used'
-            : '0 AS fallback_used';
-
-    const selCols = [
-      'workspace',
-      'tier',
-      cols.has('provider') ? 'provider' : "'' AS provider",
-      cols.has('model') ? 'model' : "'' AS model",
-      cols.has('task_type') ? 'task_type' : "'general' AS task_type",
-      cols.has('input_tokens_est') ? 'input_tokens_est' : '0 AS input_tokens_est',
-      cols.has('output_tokens_est') ? 'output_tokens_est' : '0 AS output_tokens_est',
-      cols.has('actual_cost_usd') ? 'actual_cost_usd' : '0 AS actual_cost_usd',
-      cols.has('estimated_cloud_cost_usd') ? 'estimated_cloud_cost_usd' : '0 AS estimated_cloud_cost_usd',
-      cols.has('latency_ms') ? 'latency_ms' : 'NULL AS latency_ms',
-      cols.has('status') ? 'status' : "'ok' AS status",
-      cols.has('error_code') ? 'error_code' : "'' AS error_code",
-      fallbackExpr,
-      'created_at',
-    ].join(', ');
-
-    const rows = db
-      .prepare(
-        `SELECT ${selCols} FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
-         ORDER BY created_at DESC, id DESC LIMIT ?`
-      )
-      .all(effectiveSinceIso, effectiveUntilIso, cap + 1);
-    const truncated = rows.length > cap;
-    return {
-      sinceIso: effectiveSinceIso,
-      untilIso: effectiveUntilIso,
-      nowMs,
-      generatedAt: nowIso(nowMs),
-      truncated,
-      pricing: getBudget(),
-      rows: rows
-        .slice(0, cap)
-        .reverse()
-        .map((r) => ({
-          workspace: r.workspace,
-          tier: r.tier,
-          provider: r.provider,
-          model: r.model,
-          taskType: r.task_type,
-          inputTokens: Number(r.input_tokens_est || 0),
-          outputTokens: Number(r.output_tokens_est || 0),
-          actualCostUsd: Number(r.actual_cost_usd || 0),
-          estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
-          latencyMs:
-            r.latency_ms === null || r.latency_ms === undefined ? undefined : Number(r.latency_ms),
-          status: r.status ?? 'ok',
-          errorCode: r.error_code ?? '',
-          fallbackUsed: Boolean(Number(r.fallback_used || 0)),
-          createdAt: r.created_at,
-        })),
-    };
-  }
-
-  /**
    * v1.6.0 — Raw ledger entries for the model cost & latency comparator (src/compare.mjs), oldest-first.
    * Read-only; `days` is clamped to 1..3650 and at most `limit` (newest) rows are returned.
    */
@@ -3617,9 +3569,19 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     };
   }
 
+  function parseLedgerFallbackFlag(raw) {
+    if (raw === true || raw === 1 || raw === '1') return true;
+    if (typeof raw === 'string') {
+      const s = raw.trim().toLowerCase();
+      return s === 'true' || s === 'yes' || s === '1';
+    }
+    return false;
+  }
+
   /**
    * v3.5.0 — Read-only savings ledger rows including optional latency_ms, status, error_code,
    * and fallback_used / fallback columns for the AI FinOps SLO, Error-Budget & Pareto Frontier Scorecard (src/slo.mjs).
+   * Guarded with `PRAGMA query_only = ON` (restored in `finally`).
    * Strictly bounded by `limit` (clamped to 1..250000); oldest-first ordering.
    */
   function getLedgerSloRows({ sinceIso, untilIso, days = 30, limit = 250000 } = {}) {
@@ -3633,70 +3595,88 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
         ? sinceIso.trim()
         : nowIso(nowMs - span * 86400000);
 
-    const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
-    const hasFallbackUsed = cols.has('fallback_used');
-    const hasFallback = cols.has('fallback');
-    const fallbackExpr =
-      hasFallbackUsed && hasFallback
-        ? 'COALESCE(fallback_used, fallback, 0) AS fallback_used'
-        : hasFallbackUsed
-          ? 'fallback_used'
-          : hasFallback
-            ? 'fallback AS fallback_used'
-            : '0 AS fallback_used';
+    let prevQueryOnly = 0;
+    try {
+      const qRow = db.prepare('PRAGMA query_only;').get();
+      prevQueryOnly = Number(qRow && (qRow.query_only ?? Object.values(qRow)[0])) || 0;
+    } catch {
+      prevQueryOnly = 0;
+    }
+    db.exec('PRAGMA query_only = ON;');
+    try {
+      const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
+      const hasFallbackUsed = cols.has('fallback_used');
+      const hasFallback = cols.has('fallback');
+      const fallbackExpr =
+        hasFallbackUsed && hasFallback
+          ? 'COALESCE(fallback_used, fallback, 0) AS fallback_used'
+          : hasFallbackUsed
+            ? 'fallback_used'
+            : hasFallback
+              ? 'fallback AS fallback_used'
+              : '0 AS fallback_used';
 
-    const selCols = [
-      'workspace',
-      'tier',
-      cols.has('provider') ? 'provider' : "'' AS provider",
-      cols.has('model') ? 'model' : "'' AS model",
-      cols.has('task_type') ? 'task_type' : "'general' AS task_type",
-      cols.has('input_tokens_est') ? 'input_tokens_est' : '0 AS input_tokens_est',
-      cols.has('output_tokens_est') ? 'output_tokens_est' : '0 AS output_tokens_est',
-      cols.has('actual_cost_usd') ? 'actual_cost_usd' : '0 AS actual_cost_usd',
-      cols.has('estimated_cloud_cost_usd') ? 'estimated_cloud_cost_usd' : '0 AS estimated_cloud_cost_usd',
-      cols.has('latency_ms') ? 'latency_ms' : 'NULL AS latency_ms',
-      cols.has('status') ? 'status' : "'ok' AS status",
-      cols.has('error_code') ? 'error_code' : "'' AS error_code",
-      fallbackExpr,
-      'created_at',
-    ].join(', ');
+      const selCols = [
+        'workspace',
+        'tier',
+        cols.has('provider') ? 'provider' : "'' AS provider",
+        cols.has('model') ? 'model' : "'' AS model",
+        cols.has('task_type') ? 'task_type' : "'general' AS task_type",
+        cols.has('input_tokens_est') ? 'input_tokens_est' : '0 AS input_tokens_est',
+        cols.has('output_tokens_est') ? 'output_tokens_est' : '0 AS output_tokens_est',
+        cols.has('actual_cost_usd') ? 'actual_cost_usd' : '0 AS actual_cost_usd',
+        cols.has('estimated_cloud_cost_usd') ? 'estimated_cloud_cost_usd' : '0 AS estimated_cloud_cost_usd',
+        cols.has('latency_ms') ? 'latency_ms' : 'NULL AS latency_ms',
+        cols.has('status') ? 'status' : "'ok' AS status",
+        cols.has('error_code') ? 'error_code' : "'' AS error_code",
+        fallbackExpr,
+        'created_at',
+      ].join(', ');
 
-    const rows = db
-      .prepare(
-        `SELECT ${selCols} FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
-         ORDER BY created_at DESC, id DESC LIMIT ?`
-      )
-      .all(effectiveSinceIso, effectiveUntilIso, cap + 1);
-    const truncated = rows.length > cap;
-    return {
-      sinceIso: effectiveSinceIso,
-      untilIso: effectiveUntilIso,
-      nowMs,
-      generatedAt: nowIso(nowMs),
-      truncated,
-      pricing: getBudget(),
-      rows: rows
-        .slice(0, cap)
-        .reverse()
-        .map((r) => ({
-          workspace: r.workspace,
-          tier: r.tier,
-          provider: r.provider,
-          model: r.model,
-          taskType: r.task_type,
-          inputTokens: Number(r.input_tokens_est || 0),
-          outputTokens: Number(r.output_tokens_est || 0),
-          actualCostUsd: Number(r.actual_cost_usd || 0),
-          estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
-          latencyMs:
-            r.latency_ms === null || r.latency_ms === undefined ? undefined : Number(r.latency_ms),
-          status: r.status ?? 'ok',
-          errorCode: r.error_code ?? '',
-          fallbackUsed: Boolean(Number(r.fallback_used || 0)),
-          createdAt: r.created_at,
-        })),
-    };
+      const rows = db
+        .prepare(
+          `SELECT ${selCols} FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+           ORDER BY created_at DESC, id DESC LIMIT ?`
+        )
+        .all(effectiveSinceIso, effectiveUntilIso, cap + 1);
+      const truncated = rows.length > cap;
+      return {
+        sinceIso: effectiveSinceIso,
+        untilIso: effectiveUntilIso,
+        nowMs,
+        generatedAt: nowIso(nowMs),
+        truncated,
+        pricing: getBudget(),
+        rows: rows
+          .slice(0, cap)
+          .reverse()
+          .map((r) => ({
+            workspace: r.workspace,
+            tier: r.tier,
+            provider: r.provider,
+            model: r.model,
+            taskType: r.task_type,
+            inputTokens: Number(r.input_tokens_est || 0),
+            outputTokens: Number(r.output_tokens_est || 0),
+            actualCostUsd: Number(r.actual_cost_usd || 0),
+            estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+            latencyMs:
+              r.latency_ms === null || r.latency_ms === undefined ? undefined : Number(r.latency_ms),
+            status: r.status ?? 'ok',
+            errorCode: r.error_code ?? '',
+            fallbackUsed: parseLedgerFallbackFlag(r.fallback_used),
+            createdAt: r.created_at,
+          })),
+      };
+    } finally {
+      if (!prevQueryOnly) {
+        try {
+          db.exec('PRAGMA query_only = OFF;');
+        } catch {
+          // Ignore when opened read-only
+        }
+      }
+    }
   }
 
   /**

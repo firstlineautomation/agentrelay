@@ -136,7 +136,9 @@ const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 // eslint-disable-next-line no-control-regex
 const NON_WS_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/g;
-const BIDI_OVERRIDE_ISOLATE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
+export const INVISIBLE_FORMAT_RE = /[\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+const BEARER_CTRL_BEFORE_RE = /([\t\r\n]+)(Bearer)(?=[\t\r\n ]+[A-Za-z0-9._~+/=-])/gi;
+const BEARER_CTRL_AFTER_RE = /(?<![A-Za-z0-9])(Bearer)[\t\r\n]+/gi;
 
 const stripAnsiAndNonWsControl = (s) => {
   let out = String(s ?? '');
@@ -149,10 +151,14 @@ const stripAnsiAndNonWsControl = (s) => {
     if (next === out) break;
     out = next;
   }
-  return out.replace(NON_WS_CONTROL_RE, '').replace(BIDI_OVERRIDE_ISOLATE_RE, '');
+  return out.replace(NON_WS_CONTROL_RE, '').replace(INVISIBLE_FORMAT_RE, '');
 };
 
-const stripAnsiAndControl = (s) => stripAnsiAndNonWsControl(s).replace(CONTROL_CHARS_GLOBAL_RE, '');
+const collapseControlForScrub = (pre) =>
+  pre
+    .replace(BEARER_CTRL_BEFORE_RE, ' $2')
+    .replace(BEARER_CTRL_AFTER_RE, '$1 ')
+    .replace(CONTROL_CHARS_GLOBAL_RE, '');
 
 const EMBEDDED_URL_RE = /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
 const MALFORMED_URL_USERINFO_RE = /^([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^/?#\s]+@/i;
@@ -233,6 +239,33 @@ function scrubMalformedParamPairs(body, counter, { requireEquals = false } = {})
   return { value: kept.join(''), changed: true };
 }
 
+function scrubMalformedPathMatrixParams(pathBody, counter) {
+  if (!pathBody || !pathBody.includes(';')) return { value: pathBody, changed: false };
+  const segments = pathBody.split('/');
+  let changed = false;
+  const outSegs = segments.map((seg) => {
+    if (!seg.includes(';')) return seg;
+    const parts = seg.split(';');
+    const kept = [parts[0]];
+    for (let i = 1; i < parts.length; i++) {
+      const param = parts[i];
+      if (!param) continue;
+      const eqIdx = param.indexOf('=');
+      const hasEq = eqIdx !== -1;
+      const rawKey = hasEq ? param.slice(0, eqIdx) : param;
+      if (hasEq && rawKey && isMalformedSecretParamName(rawKey)) {
+        counter.count += 1;
+        changed = true;
+      } else {
+        kept.push(param);
+      }
+    }
+    return kept.join(';');
+  });
+  if (!changed) return { value: pathBody, changed: false };
+  return { value: outSegs.join('/'), changed: true };
+}
+
 function scrubMalformedUrlToken(token, counter) {
   const split = splitTrailingUrlPunct(token);
   let core = split.core;
@@ -250,14 +283,31 @@ function scrubMalformedUrlToken(token, counter) {
   let hashPart = hashIdx !== -1 ? core.slice(hashIdx) : '';
 
   const qIdx = beforeHash.indexOf('?');
-  if (qIdx !== -1) {
-    const prefix = beforeHash.slice(0, qIdx);
-    const query = beforeHash.slice(qIdx + 1);
-    const qRes = scrubMalformedParamPairs(query, counter, { requireEquals: false });
-    if (qRes.changed) {
-      beforeHash = prefix + (qRes.value ? `?${qRes.value}` : '');
+  let beforeQuery = qIdx !== -1 ? beforeHash.slice(0, qIdx) : beforeHash;
+  let queryPart = qIdx !== -1 ? beforeHash.slice(qIdx) : '';
+
+  const schemeEnd = beforeQuery.indexOf('://');
+  const pathStart = schemeEnd !== -1 ? beforeQuery.indexOf('/', schemeEnd + 3) : -1;
+  if (pathStart !== -1 && beforeQuery.includes(';', pathStart)) {
+    const authority = beforeQuery.slice(0, pathStart);
+    const pathBody = beforeQuery.slice(pathStart);
+    const pRes = scrubMalformedPathMatrixParams(pathBody, counter);
+    if (pRes.changed) {
+      beforeQuery = authority + pRes.value;
       changed = true;
     }
+  }
+
+  if (qIdx !== -1) {
+    const query = queryPart.slice(1);
+    const qRes = scrubMalformedParamPairs(query, counter, { requireEquals: false });
+    if (qRes.changed) {
+      queryPart = qRes.value ? `?${qRes.value}` : '';
+      changed = true;
+    }
+  }
+  if (changed) {
+    beforeHash = beforeQuery + queryPart;
   }
 
   if (hashPart && hashPart.length > 1) {
@@ -333,10 +383,38 @@ export function scrubUrlCredentials(str, counter = { count: 0 }) {
   });
 }
 
-export const cleanSecretSafe = (s) =>
-  scrubUrlCredentials(
-    scrubSecrets(stripAnsiAndControl(scrubUrlCredentials(scrubSecrets(stripAnsiAndNonWsControl(s)))))
-  );
+export const cleanSecretSafe = (s) => {
+  const pre = stripAnsiAndNonWsControl(s);
+  if (!/[\r\n\t]/.test(pre)) {
+    return scrubUrlCredentials(scrubSecrets(pre));
+  }
+  // Scrub on the control-collapsed string first so mid-token \r/\n/\t never truncates a secret or leaks its tail.
+  const collapsed = scrubUrlCredentials(scrubSecrets(collapseControlForScrub(pre)));
+  const spaced = scrubUrlCredentials(scrubSecrets(pre.replace(/[\r\n\t]+/g, ' ')));
+  const collapsedNoSp = collapsed.replace(/ +/g, '');
+  const spacedNoSp = spaced.replace(/ +/g, '');
+  if (collapsedNoSp === spacedNoSp) {
+    return collapsed;
+  }
+  const rawNoSp = pre.replace(/[\r\n\t ]+/g, '');
+  if (collapsedNoSp === rawNoSp && spacedNoSp !== rawNoSp) {
+    return spaced.replace(CONTROL_CHARS_GLOBAL_RE, '');
+  }
+  return collapsed;
+};
+
+/**
+ * Normalize whitespace delimiters to spaces for benign text while checking the control-collapsed
+ * form BEFORE pre-strip splitting so mid-token \r/\n/\t/invisible-format secrets & URL credentials
+ * never leak their tails.
+ */
+export function cleanWhitespaceSafe(value) {
+  const pre = stripAnsiAndNonWsControl(value);
+  if (!/[\r\n\t]/.test(pre)) return scrubUrlCredentials(scrubSecrets(pre));
+  const collapsed = cleanSecretSafe(pre);
+  const spaced = scrubUrlCredentials(scrubSecrets(pre.replace(/[\r\n\t]+/g, ' ')));
+  return spaced.replace(/ +/g, '') === collapsed.replace(/ +/g, '') ? spaced : collapsed;
+}
 
 const sanitizeLabel = (s, maxLen = ANOMALIES_MAX_WORKSPACE_LENGTH, fallback = 'default') => {
   // Scrub secrets -> strip ANSI/control chars -> re-scrub secrets BEFORE truncation

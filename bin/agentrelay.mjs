@@ -1391,7 +1391,7 @@ async function main() {
       const s = String(rawPath || '').trim();
       if (allowMemory && s === ':memory:') return ':memory:';
       // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s)) {
+      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1571,7 +1571,7 @@ async function main() {
       const s = String(rawPath || '').trim();
       if (allowMemory && s === ':memory:') return ':memory:';
       // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s)) {
+      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1620,7 +1620,7 @@ async function main() {
         fd = fs.openSync(candidateDbPath, openFlags);
       } catch (err) {
         if (err && err.code === 'ENOENT') {
-          if (explicitDbFlag) {
+          if (explicitDbFlag || validatedEnvDb !== undefined) {
             throw new Error('Database file not found');
           }
         } else if (err && err.code === 'ELOOP') {
@@ -1758,7 +1758,7 @@ async function main() {
       const s = String(rawPath || '').trim();
       if (allowMemory && s === ':memory:') return ':memory:';
       // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s)) {
+      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1809,7 +1809,7 @@ async function main() {
         fd = fs.openSync(candidateDbPath, openFlags);
       } catch (err) {
         if (err && err.code === 'ENOENT') {
-          if (explicitDbFlag) {
+          if (explicitDbFlag || validatedEnvDb !== undefined) {
             throw new Error('Database file not found');
           }
         } else if (err && err.code === 'ELOOP') {
