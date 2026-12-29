@@ -76,7 +76,7 @@ const SECRET_QUERY_PARAMS = new Set([
   'signature',
 ]);
 const SECRET_VALUE_RE =
-  /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|(?<![A-Za-z0-9])[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{8,})/g;
+  /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|(?:sk|rk)_live_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{12,}|(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{16,}|xox[abp]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|(?<![A-Za-z0-9])[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{8,})/g;
 
 const SECRET_VALUE_TEST_RE = new RegExp(SECRET_VALUE_RE.source);
 
@@ -96,6 +96,65 @@ export function isSecretKey(key) {
   return SECRET_KEY_SUFFIXES.some((suffix) => k.endsWith(suffix));
 }
 
+function isSecretParamName(rawKey) {
+  let decodedKey = rawKey;
+  try {
+    decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+  } catch {
+    // Keep raw key on malformed percent-encoding
+  }
+  const normKey = decodedKey.trim().toLowerCase();
+  const rawNormKey = rawKey.trim().toLowerCase();
+  return (
+    SECRET_QUERY_PARAMS.has(normKey) ||
+    SECRET_QUERY_PARAMS.has(rawNormKey) ||
+    isSecretKey(decodedKey) ||
+    isSecretKey(rawKey)
+  );
+}
+
+function scrubUrlParamPairs(body, counter, { requireEquals = false } = {}) {
+  if (!body) return { value: body, changed: false };
+  const parts = body.split(/([&;])/);
+  const kept = [];
+  let changed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i];
+    if (seg === '') continue;
+    const delim = i > 0 ? parts[i - 1] : '';
+    const eqIdx = seg.indexOf('=');
+    const hasEq = eqIdx !== -1;
+    const rawKey = hasEq ? seg.slice(0, eqIdx) : seg;
+    if ((hasEq || !requireEquals) && rawKey && isSecretParamName(rawKey)) {
+      counter.count++;
+      changed = true;
+    } else {
+      if (kept.length > 0) kept.push(delim || '&');
+      kept.push(seg);
+    }
+  }
+  if (!changed) return { value: body, changed: false };
+  return { value: kept.join(''), changed: true };
+}
+
+function scrubUrlFragment(rawHash, counter) {
+  if (!rawHash || rawHash.length <= 1) return { value: rawHash, changed: false };
+  const body = rawHash.slice(1);
+  const qIdx = body.indexOf('?');
+  if (qIdx !== -1) {
+    const pre = body.slice(0, qIdx);
+    const post = body.slice(qIdx + 1);
+    const preRes = scrubUrlParamPairs(pre, counter, { requireEquals: true });
+    const postRes = scrubUrlParamPairs(post, counter, { requireEquals: false });
+    if (!preRes.changed && !postRes.changed) return { value: rawHash, changed: false };
+    const rebuilt = preRes.value + (postRes.value ? `?${postRes.value}` : '');
+    return { value: rebuilt ? `#${rebuilt}` : '', changed: true };
+  }
+  const res = scrubUrlParamPairs(body, counter, { requireEquals: true });
+  if (!res.changed) return { value: rawHash, changed: false };
+  return { value: res.value ? `#${res.value}` : '', changed: true };
+}
+
 export function sanitizeUrl(raw, counter = { count: 0 }) {
   const str = String(raw || '').trim();
   if (!str) return '';
@@ -112,10 +171,17 @@ export function sanitizeUrl(raw, counter = { count: 0 }) {
     counter.count++;
     changed = true;
   }
-  for (const name of [...new Set(parsed.searchParams.keys())]) {
-    if (SECRET_QUERY_PARAMS.has(name.toLowerCase()) || isSecretKey(name)) {
-      parsed.searchParams.delete(name);
-      counter.count++;
+  if (parsed.search && parsed.search.length > 1) {
+    const qRes = scrubUrlParamPairs(parsed.search.slice(1), counter, { requireEquals: false });
+    if (qRes.changed) {
+      parsed.search = qRes.value ? `?${qRes.value}` : '';
+      changed = true;
+    }
+  }
+  if (parsed.hash && parsed.hash.length > 1) {
+    const hRes = scrubUrlFragment(parsed.hash, counter);
+    if (hRes.changed) {
+      parsed.hash = hRes.value;
       changed = true;
     }
   }
@@ -3398,6 +3464,78 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
   }
 
   /**
+   * v3.4.0 — Read-only savings ledger rows including task_type & optional cache_read_tokens /
+   * cache_write_tokens columns for the Prompt-Cache Efficiency & Token-Waste Auditor (src/cache-audit.mjs).
+   * Strictly bounded by `limit` (clamped to 1..250000); oldest-first ordering.
+   */
+  function getLedgerCacheAuditRows({ sinceIso, untilIso, days = 30, limit = 250000 } = {}) {
+    const cap = Math.max(1, Math.min(250000, Math.floor(Number(limit) || 250000)));
+    const nowMs = now();
+    const span = Math.max(1, Math.min(3650, Math.floor(Number(days) || 30)));
+    const effectiveUntilIso =
+      typeof untilIso === 'string' && untilIso.trim() ? untilIso.trim() : nowIso(nowMs);
+    const effectiveSinceIso =
+      typeof sinceIso === 'string' && sinceIso.trim()
+        ? sinceIso.trim()
+        : nowIso(nowMs - span * 86400000);
+
+    const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
+    const selCols = [
+      'workspace',
+      'tier',
+      cols.has('provider') ? 'provider' : "'' AS provider",
+      cols.has('model') ? 'model' : "'' AS model",
+      cols.has('task_type') ? 'task_type' : "'general' AS task_type",
+      cols.has('input_tokens_est') ? 'input_tokens_est' : '0 AS input_tokens_est',
+      cols.has('output_tokens_est') ? 'output_tokens_est' : '0 AS output_tokens_est',
+      cols.has('cache_read_tokens') ? 'cache_read_tokens' : 'NULL AS cache_read_tokens',
+      cols.has('cache_write_tokens') ? 'cache_write_tokens' : 'NULL AS cache_write_tokens',
+      cols.has('actual_cost_usd') ? 'actual_cost_usd' : '0 AS actual_cost_usd',
+      cols.has('estimated_cloud_cost_usd') ? 'estimated_cloud_cost_usd' : '0 AS estimated_cloud_cost_usd',
+      'created_at',
+    ].join(', ');
+
+    const rows = db
+      .prepare(
+        `SELECT ${selCols} FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+         ORDER BY created_at DESC, id DESC LIMIT ?`
+      )
+      .all(effectiveSinceIso, effectiveUntilIso, cap + 1);
+    const truncated = rows.length > cap;
+    return {
+      sinceIso: effectiveSinceIso,
+      untilIso: effectiveUntilIso,
+      nowMs,
+      generatedAt: nowIso(nowMs),
+      truncated,
+      pricing: getBudget(),
+      rows: rows
+        .slice(0, cap)
+        .reverse()
+        .map((r) => ({
+          workspace: r.workspace,
+          tier: r.tier,
+          provider: r.provider,
+          model: r.model,
+          taskType: r.task_type,
+          inputTokens: Number(r.input_tokens_est || 0),
+          outputTokens: Number(r.output_tokens_est || 0),
+          cacheReadTokens:
+            r.cache_read_tokens === null || r.cache_read_tokens === undefined
+              ? undefined
+              : Number(r.cache_read_tokens),
+          cacheWriteTokens:
+            r.cache_write_tokens === null || r.cache_write_tokens === undefined
+              ? undefined
+              : Number(r.cache_write_tokens),
+          actualCostUsd: Number(r.actual_cost_usd || 0),
+          estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+          createdAt: r.created_at,
+        })),
+    };
+  }
+
+  /**
    * v0.8.0 — Formula-safe RFC 4180 CSV export of the savings & spend ledger.
    * `days` omitted / 0 = all time. Rows are oldest-first and capped at 100k.
    */
@@ -4259,6 +4397,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getLedgerCompareRows,
     // v2.6.0
     getLedgerBenchRows,
+    // v3.4.0
+    getLedgerCacheAuditRows,
     exportConfig,
     importConfig,
     // v0.6.0

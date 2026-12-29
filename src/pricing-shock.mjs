@@ -378,11 +378,20 @@ function resolveSafeNowMs(rawNow, days) {
   return Number.isFinite(n) && n >= minNow && n <= MAX_SAFE_DATE_MS ? n : Date.now();
 }
 
+function cleanWhitespaceSafe(value) {
+  const raw = String(value ?? '');
+  if (!/[\r\n\t]/.test(raw)) return cleanSecretSafe(raw);
+  const spaced = cleanSecretSafe(raw.replace(/[\r\n\t]+/g, ' '));
+  const collapsed = cleanSecretSafe(raw);
+  return spaced.replace(/ +/g, '') === collapsed.replace(/ +/g, '') ? spaced : collapsed;
+}
+
 /**
- * Normalize whitespace delimiters -> strip ANSI/C1-CSI/control & scrub secrets/URL credentials BEFORE truncation.
+ * Normalize whitespace delimiters -> strip ANSI/C1-CSI/control/bidi & scrub secrets/URL credentials BEFORE truncation.
  */
 export function sanitizeShockLabel(value, maxLen = SHOCK_MAX_WORKSPACE_LENGTH, fallback = 'default') {
-  const cleaned = cleanSecretSafe(String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim())
+  const cleaned = cleanWhitespaceSafe(value)
+    .trim()
     .slice(0, maxLen)
     .trim();
   return cleaned || fallback;
@@ -1898,18 +1907,15 @@ const fmtRunway = (d) => {
   return `${clamped.toFixed(1)}d`;
 };
 
-const safeText = (s) => cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' '));
+const safeText = (s) => cleanWhitespaceSafe(s);
 const safeMd = (s) =>
   cleanSecretSafe(
-    cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' ')).replace(/([\\|`*_[\]<>])/g, '\\$1')
+    defangUrls(cleanWhitespaceSafe(s).replace(/([\\|`*_[\]<>])/g, '\\$1'))
   );
 const safeMdCode = (s) => {
-  const cleaned = cleanSecretSafe(
-    cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' '))
-      .replace(/`/g, '')
-      .replace(/\|/g, '\\|')
-  );
-  return `\`${cleaned || 'none'}\``;
+  const scrubbed = defangUrls(cleanSecretSafe(cleanWhitespaceSafe(s).replace(/`/g, '')));
+  const escaped = scrubbed.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+  return `\`${escaped || 'none'}\``;
 };
 
 function safeScenarios(report) {
@@ -1938,8 +1944,8 @@ export function sanitizeShockCsvCell(value) {
   if (value === null || value === undefined) return '';
   const raw = String(value).replace(BIDI_OVERRIDE_ISOLATE_RE, '');
   const hadLeadingTabOrCr = /^[\t\r]/.test(raw);
-  const normalized = raw.replace(/^[\t\r\n]+/, '').replace(/[\r\n\t]+/g, ' ');
-  const cleaned = cleanSecretSafe(normalized);
+  const trimmedLead = raw.replace(/^[\t\r\n]+/, '');
+  const cleaned = cleanWhitespaceSafe(trimmedLead);
   const neutralized = hadLeadingTabOrCr || isFormulaLike(cleaned) ? `'${cleaned}` : cleaned;
   return `"${neutralized.replace(/"/g, '""')}"`;
 }

@@ -136,6 +136,7 @@ const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 // eslint-disable-next-line no-control-regex
 const NON_WS_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/g;
+const BIDI_OVERRIDE_ISOLATE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
 
 const stripAnsiAndNonWsControl = (s) => {
   let out = String(s ?? '');
@@ -148,7 +149,7 @@ const stripAnsiAndNonWsControl = (s) => {
     if (next === out) break;
     out = next;
   }
-  return out.replace(NON_WS_CONTROL_RE, '');
+  return out.replace(NON_WS_CONTROL_RE, '').replace(BIDI_OVERRIDE_ISOLATE_RE, '');
 };
 
 const stripAnsiAndControl = (s) => stripAnsiAndNonWsControl(s).replace(CONTROL_CHARS_GLOBAL_RE, '');
@@ -191,6 +192,47 @@ function splitTrailingUrlPunct(token) {
   return { core: token.slice(0, end), trail: token.slice(end) };
 }
 
+function isMalformedSecretParamName(rawKey) {
+  let decodedKey = rawKey;
+  try {
+    decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+  } catch {
+    // Keep raw key on malformed percent-encoding
+  }
+  const normKey = decodedKey.trim().toLowerCase();
+  const rawNormKey = rawKey.trim().toLowerCase();
+  return (
+    MALFORMED_SECRET_QUERY_PARAMS.has(normKey) ||
+    MALFORMED_SECRET_QUERY_PARAMS.has(rawNormKey) ||
+    isSecretKey(decodedKey) ||
+    isSecretKey(rawKey)
+  );
+}
+
+function scrubMalformedParamPairs(body, counter, { requireEquals = false } = {}) {
+  if (!body) return { value: body, changed: false };
+  const parts = body.split(/([&;])/);
+  const kept = [];
+  let changed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i];
+    if (seg === '') continue;
+    const delim = i > 0 ? parts[i - 1] : '';
+    const eqIdx = seg.indexOf('=');
+    const hasEq = eqIdx !== -1;
+    const rawKey = hasEq ? seg.slice(0, eqIdx) : seg;
+    if ((hasEq || !requireEquals) && rawKey && isMalformedSecretParamName(rawKey)) {
+      counter.count += 1;
+      changed = true;
+    } else {
+      if (kept.length > 0) kept.push(delim || '&');
+      kept.push(seg);
+    }
+  }
+  if (!changed) return { value: body, changed: false };
+  return { value: kept.join(''), changed: true };
+}
+
 function scrubMalformedUrlToken(token, counter) {
   const split = splitTrailingUrlPunct(token);
   let core = split.core;
@@ -203,42 +245,43 @@ function scrubMalformedUrlToken(token, counter) {
     changed = true;
   }
 
-  const qIdx = core.indexOf('?');
+  const hashIdx = core.indexOf('#');
+  let beforeHash = hashIdx !== -1 ? core.slice(0, hashIdx) : core;
+  let hashPart = hashIdx !== -1 ? core.slice(hashIdx) : '';
+
+  const qIdx = beforeHash.indexOf('?');
   if (qIdx !== -1) {
-    const prefix = core.slice(0, qIdx);
-    const rest = core.slice(qIdx + 1);
-    const hashIdx = rest.indexOf('#');
-    const query = hashIdx !== -1 ? rest.slice(0, hashIdx) : rest;
-    const hash = hashIdx !== -1 ? rest.slice(hashIdx) : '';
-    const kept = [];
-    let queryChanged = false;
-    for (const seg of query.split('&')) {
-      const eqIdx = seg.indexOf('=');
-      const rawKey = eqIdx === -1 ? seg : seg.slice(0, eqIdx);
-      let decodedKey = rawKey;
-      try {
-        decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
-      } catch {
-        // Keep raw key on malformed percent-encoding
-      }
-      const normKey = decodedKey.trim().toLowerCase();
-      const rawNormKey = rawKey.trim().toLowerCase();
-      if (
-        MALFORMED_SECRET_QUERY_PARAMS.has(normKey) ||
-        MALFORMED_SECRET_QUERY_PARAMS.has(rawNormKey) ||
-        isSecretKey(decodedKey) ||
-        isSecretKey(rawKey)
-      ) {
-        counter.count += 1;
-        queryChanged = true;
-      } else {
-        kept.push(seg);
-      }
-    }
-    if (queryChanged) {
-      core = prefix + (kept.length ? `?${kept.join('&')}` : '') + hash;
+    const prefix = beforeHash.slice(0, qIdx);
+    const query = beforeHash.slice(qIdx + 1);
+    const qRes = scrubMalformedParamPairs(query, counter, { requireEquals: false });
+    if (qRes.changed) {
+      beforeHash = prefix + (qRes.value ? `?${qRes.value}` : '');
       changed = true;
     }
+  }
+
+  if (hashPart && hashPart.length > 1) {
+    const fragBody = hashPart.slice(1);
+    const fqIdx = fragBody.indexOf('?');
+    if (fqIdx !== -1) {
+      const preRes = scrubMalformedParamPairs(fragBody.slice(0, fqIdx), counter, { requireEquals: true });
+      const postRes = scrubMalformedParamPairs(fragBody.slice(fqIdx + 1), counter, { requireEquals: false });
+      if (preRes.changed || postRes.changed) {
+        const rebuilt = preRes.value + (postRes.value ? `?${postRes.value}` : '');
+        hashPart = rebuilt ? `#${rebuilt}` : '';
+        changed = true;
+      }
+    } else {
+      const fRes = scrubMalformedParamPairs(fragBody, counter, { requireEquals: true });
+      if (fRes.changed) {
+        hashPart = fRes.value ? `#${fRes.value}` : '';
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    core = beforeHash + hashPart;
   }
 
   return changed ? core + trail : token;

@@ -182,14 +182,22 @@ function writeFileSecureNoFollow(targetPath, content) {
   const openFlags =
     fs.constants.O_WRONLY |
     fs.constants.O_CREAT |
-    fs.constants.O_TRUNC |
     (fs.constants.O_NOFOLLOW || 0) |
     (fs.constants.O_NONBLOCK || 0);
-  const fd = fs.openSync(targetPath, openFlags, 0o600);
+  let fd;
+  try {
+    fd = fs.openSync(targetPath, openFlags, 0o600);
+  } catch (err) {
+    if (err && err.code === 'ELOOP') {
+      throw new Error('Refusing to write to symlink');
+    }
+    throw new Error(`Unable to open output file for writing (${err?.code || 'ERR'})`);
+  }
   try {
     if (!fs.fstatSync(fd).isFile()) {
       throw new Error('Refusing to write to non-regular file');
     }
+    fs.ftruncateSync(fd, 0);
     try {
       fs.fchmodSync(fd, 0o600);
     } catch {
@@ -199,12 +207,68 @@ function writeFileSecureNoFollow(targetPath, content) {
     let offset = 0;
     while (offset < buf.length) {
       const written = fs.writeSync(fd, buf, offset, buf.length - offset);
-      if (written <= 0) throw new Error(`Short write while writing ${targetPath}`);
+      if (written <= 0) throw new Error('Short write while writing output file');
       offset += written;
     }
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function assertNoSymlinkParent(resolvedPath, label) {
+  let dir = path.dirname(resolvedPath);
+  const existsLstat = (p) => {
+    try {
+      fs.lstatSync(p);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  while (dir && !existsLstat(dir)) {
+    const next = path.dirname(dir);
+    if (next === dir) break;
+    dir = next;
+  }
+  if (!dir) return;
+
+  const isAllowedOsPrefix = (candidateDir, resolvedRealDir) => {
+    const allowedBases = [os.tmpdir(), '/tmp', '/var', process.cwd(), os.homedir()];
+    for (const base of allowedBases) {
+      if (!base) continue;
+      const normBase = path.resolve(base);
+      if (candidateDir === normBase || candidateDir.startsWith(normBase + path.sep)) {
+        try {
+          const realBase = fs.realpathSync(normBase);
+          if (realBase !== normBase && resolvedRealDir === realBase + candidateDir.slice(normBase.length)) {
+            return true;
+          }
+        } catch {
+          // Ignore unresolvable base
+        }
+      }
+    }
+    return false;
+  };
+
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return;
+  }
+  let realDir;
+  try {
+    realDir = fs.realpathSync(dir);
+  } catch {
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to follow symlinked parent directory for ${label}`);
+    }
+    return;
+  }
+  if (realDir === dir) return;
+  if (isAllowedOsPrefix(dir, realDir)) return;
+  throw new Error(`Refusing to follow symlinked parent directory for ${label}`);
 }
 
 function parseArgs(argv) {
@@ -213,31 +277,37 @@ function parseArgs(argv) {
   const command = hasExplicitCommand ? first : 'serve';
   const rest = hasExplicitCommand ? argv.slice(1) : argv;
   const flags = Object.create(null);
+  const duplicateFlags = new Set();
   const positional = [];
+
+  const setFlag = (key, val) => {
+    if (Object.hasOwn(flags, key)) duplicateFlags.add(key);
+    flags[key] = val;
+  };
 
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
     if (token.startsWith('--')) {
       const eqIdx = token.indexOf('=');
       if (eqIdx !== -1) {
-        flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+        setFlag(token.slice(2, eqIdx), token.slice(eqIdx + 1));
       } else {
         const key = token.slice(2);
         const next = rest[i + 1];
         if (next && !next.startsWith('--')) {
-          flags[key] = next;
+          setFlag(key, next);
           i++;
         } else {
-          flags[key] = true;
+          setFlag(key, true);
         }
       }
     } else if (token === '-h') {
-      flags.h = true;
+      setFlag('h', true);
     } else {
       positional.push(token);
     }
   }
-  return { command, flags, positional };
+  return { command, flags, positional, duplicateFlags };
 }
 
 function splitList(val, sep = ',') {
@@ -431,7 +501,7 @@ function printBoardText(board) {
 }
 
 async function main() {
-  const { command, flags, positional } = parseArgs(process.argv.slice(2));
+  const { command, flags, positional, duplicateFlags } = parseArgs(process.argv.slice(2));
   if (command === 'help' || flags.help || flags.h) {
     printHelp();
     return;
@@ -1438,8 +1508,25 @@ async function main() {
     const boolFlags = ['text', 'json', 'csv', 'markdown', 'strict'];
     const allowed = new Set([...valueFlags, ...boolFlags]);
     const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
-    if (unknown.length) throw new Error(`Unknown flag(s) for cache-audit: ${unknown.map((f) => `--${f}`).join(', ')}`);
-    if (positional.length) throw new Error(`Unexpected argument(s) for cache-audit: ${positional.join(' ')}`);
+    if (unknown.length) {
+      throw new Error(
+        `Unknown flag(s) for cache-audit (${unknown.length} unrecognized option(s); run "agentrelay --help" for usage)`
+      );
+    }
+    if (positional.length) {
+      throw new Error(
+        `Unexpected positional argument(s) for cache-audit (${positional.length} argument(s); run "agentrelay --help" for usage)`
+      );
+    }
+    if (duplicateFlags.size > 0) {
+      const dupAllowed = [...duplicateFlags].filter((f) => allowed.has(f));
+      if (dupAllowed.length > 0) {
+        throw new Error(
+          `Duplicate flag(s) for cache-audit: ${dupAllowed.map((f) => `--${f}`).join(', ')} may only be given once`
+        );
+      }
+      throw new Error('Duplicate flag(s) are not allowed for cache-audit');
+    }
     for (const name of valueFlags) {
       if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
         throw new Error(`--${name} must be given a value`);
@@ -1475,7 +1562,9 @@ async function main() {
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
         throw new Error(`--${flagName} must not contain path traversal segments (..)`);
       }
-      return path.resolve(s);
+      const resolved = path.resolve(s);
+      assertNoSymlinkParent(resolved, `--${flagName}`);
+      return resolved;
     };
 
     const htmlPath = flags.html !== undefined ? assertSafeOutputPath(flags.html, 'html') : null;
@@ -1495,7 +1584,16 @@ async function main() {
     };
     const normalizedOpts = normalizeCacheAuditOptions(auditOpts);
     const explicitDbFlag = validatedDbFlag !== undefined;
-    const candidateDbPath = explicitDbFlag ? validatedDbFlag : resolveDbPathNoCreate(undefined);
+    const envDbRaw = process.env.AGENTRELAY_DB;
+    const validatedEnvDb =
+      !explicitDbFlag && normalizedOpts.profile === 'ledger' && envDbRaw !== undefined && String(envDbRaw) !== ''
+        ? assertSafeOutputPath(envDbRaw, 'db', { allowMemory: true })
+        : undefined;
+    const candidateDbPath = explicitDbFlag
+      ? validatedDbFlag
+      : validatedEnvDb !== undefined
+        ? validatedEnvDb
+        : resolveDbPathNoCreate(undefined);
     let hasExistingDb = false;
     if (normalizedOpts.profile === 'ledger' && candidateDbPath && candidateDbPath !== ':memory:') {
       const openFlags =

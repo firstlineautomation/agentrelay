@@ -33,6 +33,8 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { cleanSecretSafe } from './anomalies.mjs';
 import { isFormulaLike } from './csv.mjs';
@@ -242,10 +244,23 @@ function resolveSafeNowMs(rawNow, days) {
 }
 
 /**
- * Normalize whitespace delimiters -> strip ANSI/C1/control & scrub secrets/URL credentials BEFORE truncation.
+ * Normalize whitespace delimiters to spaces for benign text while checking the control-collapsed
+ * form through `cleanSecretSafe()` so tab/newline-split API keys and URL credentials are scrubbed.
+ */
+function cleanWhitespaceSafe(value) {
+  const raw = String(value ?? '');
+  if (!/[\r\n\t]/.test(raw)) return cleanSecretSafe(raw);
+  const spaced = cleanSecretSafe(raw.replace(/[\r\n\t]+/g, ' '));
+  const collapsed = cleanSecretSafe(raw);
+  return spaced.replace(/ +/g, '') === collapsed.replace(/ +/g, '') ? spaced : collapsed;
+}
+
+/**
+ * Normalize whitespace delimiters -> strip ANSI/C1/control/bidi & scrub secrets/URL credentials BEFORE truncation.
  */
 export function sanitizeCacheAuditLabel(value, maxLen = CACHE_AUDIT_MAX_WORKSPACE_LENGTH, fallback = 'default') {
-  const cleaned = cleanSecretSafe(String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim())
+  const cleaned = cleanWhitespaceSafe(value)
+    .trim()
     .slice(0, maxLen)
     .trim();
   return cleaned || fallback;
@@ -1448,6 +1463,62 @@ function readCacheAuditRowsFromSqlite(db, sinceIso, untilIso) {
   }
 }
 
+function assertNoSymlinkParent(resolvedPath, label) {
+  let dir = path.dirname(resolvedPath);
+  const existsLstat = (p) => {
+    try {
+      fs.lstatSync(p);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  while (dir && !existsLstat(dir)) {
+    const next = path.dirname(dir);
+    if (next === dir) break;
+    dir = next;
+  }
+  if (!dir) return;
+
+  const isAllowedOsPrefix = (candidateDir, resolvedRealDir) => {
+    const allowedBases = [os.tmpdir(), '/tmp', '/var', process.cwd(), os.homedir()];
+    for (const base of allowedBases) {
+      if (!base) continue;
+      const normBase = path.resolve(base);
+      if (candidateDir === normBase || candidateDir.startsWith(normBase + path.sep)) {
+        try {
+          const realBase = fs.realpathSync(normBase);
+          if (realBase !== normBase && resolvedRealDir === realBase + candidateDir.slice(normBase.length)) {
+            return true;
+          }
+        } catch {
+          // Ignore unresolvable base
+        }
+      }
+    }
+    return false;
+  };
+
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return;
+  }
+  let realDir;
+  try {
+    realDir = fs.realpathSync(dir);
+  } catch {
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to follow symlinked parent directory for ${label}`);
+    }
+    return;
+  }
+  if (realDir === dir) return;
+  if (isAllowedOsPrefix(dir, realDir)) return;
+  throw new Error(`Refusing to follow symlinked parent directory for ${label}`);
+}
+
 /**
  * Build the v3.4.0 Prompt-Cache Efficiency & Token-Waste Audit report from an AgentRelay hub,
  * raw SQLite DatabaseSync, SQLite file path (opened read-only with O_NOFOLLOW | O_NONBLOCK),
@@ -1478,6 +1549,21 @@ export function buildCacheAuditReport(source, options = {}, { now = () => Date.n
     });
   }
 
+  if (source && typeof source.getLedgerCacheAuditRows === 'function') {
+    const sinceIso = new Date(sinceMs).toISOString();
+    const untilIso = new Date(untilMs).toISOString();
+    const snap = source.getLedgerCacheAuditRows({ sinceIso, untilIso, limit: CACHE_AUDIT_MAX_ROWS });
+    const budget = typeof source.getBudget === 'function' ? source.getBudget() : snap.pricing || null;
+    return computeCacheAudit({
+      ...options,
+      rows: snap.rows,
+      budget,
+      nowMs: opts.untilMs !== null ? nowMs : snap.nowMs ?? nowMs,
+      truncated: snap.truncated,
+      appVersion,
+    });
+  }
+
   if (source && typeof source.getLedgerCompareRows === 'function') {
     const spanDaysFromNow = Math.max(
       opts.days,
@@ -1504,45 +1590,90 @@ export function buildCacheAuditReport(source, options = {}, { now = () => Date.n
 
   if (typeof source === 'string' && source.trim()) {
     const trimmedPath = source.trim();
-    if (trimmedPath !== ':memory:') {
-      if (CACHE_AUDIT_CONTROL_CHARS_RE.test(trimmedPath)) {
-        throw new Error('Database path must be a valid printable file path');
-      }
-      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmedPath)) {
-        throw new Error('Database path must not contain path traversal segments (..)');
-      }
-      const openFlags =
-        fs.constants.O_RDONLY |
-        (fs.constants.O_NOFOLLOW || 0) |
-        (fs.constants.O_NONBLOCK || 0);
-      let fd;
-      try {
-        fd = fs.openSync(trimmedPath, openFlags);
-      } catch (err) {
-        if (err && err.code === 'ENOENT') {
-          throw new Error('Database file not found');
-        }
-        if (err && err.code === 'ELOOP') {
-          throw new Error('Refusing to open symlink as database file');
-        }
-        throw new Error(`Unable to open database file (${err?.code || 'ERR'})`);
-      }
-      try {
-        if (!fs.fstatSync(fd).isFile()) {
-          throw new Error('Refusing to open non-regular file as database');
-        }
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
     const sinceIso = new Date(sinceMs).toISOString();
     const untilIso = new Date(untilMs).toISOString();
-    const db = new DatabaseSync(trimmedPath, { readOnly: true });
+    if (trimmedPath === ':memory:') {
+      const db = new DatabaseSync(':memory:', { readOnly: true });
+      try {
+        const data = readCacheAuditRowsFromSqlite(db, sinceIso, untilIso);
+        return computeCacheAudit({ ...options, ...data, nowMs, appVersion });
+      } finally {
+        db.close();
+      }
+    }
+
+    if (CACHE_AUDIT_CONTROL_CHARS_RE.test(trimmedPath)) {
+      throw new Error('Database path must be a valid printable file path');
+    }
+    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmedPath)) {
+      throw new Error('Database path must not contain path traversal segments (..)');
+    }
+    const resolvedDbPath = path.resolve(trimmedPath);
+    assertNoSymlinkParent(resolvedDbPath, 'database');
+
+    const openFlags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    let fd;
     try {
+      fd = fs.openSync(resolvedDbPath, openFlags);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        throw new Error('Database file not found');
+      }
+      if (err && err.code === 'ELOOP') {
+        throw new Error('Refusing to open symlink as database file');
+      }
+      throw new Error(`Unable to open database file (${err?.code || 'ERR'})`);
+    }
+
+    let db = null;
+    try {
+      const fdStat = fs.fstatSync(fd);
+      if (!fdStat.isFile()) {
+        throw new Error('Refusing to open non-regular file as database');
+      }
+
+      let hasWalSidecar = false;
+      for (const suffix of ['-wal', '-shm']) {
+        try {
+          const st = fs.lstatSync(`${resolvedDbPath}${suffix}`);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            throw new Error('Refusing to open database with unsafe WAL sidecar');
+          }
+          hasWalSidecar = true;
+        } catch (err) {
+          if (err && err.code === 'ENOENT') continue;
+          if (err && /unsafe WAL sidecar/.test(err.message)) throw err;
+        }
+      }
+
+      if (process.platform === 'linux' && !hasWalSidecar) {
+        db = new DatabaseSync(`/proc/self/fd/${fd}`, { readOnly: true });
+      } else {
+        const pre = fs.lstatSync(resolvedDbPath);
+        if (pre.isSymbolicLink() || !pre.isFile() || pre.dev !== fdStat.dev || pre.ino !== fdStat.ino) {
+          throw new Error('Refusing to open database file that changed during validation');
+        }
+        db = new DatabaseSync(resolvedDbPath, { readOnly: true });
+        const post = fs.lstatSync(resolvedDbPath);
+        if (post.isSymbolicLink() || !post.isFile() || post.dev !== fdStat.dev || post.ino !== fdStat.ino) {
+          throw new Error('Refusing to open database file that changed during open');
+        }
+      }
+
       const data = readCacheAuditRowsFromSqlite(db, sinceIso, untilIso);
       return computeCacheAudit({ ...options, ...data, nowMs, appVersion });
     } finally {
-      db.close();
+      if (db) {
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
+      }
+      fs.closeSync(fd);
     }
   }
 
@@ -1569,18 +1700,15 @@ const fmtPct = (n) => `${Math.max(0, Math.min(100, finiteNum(n))).toFixed(1)}%`;
 const fmtRatio = (n) => `${Math.max(0, Math.min(MAX_IO_RATIO, finiteNum(n))).toFixed(1)}:1`;
 const fmtInt = (n) => String(Math.max(0, Math.round(finiteNum(n))));
 
-const safeText = (s) => cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' '));
+const safeText = (s) => cleanWhitespaceSafe(s);
 const safeMd = (s) =>
   cleanSecretSafe(
-    cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' ')).replace(/([\\|`*_[\]<>])/g, '\\$1')
+    defangUrls(cleanWhitespaceSafe(s).replace(/([\\|`*_[\]<>])/g, '\\$1'))
   );
 const safeMdCode = (s) => {
-  const cleaned = cleanSecretSafe(
-    cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' '))
-      .replace(/`/g, '')
-      .replace(/\|/g, '\\|')
-  );
-  return `\`${cleaned || 'none'}\``;
+  const scrubbed = defangUrls(cleanSecretSafe(cleanWhitespaceSafe(s).replace(/`/g, '')));
+  const escaped = scrubbed.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+  return `\`${escaped || 'none'}\``;
 };
 
 function safeBucketList(arr, max = CACHE_AUDIT_MAX_BUCKETS) {
@@ -1604,8 +1732,8 @@ export function sanitizeCacheAuditCsvCell(value) {
   if (value === null || value === undefined) return '';
   const raw = String(value).replace(BIDI_OVERRIDE_ISOLATE_RE, '');
   const hadLeadingTabOrCr = /^[\t\r]/.test(raw);
-  const normalized = raw.replace(/^[\t\r\n]+/, '').replace(/[\r\n\t]+/g, ' ');
-  const cleaned = cleanSecretSafe(normalized);
+  const trimmedLead = raw.replace(/^[\t\r\n]+/, '');
+  const cleaned = cleanWhitespaceSafe(trimmedLead);
   const neutralized = hadLeadingTabOrCr || isFormulaLike(cleaned) ? `'${cleaned}` : cleaned;
   return `"${neutralized.replace(/"/g, '""')}"`;
 }
@@ -1884,7 +2012,7 @@ export const CACHE_AUDIT_HTML_STYLE_HASH = `sha256-${crypto
 
 export const CACHE_AUDIT_HTML_CSP = `default-src 'none'; style-src '${CACHE_AUDIT_HTML_STYLE_HASH}'; img-src 'none'; font-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
 
-export const escCacheAuditHtml = (v) => escHtml(defangUrls(cleanSecretSafe(v)));
+export const escCacheAuditHtml = (v) => escHtml(defangUrls(cleanWhitespaceSafe(v)));
 
 const ALLOWED_HTML_GRADE = Object.assign(Object.create(null), {
   OPTIMAL: 'b-ok',

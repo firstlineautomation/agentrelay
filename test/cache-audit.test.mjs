@@ -35,8 +35,9 @@ import {
 } from '../src/cache-audit.mjs';
 import { cleanSecretSafe } from '../src/anomalies.mjs';
 import { csvCell, isFormulaLike } from '../src/csv.mjs';
-import { APP_VERSION, createHub } from '../src/hub.mjs';
+import { APP_VERSION, createHub, redactSecretValues, sanitizeUrl } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
+import { sanitizeShockCsvCell, sanitizeShockLabel } from '../src/pricing-shock.mjs';
 import { startServer } from '../src/server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -729,8 +730,8 @@ test('v3.4.0 HTTP API: GET /api/cache-audit auth gate, loopback Host guard, stri
     assert.equal(badParam.status, 400);
 
     // 6. Simulated internal failure -> static 500 with zero leak
-    const orig = hub.getLedgerCompareRows;
-    hub.getLedgerCompareRows = () => {
+    const orig = hub.getLedgerCacheAuditRows;
+    hub.getLedgerCacheAuditRows = () => {
       throw new Error('SECRET_INTERNAL_STACK_LEAK_555');
     };
     try {
@@ -739,7 +740,7 @@ test('v3.4.0 HTTP API: GET /api/cache-audit auth gate, loopback Host guard, stri
       assert.deepEqual(JSON.parse(errRes.body), { error: 'internal cache-audit error' });
       assert.ok(!errRes.body.includes('SECRET_INTERNAL_STACK_LEAK_555'));
     } finally {
-      hub.getLedgerCompareRows = orig;
+      hub.getLedgerCacheAuditRows = orig;
     }
   });
 });
@@ -1218,4 +1219,508 @@ test('v3.4.0 release: version 3.4.0 everywhere, zero runtime & dev dependencies,
   const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
   assert.match(changelog, /## \[3\.4\.0\]/);
   assert.ok(changelog.indexOf('[3.4.0]') < changelog.indexOf('[3.3.0]'));
+});
+
+/* ========================================================================= */
+/* 10. v3.4.0 Security Audit Regression Tests (All 9 Findings)               */
+/* ========================================================================= */
+
+test('v3.4.0 security #1 (HIGH): tab/newline-split API keys & URL creds scrubbed across all 5 renderers & pricing-shock', () => {
+  const splitKey = 'sk-ant-\napi03-TABNEWLINESECRET9988';
+  const crlfKey = 'sk-ant-\r\n\tapi03-CRLFSECRET7766';
+  const splitUrl = 'https://admin:Secret\tPass11@api.example.com/v1';
+  const splitUrlNl = 'https://admin:Secret\nPass22@api.example.com/v1?ok=1;api_key=SPLIT\tKEY99';
+  const splitBearer = 'Bearer\tBEARERSECRET998877';
+
+  // Direct label & CSV helpers
+  assert.ok(!sanitizeCacheAuditLabel(splitKey).includes('TABNEWLINESECRET9988'));
+  assert.ok(!sanitizeCacheAuditLabel(crlfKey).includes('CRLFSECRET7766'));
+  assert.ok(!sanitizeCacheAuditLabel(splitUrl).includes('Secret'));
+  assert.ok(!sanitizeCacheAuditLabel(splitUrl).includes('Pass11'));
+  assert.ok(!sanitizeCacheAuditLabel(splitBearer).includes('BEARERSECRET998877'));
+  assert.equal(sanitizeCacheAuditLabel('  hello\tworld  '), 'hello world');
+  assert.equal(sanitizeCacheAuditLabel('line1\nline2'), 'line1 line2');
+
+  assert.ok(!sanitizeCacheAuditCsvCell(splitKey).includes('TABNEWLINESECRET9988'));
+  assert.ok(!sanitizeCacheAuditCsvCell(splitUrl).includes('Pass11'));
+  assert.equal(sanitizeCacheAuditCsvCell('hello\tworld'), '"hello world"');
+
+  // Pricing-shock parity check
+  assert.ok(!sanitizeShockLabel(splitKey).includes('TABNEWLINESECRET9988'));
+  assert.ok(!sanitizeShockLabel(splitUrl).includes('Pass11'));
+  assert.ok(!sanitizeShockCsvCell(splitKey).includes('TABNEWLINESECRET9988'));
+  assert.ok(!sanitizeShockCsvCell(splitUrl).includes('Pass11'));
+  assert.equal(sanitizeShockLabel('  hello\tworld  '), 'hello world');
+
+  // Pass raw unsanitized report straight into all 5 renderers to test renderer-layer defense-in-depth
+  const rawReport = {
+    format: CACHE_AUDIT_FORMAT,
+    schemaVersion: 1,
+    generatedAt: new Date(NOW).toISOString(),
+    appVersion: '3.4.0',
+    days: 30,
+    profile: 'ledger',
+    workspace: splitKey,
+    targetHitRatePct: 65,
+    summary: { grade: 'WASTEFUL', efficiencyScore: 20, reconciliationOk: true },
+    breakdowns: {
+      workspaces: [
+        {
+          workspace: splitUrl,
+          requests: 2,
+          paidRequests: 2,
+          bloatRequests: 1,
+          inputTokens: 20_000,
+          outputTokens: 500,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cacheHitRatePct: 0,
+          avgInputToOutputRatio: 40,
+          actualSpendUsd: 0.5,
+          estimatedCacheSavingsUsd: 0,
+          recoverableWasteUsd: 0.3,
+          wasteSharePct: 60,
+        },
+      ],
+      models: [
+        {
+          model: `${crlfKey} ${splitUrlNl}`,
+          requests: 2,
+          paidRequests: 2,
+          bloatRequests: 1,
+          inputTokens: 20_000,
+          outputTokens: 500,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cacheHitRatePct: 0,
+          avgInputToOutputRatio: 40,
+          actualSpendUsd: 0.5,
+          estimatedCacheSavingsUsd: 0,
+          recoverableWasteUsd: 0.3,
+          wasteSharePct: 60,
+        },
+      ],
+      providers: [],
+    },
+    recommendations: [
+      {
+        id: 'REC1',
+        priority: 'HIGH',
+        title: `Check ${splitKey}`,
+        action: `Rotate ${splitUrl} and ${splitBearer}`,
+        estimatedMonthlySavingsUsd: 10,
+      },
+    ],
+  };
+
+  const outputs = [
+    ['text', formatCacheAuditText(rawReport)],
+    ['json', formatCacheAuditJson(rawReport)],
+    ['md', formatCacheAuditMarkdown(rawReport)],
+    ['csv', formatCacheAuditCsv(rawReport)],
+    ['html', formatCacheAuditHtml(rawReport)],
+  ];
+  for (const [name, out] of outputs) {
+    assert.ok(!out.includes('TABNEWLINESECRET9988'), `${name} scrubbed newline-split sk-ant key`);
+    assert.ok(!out.includes('CRLFSECRET7766'), `${name} scrubbed CRLF+tab-split sk-ant key`);
+    assert.ok(!out.includes('Pass11'), `${name} scrubbed tab-split URL password`);
+    assert.ok(!out.includes('Pass22'), `${name} scrubbed newline-split URL password`);
+    assert.ok(!out.includes('KEY99'), `${name} scrubbed tab-split query api_key`);
+    assert.ok(!out.includes('BEARERSECRET998877'), `${name} scrubbed tab-split Bearer token`);
+  }
+});
+
+test('v3.4.0 security #2 (HIGH): sanitizeUrl & scrubMalformedUrlToken strip ;api_key= and #access_token= fragments', () => {
+  const semiUrl = 'https://api.example.com/v1?model=qwen;api_key=MYKEY999';
+  const cleanedSemi = sanitizeUrl(semiUrl);
+  assert.ok(!cleanedSemi.includes('MYKEY999'), `semi query scrubbed: ${cleanedSemi}`);
+  assert.equal(cleanedSemi, 'https://api.example.com/v1?model=qwen');
+
+  const fragUrl = 'https://api.example.com/v1#access_token=FRAGTOK123&api_key=FRAGKEY456';
+  const cleanedFrag = sanitizeUrl(fragUrl);
+  assert.ok(!cleanedFrag.includes('FRAGTOK123'), `fragment access_token scrubbed: ${cleanedFrag}`);
+  assert.ok(!cleanedFrag.includes('FRAGKEY456'), `fragment api_key scrubbed: ${cleanedFrag}`);
+  assert.equal(cleanedFrag, 'https://api.example.com/v1');
+
+  const fragMixed = 'https://api.example.com/v1#state=ok;access_token=FRAGSEMI789&foo=bar';
+  const cleanedFragMixed = sanitizeUrl(fragMixed);
+  assert.ok(!cleanedFragMixed.includes('FRAGSEMI789'));
+  assert.equal(cleanedFragMixed, 'https://api.example.com/v1#state=ok&foo=bar');
+
+  const spaFrag = 'https://api.example.com/#/cb?access_token=SPATOK321&ok=1';
+  const cleanedSpa = sanitizeUrl(spaFrag);
+  assert.ok(!cleanedSpa.includes('SPATOK321'));
+  assert.equal(cleanedSpa, 'https://api.example.com/#/cb?ok=1');
+
+  // Benign fragment round-trips byte-for-byte
+  const cleanAnchor = 'https://docs.example.com/guide?tab=cli#section-overview';
+  assert.equal(sanitizeUrl(cleanAnchor), cleanAnchor);
+  assert.equal(cleanSecretSafe(cleanAnchor), cleanAnchor);
+
+  // Malformed URLs (invalid port :99999) with ;api_key= and #access_token=
+  const malSemi = 'see https://api.example.com:99999/v1?ok=1;api_key=MALFORMEDSEMI888';
+  const malFrag = 'see https://api.example.com:99999/v1#access_token=MALFRAG111;api_key=MALFRAG222';
+  assert.ok(!cleanSecretSafe(malSemi).includes('MALFORMEDSEMI888'));
+  assert.ok(!cleanSecretSafe(malFrag).includes('MALFRAG111'));
+  assert.ok(!cleanSecretSafe(malFrag).includes('MALFRAG222'));
+});
+
+test('v3.4.0 security #3 (MEDIUM): safeMdCode escapes \\ before | to prevent \\| GFM table column breakout', () => {
+  const md = formatCacheAuditMarkdown({
+    format: CACHE_AUDIT_FORMAT,
+    profile: 'ledger',
+    workspace: 'ws\\|breakout',
+    targetHitRatePct: 65,
+    summary: { grade: 'OPTIMAL', efficiencyScore: 95, reconciliationOk: true },
+    breakdowns: {
+      workspaces: [
+        {
+          workspace: 'ws\\|breakout|extra',
+          requests: 1,
+          bloatRequests: 0,
+          cacheHitRatePct: 80,
+          avgInputToOutputRatio: 5,
+          actualSpendUsd: 0.1,
+          estimatedCacheSavingsUsd: 0.05,
+          recoverableWasteUsd: 0,
+          wasteSharePct: 0,
+        },
+      ],
+      models: [
+        {
+          model: 'claude\\|col2\\|col3`tick`',
+          requests: 1,
+          bloatRequests: 0,
+          cacheHitRatePct: 80,
+          avgInputToOutputRatio: 5,
+          actualSpendUsd: 0.1,
+          estimatedCacheSavingsUsd: 0.05,
+          recoverableWasteUsd: 0,
+        },
+      ],
+    },
+    recommendations: [],
+  });
+
+  // Backslash escaped BEFORE pipe -> produces \\\| so GFM keeps it in a single table cell
+  assert.ok(md.includes('`claude\\\\\\|col2\\\\\\|col3tick`'), `expected \\\\\\| escape in: ${md}`);
+  for (const line of md.split('\n').filter((l) => l.startsWith('| `'))) {
+    // Strip escaped backslashes (\\) first, then escaped pipes (\|): remaining pipes must be exact 8 table delimiters
+    const gfmPipes = line.replace(/\\\\/g, '').replace(/\\\|/g, '').match(/\|/g) || [];
+    assert.equal(gfmPipes.length, 8, `GFM model table row has exact 8 unescaped pipes: ${line}`);
+  }
+  for (const line of md.split('\n').filter((l) => l.startsWith('| **'))) {
+    const gfmPipes = line.replace(/\\\\/g, '').replace(/\\\|/g, '').match(/\|/g) || [];
+    assert.equal(gfmPipes.length, 9, `GFM workspace table row has exact 9 unescaped pipes: ${line}`);
+  }
+});
+
+test('v3.4.0 security #4 (MEDIUM): CLI cache-audit hides raw unknown/positional tokens & writeFileSecureNoFollow truncates after fstat without echoing path', () => {
+  // 1. Unknown flag & positional arg never echo raw secrets/sentinels
+  const unkRes = runCli(['cache-audit', '--sk-ant-api03-CLIUNKNOWNSECRET99']);
+  assert.equal(unkRes.status, 1);
+  assert.ok(!unkRes.stderr.includes('CLIUNKNOWNSECRET99'), 'unknown flag error must not echo raw token');
+
+  const posRes = runCli(['cache-audit', 'https://u:PosSecret88@evil.example/v1']);
+  assert.equal(posRes.status, 1);
+  assert.ok(!posRes.stderr.includes('PosSecret88'), 'unexpected positional error must not echo raw token');
+
+  // 2. Static & functional audit of writeFileSecureNoFollow
+  const cliSrc = fs.readFileSync(CLI_PATH, 'utf8');
+  const fnStart = cliSrc.indexOf('function writeFileSecureNoFollow(');
+  const fnEnd = cliSrc.indexOf('\nfunction ', fnStart + 1);
+  const fnBody = cliSrc.slice(fnStart, fnEnd);
+  assert.ok(!fnBody.includes('O_TRUNC'), 'O_TRUNC removed from openFlags');
+  assert.ok(
+    fnBody.indexOf('fstatSync(fd).isFile()') < fnBody.indexOf('ftruncateSync(fd, 0)'),
+    'ftruncateSync runs AFTER fstatSync(fd).isFile()'
+  );
+  assert.ok(!fnBody.includes('Short write while writing ${targetPath}'), 'short-write error omits raw path');
+
+  // Functional: symlink output error does not echo raw path; /dev/null rejected cleanly
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v340-sec4-'));
+  try {
+    const target = path.join(dir, 'real-SECRET_TARGET_44.html');
+    fs.writeFileSync(target, 'UNTOUCHED', 'utf8');
+    const sym = path.join(dir, 'sym-SECRET_LINK_44.html');
+    fs.symlinkSync(target, sym);
+
+    const symRes = runCli(['cache-audit', '--profile', 'optimized', '--html', sym]);
+    assert.equal(symRes.status, 1);
+    assert.match(symRes.stderr, /Refusing to write to symlink/);
+    assert.ok(!symRes.stderr.includes('SECRET_LINK_44'), 'symlink error does not echo raw path');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'UNTOUCHED');
+
+    if (process.platform !== 'win32' && fs.existsSync('/dev/null')) {
+      const devNullRes = runCli(['cache-audit', '--profile', 'optimized', '--out', '/dev/null']);
+      assert.equal(devNullRes.status, 1);
+      assert.match(devNullRes.stderr, /non-regular file/i);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.4.0 security #5 (MEDIUM): AGENTRELAY_DB traversal, ancestor symlink parent rejection & TOCTOU-hardened SQLite open', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v340-sec5-'));
+  try {
+    // 1. AGENTRELAY_DB traversal & control chars rejected
+    const envTrav = runCli(['cache-audit'], { env: { AGENTRELAY_DB: '../escape-ENVSENTINEL77.db' } });
+    assert.equal(envTrav.status, 1, 'AGENTRELAY_DB traversal rejected');
+    assert.ok(!envTrav.stderr.includes('ENVSENTINEL77'), 'AGENTRELAY_DB error does not echo raw path');
+
+    const envCtrl = runCli(['cache-audit'], { env: { AGENTRELAY_DB: `${dir}/bad\u009b31m.db` } });
+    assert.equal(envCtrl.status, 1, 'AGENTRELAY_DB C1 control chars rejected');
+
+    // 2. Ancestor directory symlink rejected on --db, --out, --html, AGENTRELAY_DB, and buildCacheAuditReport
+    const realSub = path.join(dir, 'real-sub');
+    fs.mkdirSync(realSub);
+    const dbFile = path.join(realSub, 'ledger.db');
+    const hub = createHub({ dbPath: dbFile });
+    hub.logSavings({
+      workspace: 'wal-ws',
+      tier: 'cloud',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4',
+      inputTokensEst: 10000,
+      outputTokensEst: 1000,
+      actualCostUsd: 0.05,
+      estimatedCloudCostUsd: 0.05,
+    });
+    // Also test live WAL database open while hub is still open!
+    const liveWalRep = buildCacheAuditReport(dbFile, { days: 30 });
+    assert.equal(liveWalRep.summary.totalRequests, 1, 'live WAL SQLite DB opens cleanly');
+    hub.close();
+
+    const symDir = path.join(dir, 'sym-parent-SENTINEL55');
+    fs.symlinkSync(realSub, symDir);
+
+    const symParentDb = path.join(symDir, 'ledger.db');
+    const cliSymParentDb = runCli(['cache-audit', '--db', symParentDb]);
+    assert.equal(cliSymParentDb.status, 1, 'rejects symlinked parent directory on --db');
+    assert.match(cliSymParentDb.stderr, /symlinked parent directory/i);
+    assert.ok(!cliSymParentDb.stderr.includes('SENTINEL55'));
+
+    const cliSymParentEnv = runCli(['cache-audit'], { env: { AGENTRELAY_DB: symParentDb } });
+    assert.equal(cliSymParentEnv.status, 1, 'rejects symlinked parent directory on AGENTRELAY_DB');
+
+    const cliSymParentOut = runCli(['cache-audit', '--profile', 'optimized', '--out', path.join(symDir, 'out.json')]);
+    assert.equal(cliSymParentOut.status, 1, 'rejects symlinked parent directory on --out');
+
+    const cliSymParentHtml = runCli(['cache-audit', '--profile', 'optimized', '--html', path.join(symDir, 'out.html')]);
+    assert.equal(cliSymParentHtml.status, 1, 'rejects symlinked parent directory on --html');
+
+    assert.throws(() => buildCacheAuditReport(symParentDb), /symlinked parent directory/i);
+
+    // 3. Dangling symlink parent also rejected
+    const danglingDir = path.join(dir, 'dangling-symdir');
+    fs.symlinkSync(path.join(dir, 'nonexistent-target'), danglingDir);
+    const cliDangling = runCli(['cache-audit', '--profile', 'optimized', '--out', path.join(danglingDir, 'out.json')]);
+    assert.equal(cliDangling.status, 1, 'rejects dangling symlink parent directory');
+
+    // 4. Static verification of Linux /proc/self/fd/ TOCTOU protection in src/cache-audit.mjs
+    const auditSrc = fs.readFileSync(path.join(ROOT, 'src', 'cache-audit.mjs'), 'utf8');
+    assert.ok(auditSrc.includes('/proc/self/fd/${fd}'), 'uses /proc/self/fd/${fd} on Linux to eliminate TOCTOU');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.4.0 security #6 (LOW): Trojan Source bidi stripped in cleanSecretSafe & \\u206a-\\u206f neutralized in CSV', () => {
+  // Bidi override/isolate chars stripped inside cleanSecretSafe (including bidi-split secrets)
+  const bidiText = 'safe\u202eevil\u2066iso\u2069';
+  const cleaned = cleanSecretSafe(bidiText);
+  assert.equal(cleaned, 'safeeviliso');
+  assert.doesNotMatch(cleaned, /[\u202a-\u202e\u2066-\u2069]/);
+
+  const bidiSplitSecret = 'sk-ant-\u202eapi03-BIDISECRET123456';
+  assert.ok(!cleanSecretSafe(bidiSplitSecret).includes('BIDISECRET123456'));
+
+  const rep = computeCacheAudit({
+    rows: [
+      {
+        workspace: 'ws\u202erev\u2066iso\u2069',
+        tier: 'cloud',
+        provider: 'anthropic',
+        model: 'm\u202dmodel',
+        inputTokens: 10_000,
+        outputTokens: 500,
+        cacheReadTokens: 0,
+        actualCostUsd: 0.08,
+        createdAt: NOW - HOUR,
+      },
+    ],
+    days: 30,
+    nowMs: NOW,
+  });
+  for (const [name, out] of [
+    ['text', formatCacheAuditText(rep)],
+    ['json', formatCacheAuditJson(rep)],
+    ['md', formatCacheAuditMarkdown(rep)],
+    ['csv', formatCacheAuditCsv(rep)],
+    ['html', formatCacheAuditHtml(rep)],
+  ]) {
+    assert.doesNotMatch(out, /[\u202a-\u202e\u2066-\u2069]/, `${name} contains zero bidi override/isolate chars`);
+  }
+
+  // \u206a-\u206f format chars cannot bypass CSV formula neutralization
+  for (const cp of [0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f]) {
+    const ch = String.fromCharCode(cp);
+    const payload = `${ch}=CMD("calc")`;
+    assert.equal(isFormulaLike(payload), true, `isFormulaLike catches U+${cp.toString(16)}`);
+    assert.ok(csvCell(payload).startsWith('"\''), `csvCell neutralizes U+${cp.toString(16)}=CMD`);
+    assert.ok(sanitizeCacheAuditCsvCell(payload).startsWith('"\''), `sanitizeCacheAuditCsvCell neutralizes U+${cp.toString(16)}=CMD`);
+  }
+});
+
+test('v3.4.0 security #7 (LOW): duplicate CLI flags rejected in cache-audit (HTTP parity)', () => {
+  const dupCases = [
+    ['cache-audit', '--profile', 'optimized', '--days', '7', '--days', '14'],
+    ['cache-audit', '--profile', 'optimized', '--days=7', '--days=14'],
+    ['cache-audit', '--profile', 'optimized', '--profile', 'cache-bleed'],
+    ['cache-audit', '--profile', 'optimized', '--json', '--json'],
+    ['cache-audit', '--profile', 'optimized', '--strict', '--strict'],
+  ];
+  for (const args of dupCases) {
+    const res = runCli(args);
+    assert.equal(res.status, 1, `duplicate flags rejected: ${args.join(' ')}`);
+    assert.match(res.stderr, /Duplicate flag/i);
+  }
+});
+
+test('v3.4.0 security #8 (LOW): hub.getLedgerCacheAuditRows() gives HTTP GET /api/cache-audit 100% parity with CLI --db', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v340-parity-'));
+  try {
+    const dbFile = path.join(dir, 'parity.db');
+    const setupHub = createHub({ dbPath: dbFile });
+    setupHub.logSavings({
+      workspace: 'alpha',
+      tier: 'cloud',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4',
+      taskType: 'routine',
+      inputTokensEst: 10_000,
+      outputTokensEst: 1_000,
+      actualCostUsd: 0.04,
+      estimatedCloudCostUsd: 0.04,
+    });
+    setupHub.logSavings({
+      workspace: 'alpha',
+      tier: 'cloud',
+      provider: 'anthropic',
+      model: 'claude-opus-4',
+      taskType: 'summarize',
+      inputTokensEst: 20_000,
+      outputTokensEst: 500,
+      actualCostUsd: 0.25,
+      estimatedCloudCostUsd: 0.25,
+    });
+    setupHub.close();
+
+    // Add optional cache telemetry columns and populate them
+    const rw = new DatabaseSync(dbFile);
+    rw.exec('ALTER TABLE savings_ledger ADD COLUMN cache_read_tokens INTEGER DEFAULT 0;');
+    rw.exec('ALTER TABLE savings_ledger ADD COLUMN cache_write_tokens INTEGER DEFAULT 0;');
+    rw.exec("UPDATE savings_ledger SET cache_read_tokens = 8000, cache_write_tokens = 400 WHERE model = 'claude-sonnet-4';");
+    rw.exec("UPDATE savings_ledger SET cache_read_tokens = 1000, cache_write_tokens = 900 WHERE model = 'claude-opus-4';");
+    rw.close();
+
+    const hub = createHub({ dbPath: dbFile });
+    const srv = await startServer({ hub, host: '127.0.0.1', port: 0, password: '' });
+    try {
+      const snap = hub.getLedgerCacheAuditRows({
+        sinceIso: new Date(Date.now() - 30 * DAY).toISOString(),
+        untilIso: new Date(Date.now() + 60_000).toISOString(),
+        limit: 100,
+      });
+      assert.equal(snap.rows.length, 2);
+      assert.equal(snap.rows[0].taskType, 'routine');
+      assert.equal(snap.rows[0].cacheReadTokens, 8000);
+      assert.equal(snap.rows[0].cacheWriteTokens, 400);
+      assert.equal(snap.rows[1].taskType, 'summarize');
+      assert.equal(snap.rows[1].cacheReadTokens, 1000);
+      assert.equal(snap.rows[1].cacheWriteTokens, 900);
+
+      const port = Number(new URL(srv.url).port);
+      const httpRes = await rawHttpGet({ port, path: '/api/cache-audit?profile=ledger&days=30' });
+      assert.equal(httpRes.status, 200);
+      const httpBody = JSON.parse(httpRes.body);
+      const dbRep = buildCacheAuditReport(dbFile, { days: 30, appVersion: APP_VERSION });
+
+      assert.equal(httpBody.summary.telemetryMode, 'explicit');
+      assert.equal(httpBody.summary.cacheReadTokens, dbRep.summary.cacheReadTokens);
+      assert.equal(httpBody.summary.cacheWriteTokens, dbRep.summary.cacheWriteTokens);
+      assert.equal(httpBody.summary.effectiveCacheHitRatePct, dbRep.summary.effectiveCacheHitRatePct);
+      assert.equal(httpBody.summary.bloatRoutingWasteCents, dbRep.summary.bloatRoutingWasteCents);
+      assert.equal(httpBody.summary.recoverableWasteCents, dbRep.summary.recoverableWasteCents);
+      assert.equal(httpBody.summary.efficiencyScore, dbRep.summary.efficiencyScore);
+      assert.equal(httpBody.summary.grade, dbRep.summary.grade);
+    } finally {
+      await srv.close();
+      hub.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.4.0 security #9 (INFO): safeMd defangs bare URLs & SECRET_VALUE_RE covers expanded credential prefixes', () => {
+  // 1. Bare URLs defanged in Markdown output
+  const md = formatCacheAuditMarkdown({
+    format: CACHE_AUDIT_FORMAT,
+    profile: 'ledger',
+    workspace: 'visit https://evil.example/phish',
+    targetHitRatePct: 65,
+    summary: { grade: 'DRIFTING', efficiencyScore: 55, reconciliationOk: true },
+    breakdowns: {
+      workspaces: [
+        {
+          workspace: 'http://attacker.test/click',
+          requests: 1,
+          bloatRequests: 0,
+          cacheHitRatePct: 20,
+          avgInputToOutputRatio: 5,
+          actualSpendUsd: 0.2,
+          estimatedCacheSavingsUsd: 0,
+          recoverableWasteUsd: 0.1,
+          wasteSharePct: 50,
+        },
+      ],
+      models: [],
+    },
+    recommendations: [
+      {
+        id: 'URLREC',
+        priority: 'MEDIUM',
+        title: 'Inspect https://phish.example/login',
+        action: 'Do not auto-link http://bad.example/hook',
+        estimatedMonthlySavingsUsd: 5,
+      },
+    ],
+  });
+  assert.doesNotMatch(md, /https?:\/\//i, 'Markdown defangs bare http(s):// URLs');
+  assert.ok(md.includes('http[:]//attacker.test/click'));
+  assert.ok(md.includes('https[:]//phish.example/login'));
+
+  // 2. Expanded credential prefixes scrubbed cleanly
+  const tokens = [
+    'gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234',
+    'ghu_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234',
+    'ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234',
+    'ghr_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234',
+    'xapp-1-A0123456789-9999999999-abcdef123456',
+    'sk_live_TESTSTRIPEKEY1234567890',
+    'rk_live_TESTRESTRICTED123456789',
+    'glpat-ABCDEFGHIJKLMNOPQRST',
+    'hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234',
+  ];
+  for (const tok of tokens) {
+    const out1 = redactSecretValues(`prefix ${tok} suffix`);
+    const out2 = cleanSecretSafe(`prefix ${tok} suffix`);
+    assert.equal(out1, 'prefix [REDACTED] suffix', `redactSecretValues scrubbed ${tok.slice(0, 8)}...`);
+    assert.equal(out2, 'prefix [REDACTED] suffix', `cleanSecretSafe scrubbed ${tok.slice(0, 8)}...`);
+  }
+  // Benign strings must not false-positive
+  assert.equal(cleanSecretSafe('my_hf_model_v2'), 'my_hf_model_v2');
+  assert.equal(cleanSecretSafe('claude-sonnet-4'), 'claude-sonnet-4');
 });
