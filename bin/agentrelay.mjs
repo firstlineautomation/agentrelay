@@ -117,6 +117,16 @@ import {
   isValidPolicyHost,
   normalizePolicyCheckOptions,
 } from '../src/policy-check.mjs';
+import {
+  buildChargebackReport,
+  computeChargeback,
+  formatChargebackCsv,
+  formatChargebackHtml,
+  formatChargebackJson,
+  formatChargebackMarkdown,
+  formatChargebackText,
+  normalizeChargebackOptions,
+} from '../src/chargeback.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -266,6 +276,10 @@ Usage:
   agentrelay policy-check [--config <path> | --preset strict-finops|balanced-team|permissive-dev | --source db]
                           [--text | --json | --markdown] [--html <path> | --out file] [--strict] [--host <h>] [--db <path>]
                           (v3.1.0 Policy-as-Code FinOps compliance & CI gate validator: 8 rules, 0-100 score, airgapped SVG HTML report; --strict exits 2 on NON_COMPLIANT)
+  agentrelay chargeback [--days 30] [--profile ledger|agency-multi-client|enterprise-depts|solo-founder] [--workspace <w>]
+                        [--overhead-usd <usd>] [--allocation-basis spend|requests|tokens] [--markup-pct <0..100>]
+                        [--text | --json | --csv | --markdown] [--html <path> | --out file] [--strict] [--db <path>]
+                        (v3.2.0 Multi-Workspace AI FinOps chargeback & penny-reconciled cost allocation + formula-safe CSV & airgapped SVG HTML statement; --strict exits 2 if $0 billable or unreconciled)
   agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]
                    (security & routing policy posture audit: 10 checks, 0-100 score, A-F grade; read-only, no network;
                     --strict exits 2 on any FAIL; dashboard auth read from AGENTRELAY_PASSWORD)
@@ -1107,6 +1121,104 @@ async function main() {
       }
     }
     if (flags.strict && report.verdict === 'NON_COMPLIANT') process.exitCode = 2;
+    return;
+  }
+
+  // v3.2.0 — Multi-Workspace / Department AI Cost Attribution & FinOps Chargeback Engine.
+  // Dispatched BEFORE createHub() so invalid flags, synthetic profiles, missing explicit --db, and
+  // chmod 444 read-only SQLite files never create or write to a database file.
+  if (command === 'chargeback') {
+    const valueFlags = [
+      'days',
+      'profile',
+      'workspace',
+      'overhead-usd',
+      'allocation-basis',
+      'markup-pct',
+      'html',
+      'out',
+      'db',
+    ];
+    const boolFlags = ['text', 'json', 'csv', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for chargeback: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for chargeback: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['text', 'json', 'csv', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --text, --json, --csv or --markdown');
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const cbOpts = {
+      days: flags.days,
+      profile: flags.profile,
+      workspace: flags.workspace,
+      overheadUsd: flags['overhead-usd'],
+      allocationBasis: flags['allocation-basis'],
+      markupPct: flags['markup-pct'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeChargebackOptions(cbOpts);
+    const explicitDbFlag = typeof flags.db === 'string' && flags.db.trim().length > 0;
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    if (normalizedOpts.profile === 'ledger' && explicitDbFlag && candidateDbPath !== ':memory:' && !hasExistingDb) {
+      throw new Error(`Database file not found: ${candidateDbPath}`);
+    }
+
+    let report;
+    if (normalizedOpts.profile !== 'ledger') {
+      report = buildChargebackReport(null, cbOpts);
+    } else if (hasExistingDb) {
+      report = buildChargebackReport(candidateDbPath, cbOpts);
+    } else {
+      report = computeChargeback({ ...normalizedOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    const renderStructured = () =>
+      flags.json
+        ? formatChargebackJson(report)
+        : flags.csv
+          ? formatChargebackCsv(report)
+          : flags.markdown
+            ? formatChargebackMarkdown(report)
+            : formatChargebackText(report);
+
+    if (typeof flags.html === 'string' && flags.html.trim()) {
+      const htmlPath = path.resolve(flags.html.trim());
+      const htmlDoc = formatChargebackHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (formats.length === 0) {
+        console.log(
+          `Wrote ${htmlPath} (${report.totals.totalCostCenters} cost centers, billable $${report.totals.billableUsd.toFixed(2)}, ${report.reconciliation.ok ? 'penny-reconciled' : 'unreconciled'}, 0 external URLs)`
+        );
+      } else {
+        process.stdout.write(renderStructured());
+      }
+    } else {
+      const output = renderStructured();
+      if (typeof flags.out === 'string' && flags.out.trim()) {
+        const outPath = path.resolve(flags.out.trim());
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (${report.totals.totalCostCenters} cost centers, billable $${report.totals.billableUsd.toFixed(2)}, ${report.reconciliation.ok ? 'penny-reconciled' : 'unreconciled'})`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && (report.totals.billableCents === 0 || !report.reconciliation.ok)) {
+      process.exitCode = 2;
+    }
     return;
   }
 

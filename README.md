@@ -22,6 +22,18 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v3.2.0
+
+**Multi-Workspace / Department AI Cost Attribution & FinOps Chargeback Engine + Formula-Safe CSV & Airgapped Dark-Mode SVG HTML Statement.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **Multi-Workspace / Department AI FinOps Chargeback Engine** (`src/chargeback.mjs`). Pure, zero-dependency, read-only cost-attribution engine allocating real SQLite ledger spend (`{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, `1..90` days) or deterministic synthetic profiles (`agency-multi-client`, `enterprise-depts`, `solo-founder`) across cost centers / workspaces:
+  - **Exact Integer-Cent / Largest-Remainder Penny Reconciliation:** guarantees `sum(allocatedOverheadCents) === sharedOverheadCents` and `sum(billableCents) === totals.billableCents` to the exact penny (`$0.00` delta, even on odd splits like `$10.00 / 3`).
+  - **Shared Overhead & Agency Pass-Through Margin:** allocates configurable `--overhead-usd` (`0..1,000,000` USD) proportionally by `--allocation-basis spend|requests|tokens`, plus optional `--markup-pct` (`0..100`%) agency/managed-service margin, reporting per-workspace direct Tier 1/2/3 spend, allocated overhead, margin, **Total Billable Chargeback (USD)**, avoided cloud spend, net ROI %, and dominant model/tier (capped at top `50` with `costCentersTruncated` while preserving exact `totals`).
+  - **Renderers:** Text, JSON, **formula-injection safe CSV** (prefixes cells starting with `=`, `+`, `-`, `@`, `\t`, `\r` after `cleanSecretSafe()`), Markdown, and **Standalone Airgapped Dark-Mode Executive SVG HTML Statement** (`#chargebackStackChart` stacked bar chart, exact SHA-256 `<meta>` CSP, zero external URLs).
+  - **CLI:** `agentrelay chargeback [--days 30] [--profile ledger|agency-multi-client|enterprise-depts|solo-founder] [--workspace <name>] [--overhead-usd <usd>] [--allocation-basis spend|requests|tokens] [--markup-pct <0..100>] [--text|--json|--csv|--markdown] [--html <path>|--out <path>] [--strict]`. `--strict` exits **2** if total billable is `$0` or unreconciled; `--html`/`--out` write via `O_NOFOLLOW` + `O_NONBLOCK` + `0o600`; invalid/blank/missing-db/synthetic runs and `chmod 444` read-only DBs never create or write a DB file.
+  - **REST:** read-only `GET /api/chargeback?profile=agency-multi-client&overheadUsd=100&allocationBasis=spend&markupPct=15`, behind dashboard auth, loopback Host protection, and strict 6-param allowlisting (`days`, `profile`, `workspace`, `overheadUsd`, `allocationBasis`, `markupPct`).
+- **FinOps Chargeback & Cost-Center Allocation dashboard card** (`#v320ChargebackSection`). Dark-mode card with Profile, Allocation Basis, Overhead USD, and Markup % controls, Calculate button (zero new `<form>`), Penny-Reconciled badge, 6 KPI tiles, and Cost-Center Chargeback Table built 100% with safe DOM APIs (zero `innerHTML`).
+
 ## What's new in v3.1.0
 
 **Policy-as-Code FinOps Compliance & CI Gate Validator + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.

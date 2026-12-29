@@ -2944,6 +2944,110 @@
         </div>
       </section>
 
+      <!-- v3.2.0: Multi-Workspace AI FinOps Chargeback & Cost-Center Allocation card (read-only GET /api/chargeback; zero inline handlers / styles / forms / CDNs / innerHTML) -->
+      <style>
+        #v320ChargebackSection { background: #0f172a; color: #f1f5f9; border-color: #23304a; }
+        #v320ChargebackSection .sheet-bar { border-bottom-color: #23304a; }
+        #v320ChargebackSection .sheet-helper { background: #162033; color: #94a3b8; border-bottom-color: #23304a; }
+        #v320ChargebackSection .sheet-helper code { color: #e2e8f0; }
+        #v320ChargebackSection .btn-link { color: #38bdf8; text-decoration-color: rgba(56, 189, 248, 0.45); }
+        #v320ChargebackSection .btn-link:hover { color: #7dd3fc; }
+        #v320ChargebackSection .v080-meta { color: #94a3b8; }
+        #v320ChargebackSection .v140-kpi { background: #162033; border-color: #23304a; }
+        #v320ChargebackSection .v140-kpi-label { color: #94a3b8; }
+        #v320ChargebackSection .v140-kpi-value { color: #f1f5f9; }
+        #v320ChargebackSection .v070-table th { color: #94a3b8; border-bottom-color: #23304a; background: #162033; }
+        #v320ChargebackSection .v070-table td { color: #f1f5f9; border-bottom-color: #23304a; }
+        .v320-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v320-controls label { color: #cbd5e1; }
+        .v320-controls select, .v320-controls input { padding: 0.3rem 0.5rem; border: 1px solid #334155; border-radius: 4px; background: #162033; color: #f1f5f9; font-family: var(--font-mono); }
+        .v320-controls input[type="number"] { width: 5.75rem; }
+        .v320-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 1.25rem 0; }
+        .v320-recon-badge { display: inline-block; padding: 0.2rem 0.85rem; border-radius: 999px; font-weight: 800; letter-spacing: 0.05em; border: 1px solid currentColor; font-family: var(--font-mono); }
+        .v320-recon-badge.r-ok { color: #34d399; background: rgba(52, 211, 153, 0.16); border-color: #34d399; }
+        .v320-recon-badge.r-warn { color: #fbbf24; background: rgba(251, 191, 36, 0.16); border-color: #fbbf24; }
+        .v320-recon-badge.r-fail { color: #f87171; background: rgba(248, 113, 113, 0.16); border-color: #f87171; }
+        .v320-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v320-body-pad { padding: 0 1.25rem 1.25rem; }
+        .v320-mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+        .v320-kpi-note { display: block; font-size: 0.75rem; color: #94a3b8; font-family: var(--font-mono); margin-top: 0.15rem; }
+        .v320-subhead { margin: 1rem 0 0.4rem; font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; }
+        .v320-sub { display: block; font-size: 0.75rem; color: #94a3b8; margin-top: 0.15rem; }
+      </style>
+      <section class="sheet" id="v320ChargebackSection" aria-labelledby="v320ChargebackHeading">
+        <div class="sheet-bar">
+          <h2 id="v320ChargebackHeading">FinOps Chargeback &amp; Cost-Center Allocation</h2>
+          <div class="inline-actions v320-controls">
+            <label class="v080-row" for="v320ChargebackProfile">Profile
+              <select id="v320ChargebackProfile" data-change-action="v320-chargeback-profile">
+                <option value="ledger" selected>Live Ledger</option>
+                <option value="agency-multi-client">Agency Multi-Client</option>
+                <option value="enterprise-depts">Enterprise Depts</option>
+                <option value="solo-founder">Solo Founder</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v320ChargebackBasis">Basis
+              <select id="v320ChargebackBasis" data-change-action="v320-chargeback-basis">
+                <option value="spend" selected>Direct Spend</option>
+                <option value="requests">Requests</option>
+                <option value="tokens">Tokens</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v320ChargebackOverhead">Overhead $
+              <input id="v320ChargebackOverhead" type="number" min="0" max="1000000" step="0.01" value="0" data-change-action="v320-chargeback-overhead" />
+            </label>
+            <label class="v080-row" for="v320ChargebackMarkup">Markup %
+              <input id="v320ChargebackMarkup" type="number" min="0" max="100" step="0.5" value="0" data-change-action="v320-chargeback-markup" />
+            </label>
+            <button type="button" class="btn-link" id="v320ChargebackRunBtn" data-action="v320-chargeback-run">Calculate</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Zero-dependency, read-only AI FinOps chargeback engine allocating direct Tier 1/2/3 spend, shared infrastructure overhead, and optional agency margin across cost centers using exact integer-cent Largest-Remainder penny reconciliation. Export formula-safe CSV via <code>agentrelay chargeback --csv</code> or standalone SVG statement via <code>--html chargeback.html</code>.
+        </div>
+        <div class="v080-error hidden" id="v320ChargebackError" role="alert"></div>
+        <div class="v320-summary">
+          <span class="v320-recon-badge r-warn" id="v320ChargebackReconBadge" aria-live="polite">CALCULATING</span>
+          <span class="v320-pills">
+            <span class="v080-pill ok" id="v320ChargebackBasisPill">Basis: &ndash;</span>
+            <span class="v080-pill ok" id="v320ChargebackOverheadPill">Overhead: &ndash;</span>
+            <span class="v080-pill ok" id="v320ChargebackMarkupPill">Markup: &ndash;</span>
+            <span class="v080-pill ok" id="v320ChargebackDeltaPill">Delta: &ndash;</span>
+          </span>
+        </div>
+        <div class="v320-body-pad">
+          <p class="v080-meta" id="v320ChargebackMeta" aria-live="polite">Calculating penny-reconciled FinOps chargeback...</p>
+          <div class="v140-kpis" id="v320ChargebackKpis">
+            <div class="v140-kpi"><span class="v140-kpi-label">Direct Spend</span><span class="v140-kpi-value" id="v320KpiDirectSpend">&ndash;</span><span class="v320-kpi-note" id="v320KpiDirectSpendNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Shared Overhead</span><span class="v140-kpi-value" id="v320KpiSharedOverhead">&ndash;</span><span class="v320-kpi-note" id="v320KpiSharedOverheadNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Billable Total</span><span class="v140-kpi-value" id="v320KpiBillableTotal">&ndash;</span><span class="v320-kpi-note" id="v320KpiBillableTotalNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Cloud Avoided</span><span class="v140-kpi-value" id="v320KpiCloudAvoided">&ndash;</span><span class="v320-kpi-note" id="v320KpiCloudAvoidedNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Cost Centers</span><span class="v140-kpi-value" id="v320KpiCostCenters">&ndash;</span><span class="v320-kpi-note" id="v320KpiCostCentersNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Reconciliation Check</span><span class="v140-kpi-value" id="v320KpiReconCheck">&ndash;</span><span class="v320-kpi-note" id="v320KpiReconCheckNote">&ndash;</span></div>
+          </div>
+          <h3 class="v320-subhead">Cost-Center Chargeback Breakdown</h3>
+          <div class="v070-table-wrap">
+            <table class="v070-table v140-table" id="v320ChargebackTable">
+              <caption class="v090-sr-only">Per-workspace AI FinOps chargeback table with direct spend, shared overhead, agency margin, billable total, and cloud avoided savings</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Cost Center / Workspace</th>
+                  <th scope="col">Dominant Tier &amp; Model</th>
+                  <th scope="col" class="num">Direct Spend</th>
+                  <th scope="col" class="num">Shared Overhead</th>
+                  <th scope="col" class="num">Margin</th>
+                  <th scope="col" class="num">Billable Total</th>
+                  <th scope="col" class="num">Cloud Avoided / ROI</th>
+                </tr>
+              </thead>
+              <tbody id="v320ChargebackRows">
+                <tr><td colspan="7">Loading chargeback allocation...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -10414,6 +10518,327 @@
       });
 
       loadPolicyCheck();
+    })();
+  </script>
+  <script id="v320ChargebackPanelScript">
+    (() => {
+      const section = document.getElementById('v320ChargebackSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+
+      const ALLOWED_PROFILES = Object.assign(Object.create(null), {
+        ledger: 'ledger',
+        'agency-multi-client': 'agency-multi-client',
+        'enterprise-depts': 'enterprise-depts',
+        'solo-founder': 'solo-founder',
+      });
+      const ALLOWED_BASES = Object.assign(Object.create(null), {
+        spend: 'spend',
+        requests: 'requests',
+        tokens: 'tokens',
+        equal: 'equal',
+      });
+      const TIER_META = Object.assign(Object.create(null), {
+        local: { label: 'local', pill: 'ok' },
+        overflow: { label: 'overflow', pill: 'warning' },
+        cloud: { label: 'cloud', pill: 'exceeded' },
+      });
+
+      const state = {
+        profile: 'ledger',
+        allocationBasis: 'spend',
+        overheadUsd: 0,
+        markupPct: 0,
+      };
+      let seq = 0;
+
+      const parseNum = (v) => {
+        if (v === null || v === undefined || typeof v === 'boolean') return NaN;
+        if (typeof v === 'string' && v.trim() === '') return NaN;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : NaN;
+      };
+      const clampNum = (v, min, max, fallback = 0) => {
+        const n = parseNum(v);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, n));
+      };
+      const fmtInt = (v) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? String(Math.max(0, Math.round(n))) : '0';
+      };
+      const fmtUsd = (v) => {
+        const n = clampNum(v, 0, 1e14, 0);
+        return `$${n.toFixed(2)}`;
+      };
+      const fmtPct = (v) => {
+        const n = clampNum(v, 0, 100, 0);
+        return `${n.toFixed(1)}%`;
+      };
+      const fmtRoi = (v) => {
+        const n = clampNum(v, -100, 9999.99, 0);
+        return `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`;
+      };
+      const tierOf = (v) => {
+        const k = String(v ?? '').toLowerCase();
+        return Object.hasOwn(TIER_META, k) ? TIER_META[k] : TIER_META.local;
+      };
+
+      function showError(message) {
+        const box = $('v320ChargebackError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function chargebackUrl() {
+        const params = new URLSearchParams({
+          profile: state.profile,
+          allocationBasis: state.allocationBasis,
+          overheadUsd: String(state.overheadUsd),
+          markupPct: String(state.markupPct),
+        });
+        return `/api/chargeback?${params.toString()}`;
+      }
+
+      function renderChargeback(report) {
+        const t = (report && typeof report.totals === 'object' && report.totals) || {};
+        const rec = (report && typeof report.reconciliation === 'object' && report.reconciliation) || {};
+        const reconOk = Boolean(rec.ok);
+        const effBasisKey = String(rec.effectiveAllocationBasis || report.allocationBasis || state.allocationBasis).toLowerCase();
+        const effBasis = Object.hasOwn(ALLOWED_BASES, effBasisKey) ? ALLOWED_BASES[effBasisKey] : 'spend';
+        const profKey = String(report && report.profile).toLowerCase();
+        const safeProfile = Object.hasOwn(ALLOWED_PROFILES, profKey) ? ALLOWED_PROFILES[profKey] : state.profile;
+        const ovDeltaCents = Math.round(clampNum(rec.overheadDeltaCents, -1e12, 1e12, 0));
+        const billDeltaCents = Math.round(clampNum(rec.billableDeltaCents, -1e12, 1e12, 0));
+
+        const badge = $('v320ChargebackReconBadge');
+        badge.textContent = reconOk ? 'PENNY RECONCILED' : 'UNRECONCILED';
+        badge.className = `v320-recon-badge ${reconOk ? 'r-ok' : 'r-fail'}`;
+
+        const basisPill = $('v320ChargebackBasisPill');
+        basisPill.textContent = `Basis: ${effBasis}`;
+        basisPill.className = 'v080-pill ok';
+
+        const ovPill = $('v320ChargebackOverheadPill');
+        ovPill.textContent = `Overhead: ${fmtUsd(report && report.overheadUsd)}`;
+        ovPill.className = 'v080-pill ok';
+
+        const mkPill = $('v320ChargebackMarkupPill');
+        mkPill.textContent = `Markup: ${fmtPct(report && report.markupPct)}`;
+        mkPill.className = 'v080-pill ok';
+
+        const deltaPill = $('v320ChargebackDeltaPill');
+        deltaPill.textContent = reconOk ? 'Delta: $0.00' : `Delta: ${ovDeltaCents}c/${billDeltaCents}c`;
+        deltaPill.className = `v080-pill ${reconOk ? 'ok' : 'exceeded'}`;
+
+        const tierSpend = (t && typeof t.tierSpend === 'object' && t.tierSpend) || {};
+        $('v320KpiDirectSpend').textContent = fmtUsd(t.directSpendUsd);
+        $('v320KpiDirectSpendNote').textContent = `T2 ${fmtUsd(tierSpend.overflowUsd)} · T3 ${fmtUsd(tierSpend.cloudUsd)}`;
+        $('v320KpiSharedOverhead').textContent = fmtUsd(t.allocatedOverheadUsd);
+        $('v320KpiSharedOverheadNote').textContent = `Target ${fmtUsd(report && report.overheadUsd)} · ${effBasis}`;
+        $('v320KpiBillableTotal').textContent = fmtUsd(t.billableUsd);
+        $('v320KpiBillableTotalNote').textContent = `Margin ${fmtUsd(t.marginUsd)} (${fmtPct(report && report.markupPct)})`;
+        $('v320KpiCloudAvoided').textContent = fmtUsd(t.avoidedCloudSpendUsd);
+        $('v320KpiCloudAvoidedNote').textContent = `Net ROI ${fmtRoi(t.netRoiPct)}`;
+
+        const centersRaw = Array.isArray(report && report.costCenters)
+          ? report.costCenters.filter((c) => c && typeof c === 'object' && !Array.isArray(c)).slice(0, 50)
+          : [];
+        const totalCenters = fmtInt(t.totalCostCenters ?? centersRaw.length);
+        const totalReqs = fmtInt(t.requests);
+        $('v320KpiCostCenters').textContent = totalCenters;
+        $('v320KpiCostCentersNote').textContent = `${totalReqs} reqs · ${fmtPct(t.offloadRatePct)} offload`;
+        $('v320KpiReconCheck').textContent = reconOk ? 'EXACT $0.00' : 'MISMATCH';
+        $('v320KpiReconCheckNote').textContent = reconOk
+          ? 'Largest-remainder cents OK'
+          : `ovh ${ovDeltaCents}c · bill ${billDeltaCents}c`;
+
+        const tbody = $('v320ChargebackRows');
+        if (centersRaw.length) {
+          const trs = centersRaw.map((c) => {
+            const ws = String(c.workspace || 'default').slice(0, 128);
+            const tm = tierOf(c.dominantTier);
+            const domModel = String(c.dominantModel || 'unknown').slice(0, 128);
+            const reqs = fmtInt(c.requests);
+            const toks = fmtInt(c.totalTokens);
+            const cTier = (c.tierSpend && typeof c.tierSpend === 'object' && c.tierSpend) || {};
+
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-chargeback-workspace', ws);
+            tr.setAttribute('data-chargeback-tier', tm.label);
+
+            const tdWs = document.createElement('td');
+            const wsSpan = document.createElement('span');
+            wsSpan.className = 'v320-mono';
+            wsSpan.textContent = ws;
+            tdWs.appendChild(wsSpan);
+            const wsSub = document.createElement('span');
+            wsSub.className = 'v320-sub';
+            wsSub.textContent = `${reqs} reqs · ${toks} tok`;
+            tdWs.appendChild(wsSub);
+            tr.appendChild(tdWs);
+
+            const tdTier = document.createElement('td');
+            const tPill = document.createElement('span');
+            tPill.className = `v080-pill ${tm.pill}`;
+            tPill.textContent = tm.label;
+            tdTier.appendChild(tPill);
+            const mSub = document.createElement('span');
+            mSub.className = 'v320-sub v320-mono';
+            mSub.textContent = domModel;
+            tdTier.appendChild(mSub);
+            tr.appendChild(tdTier);
+
+            const tdDirect = document.createElement('td');
+            tdDirect.className = 'num v320-mono';
+            tdDirect.textContent = fmtUsd(c.directSpendUsd);
+            const dSub = document.createElement('span');
+            dSub.className = 'v320-sub';
+            dSub.textContent = `T2 ${fmtUsd(cTier.overflowUsd)} · T3 ${fmtUsd(cTier.cloudUsd)}`;
+            tdDirect.appendChild(dSub);
+            tr.appendChild(tdDirect);
+
+            const tdOv = document.createElement('td');
+            tdOv.className = 'num v320-mono';
+            tdOv.textContent = fmtUsd(c.allocatedOverheadUsd);
+            const ovSub = document.createElement('span');
+            ovSub.className = 'v320-sub';
+            ovSub.textContent = fmtPct(c.overheadSharePct);
+            tdOv.appendChild(ovSub);
+            tr.appendChild(tdOv);
+
+            const tdMg = document.createElement('td');
+            tdMg.className = 'num v320-mono';
+            tdMg.textContent = fmtUsd(c.marginUsd);
+            tr.appendChild(tdMg);
+
+            const tdBill = document.createElement('td');
+            tdBill.className = 'num v320-mono';
+            const bStrong = document.createElement('strong');
+            bStrong.textContent = fmtUsd(c.billableUsd);
+            tdBill.appendChild(bStrong);
+            const bSub = document.createElement('span');
+            bSub.className = 'v320-sub';
+            bSub.textContent = fmtPct(c.billableSharePct);
+            tdBill.appendChild(bSub);
+            tr.appendChild(tdBill);
+
+            const tdAvoid = document.createElement('td');
+            tdAvoid.className = 'num v320-mono';
+            tdAvoid.textContent = fmtUsd(c.avoidedCloudSpendUsd);
+            const roiSub = document.createElement('span');
+            roiSub.className = 'v320-sub';
+            roiSub.textContent = `ROI ${fmtRoi(c.netRoiPct)}`;
+            tdAvoid.appendChild(roiSub);
+            tr.appendChild(tdAvoid);
+
+            return tr;
+          });
+          tbody.replaceChildren(...trs);
+        } else {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.setAttribute('colspan', '7');
+          td.textContent = 'No cost-center ledger activity in this window. Pick a synthetic profile or log AI usage to calculate chargebacks.';
+          tr.appendChild(td);
+          tbody.replaceChildren(tr);
+        }
+
+        $('v320ChargebackMeta').textContent =
+          `Profile ${safeProfile} · Basis ${effBasis} · ${totalCenters} cost centers · Billable ${fmtUsd(t.billableUsd)} (direct ${fmtUsd(t.directSpendUsd)} + overhead ${fmtUsd(t.allocatedOverheadUsd)} + margin ${fmtUsd(t.marginUsd)}) · ${reconOk ? 'penny-reconciled' : 'unreconciled'}.`;
+      }
+
+      async function loadChargeback() {
+        const mine = ++seq;
+        const url = chargebackUrl();
+        $('v320ChargebackMeta').textContent = 'Calculating penny-reconciled FinOps chargeback...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (!data || typeof data !== 'object') data = {};
+          if (mine !== seq) return;
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          if (data.format !== 'agentrelay-chargeback') throw new Error('unexpected response');
+          renderChargeback(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            showError('');
+            $('v320ChargebackMeta').textContent = 'Unlock the board to calculate AI FinOps chargeback statements.';
+            return;
+          }
+          $('v320ChargebackMeta').textContent = 'FinOps chargeback calculation unavailable.';
+          showError(`Could not calculate chargeback: ${err.message}`);
+        }
+      }
+
+      function applyControl(action, el) {
+        const v = String(el.value ?? '').trim();
+        if (action === 'v320-chargeback-profile') {
+          state.profile = Object.hasOwn(ALLOWED_PROFILES, v) ? ALLOWED_PROFILES[v] : 'ledger';
+          el.value = state.profile;
+        } else if (action === 'v320-chargeback-basis') {
+          state.allocationBasis = Object.hasOwn(ALLOWED_BASES, v) && v !== 'equal' ? ALLOWED_BASES[v] : 'spend';
+          el.value = state.allocationBasis;
+        } else if (action === 'v320-chargeback-overhead') {
+          const clamped = Math.round(clampNum(v, 0, 1000000, 0) * 100) / 100;
+          state.overheadUsd = clamped;
+          el.value = String(clamped);
+        } else if (action === 'v320-chargeback-markup') {
+          const clamped = Math.round(clampNum(v, 0, 100, 0) * 100) / 100;
+          state.markupPct = clamped;
+          el.value = String(clamped);
+        } else {
+          return;
+        }
+        loadChargeback();
+      }
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'v320-chargeback-run') {
+          const ovEl = $('v320ChargebackOverhead');
+          const mkEl = $('v320ChargebackMarkup');
+          if (ovEl) {
+            state.overheadUsd = Math.round(clampNum(ovEl.value, 0, 1000000, 0) * 100) / 100;
+            ovEl.value = String(state.overheadUsd);
+          }
+          if (mkEl) {
+            state.markupPct = Math.round(clampNum(mkEl.value, 0, 100, 0) * 100) / 100;
+            mkEl.value = String(state.markupPct);
+          }
+          loadChargeback();
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (
+          action === 'v320-chargeback-profile' ||
+          action === 'v320-chargeback-basis' ||
+          action === 'v320-chargeback-overhead' ||
+          action === 'v320-chargeback-markup'
+        ) {
+          applyControl(action, el);
+        }
+      });
+
+      loadChargeback();
     })();
   </script>
 </body>
