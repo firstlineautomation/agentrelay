@@ -147,7 +147,7 @@ export function validateWebhookUrlOffline(rawUrl, { target = 'generic' } = {}) {
   }
 
   const guard = validateAlertWebhookUrl(str);
-  const maskedUrl = parsed ? maskWebhookUrl(str) : '***';
+  const maskedUrl = parsed ? scrubSecrets(maskWebhookUrl(str)) : '***';
 
   // 1. URL syntax & length
   if (!parsed || !guard.ok && /valid absolute URL|characters or fewer|control characters|a host name/.test(guard.error)) {

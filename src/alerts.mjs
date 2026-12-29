@@ -59,7 +59,7 @@ function ipv4Octets(ip) {
 }
 
 /** Expand an IPv6 address (no brackets, no zone) to 8 numeric hextets, or null. */
-function expandIPv6(ip) {
+export function expandIPv6(ip) {
   if (!net.isIPv6(ip)) return null;
   let addr = ip.toLowerCase();
   // Trailing dotted IPv4 (e.g. ::ffff:169.254.169.254) → two hextets
@@ -106,12 +106,29 @@ export function blockedAddressReason(ip, { allowLoopback = false } = {}) {
   if (h.every((x) => x === 0)) return 'unspecified address ::';
   if (h.slice(0, 7).every((x) => x === 0) && h[7] === 1) return allowLoopback ? null : 'loopback';
   if ((h[0] & 0xffc0) === 0xfe80) return 'IPv6 link-local fe80::/10';
+  if ((h[0] & 0xffc0) === 0xfec0) return 'IPv6 site-local fec0::/10';
   if ((h[0] & 0xff00) === 0xff00) return 'multicast';
   if (h[0] === 0xfd00 && h[1] === 0x0ec2 && h.slice(2, 7).every((x) => x === 0) && h[7] === 0x254) return 'cloud metadata endpoint';
-  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) forms → apply IPv4 rules
-  if (h.slice(0, 5).every((x) => x === 0) && (h[5] === 0xffff || h[5] === 0)) {
-    const o = [h[6] >> 8, h[6] & 0xff, h[7] >> 8, h[7] & 0xff];
-    return classifyIPv4(o);
+  const embeddedV4 = [h[6] >> 8, h[6] & 0xff, h[7] >> 8, h[7] & 0xff];
+  // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0)) {
+    return classifyIPv4(embeddedV4) || 'IPv6 NAT64 64:ff9b::/96';
+  }
+  // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) {
+    return 'IPv6 local-use NAT64 64:ff9b:1::/48';
+  }
+  // IPv4-translated ::ffff:0:0/96 (RFC 2765)
+  if (h.slice(0, 4).every((x) => x === 0) && h[4] === 0xffff && h[5] === 0) {
+    return classifyIPv4(embeddedV4) || 'IPv4-translated ::ffff:0:0/96';
+  }
+  // IPv4-mapped (::ffff:a.b.c.d) → apply IPv4 rules
+  if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff) {
+    return classifyIPv4(embeddedV4);
+  }
+  // Deprecated IPv4-compatible (::a.b.c.d, excluding :: and ::1 handled above) → apply IPv4 rules & block
+  if (h.slice(0, 6).every((x) => x === 0)) {
+    return classifyIPv4(embeddedV4) || 'IPv4-compatible ::/96';
   }
   return null;
 }

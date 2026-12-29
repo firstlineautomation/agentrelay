@@ -11,6 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { APP_VERSION, createHub } from '../src/hub.mjs';
+import { computePostureAudit, privateAddressReason } from '../src/audit.mjs';
+import { blockedAddressReason, validateAlertWebhookUrl } from '../src/alerts.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
 import {
@@ -540,6 +542,12 @@ test('v2.2.0 webhook-preview: static SSRF URL matrix blocks metadata/private/pla
     'https://[fd00::1]/hook/SECRET8',
     'https://[fe80::1]/hook/SECRET9',
     'https://[::ffff:169.254.169.254]/hook/SECRET10',
+    'https://[64:ff9b::169.254.169.254]/hook/SECRET14',
+    'https://[64:ff9b:1::10.0.0.1]/hook/SECRET15',
+    'https://[::ffff:0:169.254.169.254]/hook/SECRET16',
+    'https://[::ffff:0:10.0.0.1]/hook/SECRET17',
+    'https://[::10.0.0.1]/hook/SECRET18',
+    'https://[fec0::1]/hook/SECRET19',
     'https://admin:SUPERPASS11@hooks.slack.com/services/T/B/X',
     'file:///etc/passwd?SECRET12',
     'not-a-url-SECRET13',
@@ -551,6 +559,24 @@ test('v2.2.0 webhook-preview: static SSRF URL matrix blocks metadata/private/pla
     const dump = JSON.stringify(res);
     assert.doesNotMatch(dump, /SECRET\d+|SUPERPASS11/, `secret must not leak for ${url}`);
   }
+
+  // Posture audit webhook_ssrf check must also FAIL for NAT64, IPv4-translated, IPv4-compatible, and site-local IPv6
+  for (const ipv6Url of [
+    'https://[64:ff9b::169.254.169.254]/hook',
+    'https://[64:ff9b:1::10.0.0.1]/hook',
+    'https://[::ffff:0:169.254.169.254]/hook',
+    'https://[::10.0.0.1]/hook',
+    'https://[fec0::1]/hook',
+  ]) {
+    const posture = computePostureAudit({ alertWebhook: { enabled: true, url: ipv6Url }, nowMs: NOW });
+    const whCheck = posture.checks.find((c) => c.id === 'webhook_ssrf');
+    assert.equal(whCheck.status, 'FAIL', `audit webhook_ssrf must FAIL for ${ipv6Url}`);
+  }
+
+  // LOW #4: maskedUrl itself must scrub secret-shaped substrings (e.g. embedded in hostname)
+  const secretHost = validateWebhookUrlOffline(`https://${SECRET_OR}.example.com/hook`, { target: 'generic' });
+  assert.ok(!secretHost.maskedUrl.includes(SECRET_OR), 'maskedUrl must scrub API-key-shaped strings');
+  assert.ok(secretHost.maskedUrl.includes('[REDACTED]'), 'maskedUrl should redact secret-shaped host token');
 });
 
 test('v2.2.0 webhook-preview: Slack, Discord, and Generic payload shapes + secret scrubbing', () => {
@@ -707,6 +733,21 @@ test('v2.2.0 CLI: alerts --preview and webhook-preview render Slack/Discord/Gene
     assert.equal(ssrfFail.status, 2, ssrfFail.stderr);
     assert.match(ssrfFail.stdout, /SSRF Verdict:\*\* \*\*FAIL\*\*/);
     assert.ok(!ssrfFail.stdout.includes('SECRET_TOKEN_XYZ'));
+
+    // IPv6 transition/site-local SSRF vectors must all return FAIL / safe: false and exit 2 under --strict
+    for (const ipv6Url of [
+      'https://[64:ff9b::169.254.169.254]/hook/SECRET_NAT64',
+      'https://[::ffff:0:169.254.169.254]/hook/SECRET_V4TRANS',
+      'https://[::10.0.0.1]/hook/SECRET_V4COMPAT',
+      'https://[fec0::1]/hook/SECRET_SITELOCAL',
+    ]) {
+      const r = runCli('webhook-preview', ['--url', ipv6Url, '--json', '--strict', '--db', dbPath]);
+      assert.equal(r.status, 2, `must exit 2 under --strict for ${ipv6Url}: ${r.stderr}`);
+      const parsedIpv6 = JSON.parse(r.stdout);
+      assert.equal(parsedIpv6.ssrf.status, 'FAIL', ipv6Url);
+      assert.equal(parsedIpv6.ssrf.safe, false, ipv6Url);
+      assert.doesNotMatch(r.stdout, /SECRET_/, `raw token must not leak for ${ipv6Url}`);
+    }
 
     // alerts preview subcommand + --out
     const outFile = path.join(dir, 'preview.json');
@@ -1243,4 +1284,27 @@ test('v2.2.0 release: version 2.2.0 everywhere, zero runtime dependencies, READM
   const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
   assert.match(changelog, /## \[2\.2\.0\]/);
   assert.ok(changelog.indexOf('[2.2.0]') < changelog.indexOf('[2.1.0]'));
+});
+
+test('v2.2.0 security audit: IPv6 transition/site-local SSRF vectors blocked across alerts, audit, preview, and CLI --strict', () => {
+  const vectors = [
+    ['NAT64 well-known metadata', '64:ff9b::169.254.169.254', 'https://[64:ff9b::169.254.169.254]/hook/SECRET_N64'],
+    ['NAT64 well-known hex metadata', '64:ff9b::a9fe:a9fe', 'https://[64:ff9b::a9fe:a9fe]/hook/SECRET_N64H'],
+    ['NAT64 local-use /48', '64:ff9b:1::10.0.0.1', 'https://[64:ff9b:1::10.0.0.1]/hook/SECRET_N64L'],
+    ['IPv4-translated metadata', '::ffff:0:169.254.169.254', 'https://[::ffff:0:169.254.169.254]/hook/SECRET_V4T'],
+    ['IPv4-translated private', '::ffff:0:10.0.0.1', 'https://[::ffff:0:10.0.0.1]/hook/SECRET_V4TP'],
+    ['IPv4-compatible private', '::10.0.0.1', 'https://[::10.0.0.1]/hook/SECRET_V4C'],
+    ['IPv4-compatible metadata', '::169.254.169.254', 'https://[::169.254.169.254]/hook/SECRET_V4CM'],
+    ['deprecated site-local fec0::/10', 'fec0::1', 'https://[fec0::1]/hook/SECRET_SL1'],
+    ['deprecated site-local feff::/10', 'feff::abcd', 'https://[feff::abcd]/hook/SECRET_SL2'],
+  ];
+  for (const [label, ip, url] of vectors) {
+    assert.ok(blockedAddressReason(ip), `blockedAddressReason must block ${label} (${ip})`);
+    assert.ok(privateAddressReason(ip), `privateAddressReason must block ${label} (${ip})`);
+    assert.equal(validateAlertWebhookUrl(url).ok, false, `validateAlertWebhookUrl must reject ${label}`);
+    const prev = validateWebhookUrlOffline(url, { target: 'generic' });
+    assert.equal(prev.status, 'FAIL', `validateWebhookUrlOffline status must be FAIL for ${label}`);
+    assert.equal(prev.safe, false, `validateWebhookUrlOffline safe must be false for ${label}`);
+    assert.doesNotMatch(JSON.stringify(prev), /SECRET_/, `raw token must not leak for ${label}`);
+  }
 });

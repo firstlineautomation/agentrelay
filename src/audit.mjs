@@ -31,7 +31,7 @@
  * returned report is scrubbed again with the API-key / bearer-token patterns before it is returned.
  */
 import net from 'node:net';
-import { validateAlertWebhookUrl, maskWebhookUrl } from './alerts.mjs';
+import { blockedAddressReason, expandIPv6, validateAlertWebhookUrl, maskWebhookUrl } from './alerts.mjs';
 import { toCsv } from './csv.mjs';
 import { redactSecretValues, sanitizeUrl } from './hub.mjs';
 
@@ -167,15 +167,31 @@ export function privateAddressReason(host) {
     if (a === 198 && (b === 18 || b === 19)) return 'benchmarking 198.18.0.0/15';
     return null;
   }
-  if (net.isIPv6(h)) {
-    if (/^f[cd][0-9a-f]{2}:/.test(h)) return 'IPv6 unique-local fc00::/7';
-    const mapped = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return privateAddressReason(mapped[1]);
-    const hex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (hex) {
-      const hi = parseInt(hex[1], 16);
-      const lo = parseInt(hex[2], 16);
-      return privateAddressReason(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  const bare = h.replace(/%.*$/, '');
+  const parts = expandIPv6(bare);
+  if (parts) {
+    if ((parts[0] & 0xfe00) === 0xfc00) return 'IPv6 unique-local fc00::/7';
+    if ((parts[0] & 0xffc0) === 0xfec0) return 'IPv6 site-local fec0::/10';
+    const v4 = `${parts[6] >> 8}.${parts[6] & 255}.${parts[7] >> 8}.${parts[7] & 255}`;
+    // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
+    if (parts[0] === 0x0064 && parts[1] === 0xff9b && parts.slice(2, 6).every((x) => x === 0)) {
+      return privateAddressReason(v4) || blockedAddressReason(v4) || 'IPv6 NAT64 64:ff9b::/96';
+    }
+    // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+    if (parts[0] === 0x0064 && parts[1] === 0xff9b && parts[2] === 0x0001) {
+      return 'IPv6 local-use NAT64 64:ff9b:1::/48';
+    }
+    // IPv4-translated ::ffff:0:0/96 (RFC 2765)
+    if (parts.slice(0, 4).every((x) => x === 0) && parts[4] === 0xffff && parts[5] === 0) {
+      return privateAddressReason(v4) || blockedAddressReason(v4) || 'IPv4-translated ::ffff:0:0/96';
+    }
+    // IPv4-mapped ::ffff:0:0/96
+    if (parts.slice(0, 5).every((x) => x === 0) && parts[5] === 0xffff) {
+      return privateAddressReason(v4) || blockedAddressReason(v4);
+    }
+    // Deprecated IPv4-compatible ::/96 (excluding :: and ::1)
+    if (parts.slice(0, 6).every((x) => x === 0) && !(parts[6] === 0 && parts[7] <= 1)) {
+      return privateAddressReason(v4) || blockedAddressReason(v4) || 'IPv4-compatible ::/96';
     }
   }
   return null;
