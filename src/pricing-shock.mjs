@@ -35,6 +35,7 @@
  *        (`#shockSensitivityChart`) with bounded finite coordinates, zero external assets/scripts.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { cleanSecretSafe } from './anomalies.mjs';
 import { isFormulaLike } from './csv.mjs';
@@ -110,6 +111,10 @@ const MINUTE_MS = 60_000;
 const MAX_ENTRY_COST_USD = 1e9;
 const MAX_ENTRY_MICRO_BIG = BigInt(MAX_ENTRY_COST_USD) * 1_000_000n;
 const MAX_SHOCKED_ENTRY_MICRO_BIG = MAX_ENTRY_MICRO_BIG * 10n;
+const MAX_SAFE_CENTS_MICRO_BIG = BigInt(Number.MAX_SAFE_INTEGER) * 10_000n;
+const MAX_BUCKET_MAP_KEYS = 2_000;
+const OTHER_BUCKET_KEY = '(other)';
+const BUCKET_META = Symbol('bucketMeta');
 const MAX_TOTAL_COST_USD = MAX_ENTRY_COST_USD * SHOCK_MAX_ROWS * 10;
 const MAX_ENTRY_TOKENS = 1e12;
 const MAX_SAFE_DATE_MS = 8.64e15;
@@ -120,6 +125,7 @@ const MAX_RUNWAY_DAYS = 9999;
 
 // eslint-disable-next-line no-control-regex
 const SHOCK_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const BIDI_OVERRIDE_ISOLATE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
 const STRICT_INT_RE = /^\s*-?\d+\s*$/;
 const STRICT_DEC_RE = /^\s*\d+(?:\.\d+)?\s*$/;
 const WINDOW_STR_RE = /^\s*(\d+)(?:d|days?)?\s*$/i;
@@ -437,23 +443,33 @@ function parseShockIsoTimestamp(val, fieldName, isEndBoundary = false) {
   if (!ISO_DATETIME_RE.test(trimmed)) {
     throw badRequest(`${fieldName} must be a valid ISO-8601 date or timestamp (YYYY-MM-DD or ISO-8601)`);
   }
-  let isoStr = trimmed;
+  let isoStr = trimmed.replace(' ', 'T');
   if (ISO_DATE_ONLY_RE.test(trimmed)) {
     isoStr = isEndBoundary ? `${trimmed}T23:59:59.999Z` : `${trimmed}T00:00:00.000Z`;
   } else if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) {
-    isoStr = `${trimmed.replace(' ', 'T')}Z`;
+    isoStr = `${isoStr}Z`;
+  }
+  // Reject calendar rollovers like 2026-02-31 or 2026-02-31T00:00:00Z unconditionally
+  const year = Number(trimmed.slice(0, 4));
+  const month = Number(trimmed.slice(5, 7));
+  const day = Number(trimmed.slice(8, 10));
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  ) {
+    throw badRequest(`${fieldName} must be a valid calendar date`);
   }
   const ms = Date.parse(isoStr);
   if (!Number.isFinite(ms) || Math.abs(ms) > MAX_SAFE_DATE_MS) {
     throw badRequest(`${fieldName} must be a valid calendar date`);
   }
-  // Reject calendar rollovers like 2026-02-31
-  const datePart = trimmed.slice(0, 10);
   const parsedDate = new Date(ms);
-  const utcDay = parsedDate.toISOString().slice(0, 10);
-  if (ISO_DATE_ONLY_RE.test(trimmed) && utcDay !== datePart) {
-    throw badRequest(`${fieldName} must be a valid calendar date`);
-  }
   return { ms, iso: parsedDate.toISOString() };
 }
 
@@ -500,9 +516,13 @@ function parseShockProviderParam(val, fieldName) {
   if (typeof val !== 'string') {
     throw badRequest(`${fieldName} must be a valid provider identifier`);
   }
-  const norm = val.trim().toLowerCase();
+  const trimmed = val.trim();
+  const norm = trimmed.toLowerCase();
   if (!norm || norm.length > SHOCK_MAX_PROVIDER_LENGTH || !PROVIDER_SLUG_RE.test(norm)) {
     throw badRequest(`${fieldName} must be 1-${SHOCK_MAX_PROVIDER_LENGTH} lowercase alphanumeric/dot/dash/underscore characters`);
+  }
+  if (cleanSecretSafe(trimmed) !== trimmed || cleanSecretSafe(norm) !== norm) {
+    throw badRequest(`${fieldName} must not contain credential-like values`);
   }
   if (norm === '__proto__' || norm === 'constructor' || norm === 'prototype') {
     throw badRequest(`${fieldName} contains a reserved identifier`);
@@ -599,8 +619,8 @@ export function normalizeShockOptions({
     resolvedScenario = hasCustomOverride ? 'custom' : SHOCK_DEFAULT_SCENARIO;
   } else if (resolvedScenario === 'custom' && !hasCustomOverride) {
     throw badRequest('custom scenario requires at least one of shockProvider, shockMultiplier, or outageProvider');
-  } else if (resolvedScenario !== 'custom' && resolvedScenario !== 'all' && hasCustomOverride) {
-    throw badRequest('cannot combine a named built-in scenario with custom shock/outage overrides');
+  } else if (resolvedScenario !== 'custom' && hasCustomOverride) {
+    throw badRequest('cannot combine scenario with custom shock/outage overrides (use scenario=custom or omit scenario)');
   }
 
   const effectiveShockMultiplier =
@@ -925,20 +945,34 @@ function classifyScenarioSeverity({
 }
 
 function createBucketMap() {
-  return Object.create(null);
+  const m = Object.create(null);
+  m[BUCKET_META] = { size: 0, overflowed: false };
+  return m;
 }
 
 function addBucket(map, key, baseReq, simReq, baseMicro, simMicro) {
-  let b = Object.hasOwn(map, key) ? map[key] : null;
+  const meta = map[BUCKET_META];
+  let targetKey = key;
+  let b = Object.hasOwn(map, targetKey) ? map[targetKey] : null;
   if (!b) {
-    b = {
-      key,
-      baselineRequests: 0,
-      simulatedRequests: 0,
-      baselineMicroUsd: 0n,
-      simulatedMicroUsd: 0n,
-    };
-    map[key] = b;
+    if (meta && meta.size >= MAX_BUCKET_MAP_KEYS && targetKey !== OTHER_BUCKET_KEY) {
+      meta.overflowed = true;
+      targetKey = OTHER_BUCKET_KEY;
+      b = Object.hasOwn(map, targetKey) ? map[targetKey] : null;
+    }
+    if (!b) {
+      b = {
+        key: targetKey,
+        baselineRequests: 0,
+        simulatedRequests: 0,
+        baselineMicroUsd: 0n,
+        simulatedMicroUsd: 0n,
+      };
+      map[targetKey] = b;
+      if (meta && targetKey !== OTHER_BUCKET_KEY) {
+        meta.size += 1;
+      }
+    }
   }
   b.baselineRequests += baseReq;
   b.simulatedRequests += simReq;
@@ -947,10 +981,13 @@ function addBucket(map, key, baseReq, simReq, baseMicro, simMicro) {
 }
 
 function finalizeBuckets(map, labelKey, maxItems = SHOCK_MAX_BUCKETS) {
+  const meta = map[BUCKET_META];
   const all = Object.keys(map).map((k) => {
     const b = map[k];
-    const baseCents = microBigToCentsBig(b.baselineMicroUsd);
-    const simCents = microBigToCentsBig(b.simulatedMicroUsd);
+    const baseMicro = clampBig(b.baselineMicroUsd, 0n, MAX_SAFE_CENTS_MICRO_BIG);
+    const simMicro = clampBig(b.simulatedMicroUsd, 0n, MAX_SAFE_CENTS_MICRO_BIG);
+    const baseCents = microBigToCentsBig(baseMicro);
+    const simCents = microBigToCentsBig(simMicro);
     const deltaCents = simCents - baseCents;
     return {
       [labelKey]: b.key,
@@ -964,7 +1001,7 @@ function finalizeBuckets(map, labelKey, maxItems = SHOCK_MAX_BUCKETS) {
       deltaCostCents: Number(deltaCents),
       deltaCostUsd: centsBigToUsd(deltaCents),
       _absDelta: deltaCents < 0n ? -deltaCents : deltaCents,
-      _simMicro: b.simulatedMicroUsd,
+      _simMicro: simMicro,
     };
   });
   all.sort((a, b) => {
@@ -975,7 +1012,7 @@ function finalizeBuckets(map, labelKey, maxItems = SHOCK_MAX_BUCKETS) {
   });
   return {
     items: all.slice(0, maxItems).map(({ _absDelta, _simMicro, ...rest }) => rest),
-    truncated: all.length > maxItems,
+    truncated: Boolean(all.length > maxItems || (meta && meta.overflowed)),
     totalCount: all.length,
   };
 }
@@ -1069,15 +1106,23 @@ function evaluateScenario(def, rows, { effectiveDays, monthlyBudgetUsd }) {
     }
   }
 
+  baselineMicroBig = clampBig(baselineMicroBig, 0n, MAX_SAFE_CENTS_MICRO_BIG);
+  simulatedMicroBig = clampBig(simulatedMicroBig, 0n, MAX_SAFE_CENTS_MICRO_BIG);
   const deltaMicroBig = simulatedMicroBig - baselineMicroBig;
   const baselineCentsBig = microBigToCentsBig(baselineMicroBig);
   const simulatedCentsBig = microBigToCentsBig(simulatedMicroBig);
   const deltaCentsBig = simulatedCentsBig - baselineCentsBig;
 
-  const projMonthlyBaseMicro =
-    (baselineMicroBig * 30_000n + effectiveDaysMilli / 2n) / effectiveDaysMilli;
-  const projMonthlySimMicro =
-    (simulatedMicroBig * 30_000n + effectiveDaysMilli / 2n) / effectiveDaysMilli;
+  const projMonthlyBaseMicro = clampBig(
+    (baselineMicroBig * 30_000n + effectiveDaysMilli / 2n) / effectiveDaysMilli,
+    0n,
+    MAX_SAFE_CENTS_MICRO_BIG
+  );
+  const projMonthlySimMicro = clampBig(
+    (simulatedMicroBig * 30_000n + effectiveDaysMilli / 2n) / effectiveDaysMilli,
+    0n,
+    MAX_SAFE_CENTS_MICRO_BIG
+  );
   const projMonthlyBaseCents = microBigToCentsBig(projMonthlyBaseMicro);
   const projMonthlySimCents = microBigToCentsBig(projMonthlySimMicro);
   const projMonthlyDeltaCents = projMonthlySimCents - projMonthlyBaseCents;
@@ -1129,8 +1174,8 @@ function evaluateScenario(def, rows, { effectiveDays, monthlyBudgetUsd }) {
 
   const tierRedistribution = SHOCK_TIERS.map((t) => {
     const b = tierMap[t];
-    const bc = microBigToCentsBig(b.baselineMicroUsd);
-    const sc = microBigToCentsBig(b.simulatedMicroUsd);
+    const bc = microBigToCentsBig(clampBig(b.baselineMicroUsd, 0n, MAX_SAFE_CENTS_MICRO_BIG));
+    const sc = microBigToCentsBig(clampBig(b.simulatedMicroUsd, 0n, MAX_SAFE_CENTS_MICRO_BIG));
     const dc = sc - bc;
     return {
       tier: t,
@@ -1187,7 +1232,7 @@ function evaluateScenario(def, rows, { effectiveDays, monthlyBudgetUsd }) {
     baselineBreachDays,
     simulatedBreachDays,
     runwayLossDays,
-    reconciliationOk: Number(baselineCentsBig) + Number(deltaCentsBig) === Number(simulatedCentsBig),
+    reconciliationOk: baselineCentsBig + deltaCentsBig === simulatedCentsBig,
     redistribution: {
       tiers: tierRedistribution,
       providers: provRes.items,
@@ -1195,6 +1240,7 @@ function evaluateScenario(def, rows, { effectiveDays, monthlyBudgetUsd }) {
       models: modelRes.items,
       modelsTruncated: modelRes.truncated,
       failoverRoutes: transRes.items,
+      failoverRoutesTruncated: transRes.truncated,
     },
   };
 }
@@ -1425,16 +1471,20 @@ export function computePricingShock({
     addBucket(baseProviderAcc, r.provider, 1, 1, r.actualCostMicroUsd, r.actualCostMicroUsd);
   }
 
+  baselineMicroBig = clampBig(baselineMicroBig, 0n, MAX_SAFE_CENTS_MICRO_BIG);
   const effectiveDaysMilli = BigInt(Math.max(1, Math.round(effectiveDays * 1000)));
   const baselineCentsBig = microBigToCentsBig(baselineMicroBig);
-  const projMonthlyBaseMicro =
-    (baselineMicroBig * 30_000n + effectiveDaysMilli / 2n) / effectiveDaysMilli;
+  const projMonthlyBaseMicro = clampBig(
+    (baselineMicroBig * 30_000n + effectiveDaysMilli / 2n) / effectiveDaysMilli,
+    0n,
+    MAX_SAFE_CENTS_MICRO_BIG
+  );
   const projMonthlyBaseCents = microBigToCentsBig(projMonthlyBaseMicro);
   const baselineDailyUsd = effectiveDays > 0 ? microBigToUsd(baselineMicroBig) / effectiveDays : 0;
 
   const topProvidersRaw = Object.keys(baseProviderAcc).map((p) => {
     const b = baseProviderAcc[p];
-    const c = microBigToCentsBig(b.baselineMicroUsd);
+    const c = microBigToCentsBig(clampBig(b.baselineMicroUsd, 0n, MAX_SAFE_CENTS_MICRO_BIG));
     return {
       provider: p,
       requests: b.baselineRequests,
@@ -1464,12 +1514,24 @@ export function computePricingShock({
     monthlyBudgetUsd: resolvedMonthlyBudgetUsd,
     breachDays: computeRunwayDays(resolvedMonthlyBudgetUsd, baselineDailyUsd),
     tiers: {
-      local: { requests: baseTierCounts.local, spendUsd: centsBigToUsd(microBigToCentsBig(baseTierMicro.local)) },
-      overflow: { requests: baseTierCounts.overflow, spendUsd: centsBigToUsd(microBigToCentsBig(baseTierMicro.overflow)) },
-      cloud: { requests: baseTierCounts.cloud, spendUsd: centsBigToUsd(microBigToCentsBig(baseTierMicro.cloud)) },
+      local: {
+        requests: baseTierCounts.local,
+        spendUsd: centsBigToUsd(microBigToCentsBig(clampBig(baseTierMicro.local, 0n, MAX_SAFE_CENTS_MICRO_BIG))),
+      },
+      overflow: {
+        requests: baseTierCounts.overflow,
+        spendUsd: centsBigToUsd(microBigToCentsBig(clampBig(baseTierMicro.overflow, 0n, MAX_SAFE_CENTS_MICRO_BIG))),
+      },
+      cloud: {
+        requests: baseTierCounts.cloud,
+        spendUsd: centsBigToUsd(microBigToCentsBig(clampBig(baseTierMicro.cloud, 0n, MAX_SAFE_CENTS_MICRO_BIG))),
+      },
     },
     topProviders: topProvidersRaw.slice(0, SHOCK_MAX_BUCKETS),
-    providersTruncated: topProvidersRaw.length > SHOCK_MAX_BUCKETS,
+    providersTruncated: Boolean(
+      topProvidersRaw.length > SHOCK_MAX_BUCKETS ||
+        (baseProviderAcc[BUCKET_META] && baseProviderAcc[BUCKET_META].overflowed)
+    ),
   };
 
   // Build list of scenarios to evaluate
@@ -1764,9 +1826,38 @@ export function buildPricingShockReport(source, options = {}, { now = () => Date
   }
 
   if (typeof source === 'string' && source.trim()) {
+    const trimmedPath = source.trim();
+    if (trimmedPath !== ':memory:') {
+      if (SHOCK_CONTROL_CHARS_RE.test(trimmedPath)) {
+        throw new Error('Database path must be a valid printable file path');
+      }
+      const openFlags =
+        fs.constants.O_RDONLY |
+        (fs.constants.O_NOFOLLOW || 0) |
+        (fs.constants.O_NONBLOCK || 0);
+      let fd;
+      try {
+        fd = fs.openSync(trimmedPath, openFlags);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          throw new Error('Database file not found');
+        }
+        if (err && err.code === 'ELOOP') {
+          throw new Error('Refusing to open symlink as database file');
+        }
+        throw new Error(`Unable to open database file (${err?.code || 'ERR'})`);
+      }
+      try {
+        if (!fs.fstatSync(fd).isFile()) {
+          throw new Error('Refusing to open non-regular file as database');
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
     const sinceIso = new Date(sinceMs).toISOString();
     const untilIso = new Date(untilMs).toISOString();
-    const db = new DatabaseSync(source.trim(), { readOnly: true });
+    const db = new DatabaseSync(trimmedPath, { readOnly: true });
     try {
       const data = readShockRowsFromSqlite(db, sinceIso, untilIso);
       return computePricingShock({ ...options, ...data, nowMs, appVersion });
@@ -1812,6 +1903,14 @@ const safeMd = (s) =>
   cleanSecretSafe(
     cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' ')).replace(/([\\|`*_[\]<>])/g, '\\$1')
   );
+const safeMdCode = (s) => {
+  const cleaned = cleanSecretSafe(
+    cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' '))
+      .replace(/`/g, '')
+      .replace(/\|/g, '\\|')
+  );
+  return `\`${cleaned || 'none'}\``;
+};
 
 function safeScenarios(report) {
   if (!report || !Array.isArray(report.scenarios)) return [];
@@ -1837,7 +1936,7 @@ export function sanitizeShockCsvCell(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (value === null || value === undefined) return '';
-  const raw = String(value);
+  const raw = String(value).replace(BIDI_OVERRIDE_ISOLATE_RE, '');
   const hadLeadingTabOrCr = /^[\t\r]/.test(raw);
   const normalized = raw.replace(/^[\t\r\n]+/, '').replace(/[\r\n\t]+/g, ' ');
   const cleaned = cleanSecretSafe(normalized);
@@ -1891,7 +1990,7 @@ export function formatShockText(report) {
 
 export function formatShockJson(report) {
   const r = report && typeof report === 'object' ? report : computePricingShock();
-  return `${JSON.stringify(r, null, 2)}\n`;
+  return `${JSON.stringify(r, (_k, v) => (typeof v === 'string' ? cleanSecretSafe(v) : v), 2)}\n`;
 }
 
 export const SHOCK_CSV_COLUMNS = Object.freeze([
@@ -1967,10 +2066,10 @@ export function formatShockMarkdown(report) {
   const lines = [
     '# AgentRelay LLM Pricing-Shock & Provider-Outage Sensitivity Report',
     '',
-    `- **Profile:** \`${safeMd(r.profile || SHOCK_DEFAULT_PROFILE)}\` | **Window:** ${round2(r.days || SHOCK_DEFAULT_DAYS)}d | **Workspace:** \`${safeMd(r.workspace || 'all')}\` | **Monthly Budget:** **${fmtUsd(r.monthlyBudgetUsd)}**`,
+    `- **Profile:** ${safeMdCode(r.profile || SHOCK_DEFAULT_PROFILE)} | **Window:** ${round2(r.days || SHOCK_DEFAULT_DAYS)}d | **Workspace:** ${safeMdCode(r.workspace || 'all')} | **Monthly Budget:** **${fmtUsd(r.monthlyBudgetUsd)}**`,
     `- **Resilience Grade:** **${safeMd(s.resilienceGrade || 'RESILIENT')}** (Risk Score \`${Math.max(0, Math.min(100, Math.round(finiteNum(s.riskScore))))}/100\`) | **Reconciliation:** ${s.reconciliationOk ? 'PENNY EXACT (`$0.00` drift)' : 'MISMATCH'}`,
     `- **Baseline:** ${Math.max(0, Math.round(finiteNum(b.totalRequests)))} requests | Window Spend **${fmtUsd(b.costUsd)}** | Projected 30d **${fmtUsd(b.projectedMonthlyCostUsd)}** | Runway **${fmtRunway(b.breachDays)}**`,
-    `- **Worst-Case Shock:** **${safeMd(s.worstCaseLabel || 'None')}** (\`${safeMd(s.worstCaseSeverity || 'LOW')}\`) -> 30d Delta **${fmtSignedUsd(s.worstCaseMonthlyDeltaUsd)}** (${fmtSignedPct(s.worstCaseDeltaPct)}), Budget Impact **${fmtSignedPct(s.worstCaseBudgetImpactPct)}**`,
+    `- **Worst-Case Shock:** **${safeMd(s.worstCaseLabel || 'None')}** (${safeMdCode(s.worstCaseSeverity || 'LOW')}) -> 30d Delta **${fmtSignedUsd(s.worstCaseMonthlyDeltaUsd)}** (${fmtSignedPct(s.worstCaseDeltaPct)}), Budget Impact **${fmtSignedPct(s.worstCaseBudgetImpactPct)}**`,
     '',
     '## Scenario Stress Matrix',
     '',
@@ -1983,7 +2082,7 @@ export function formatShockMarkdown(report) {
   } else {
     for (const sc of scens) {
       lines.push(
-        `| **${safeMd(sc.label || sc.id || 'scenario')}** (\`${safeMd(sc.id || '')}\`) | \`${safeMd(sc.severity || 'LOW')}\` | ${Math.max(0, Math.round(finiteNum(sc.affectedRequests)))} (${round2(safeNonNeg(sc.affectedPct, 100)).toFixed(1)}%) | ${fmtUsd(sc.baselineCostUsd)} -> ${fmtUsd(sc.simulatedCostUsd)} | **${fmtSignedUsd(sc.deltaCostUsd)}** (${fmtSignedPct(sc.deltaPct)}) | ${fmtUsd(sc.projectedMonthlySimulatedUsd)} | ${fmtSignedPct(sc.budgetImpactPct)} | ${fmtRunway(sc.simulatedBreachDays)} |`
+        `| **${safeMd(sc.label || sc.id || 'scenario')}** (${safeMdCode(sc.id || 'scenario')}) | ${safeMdCode(sc.severity || 'LOW')} | ${Math.max(0, Math.round(finiteNum(sc.affectedRequests)))} (${round2(safeNonNeg(sc.affectedPct, 100)).toFixed(1)}%) | ${fmtUsd(sc.baselineCostUsd)} -> ${fmtUsd(sc.simulatedCostUsd)} | **${fmtSignedUsd(sc.deltaCostUsd)}** (${fmtSignedPct(sc.deltaPct)}) | ${fmtUsd(sc.projectedMonthlySimulatedUsd)} | ${fmtSignedPct(sc.budgetImpactPct)} | ${fmtRunway(sc.simulatedBreachDays)} |`
       );
     }
   }
@@ -2235,7 +2334,12 @@ export function formatShockHtml(report) {
           const sm = sevMeta(sc.severity);
           const routes =
             sc.redistribution && Array.isArray(sc.redistribution.failoverRoutes)
-              ? sc.redistribution.failoverRoutes.slice(0, 2).map((rt) => safeText(rt.route)).join(' · ')
+              ? sc.redistribution.failoverRoutes
+                  .filter((rt) => rt && typeof rt === 'object' && !Array.isArray(rt) && rt.route)
+                  .slice(0, 2)
+                  .map((rt) => safeText(rt.route))
+                  .filter(Boolean)
+                  .join(' · ')
               : '';
           return (
             `<tr>` +

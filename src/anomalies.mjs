@@ -127,7 +127,9 @@ const ANSI_CSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 // eslint-disable-next-line no-control-regex
 const ANSI_C1_CSI_RE = /\u009b[0-?]*[ -/]*[@-~]/g;
 // eslint-disable-next-line no-control-regex
-const ANSI_OSC_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+const ANSI_OSC_RE = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c]{0,4096}(?:\u0007|\u001b\\|\u009c)/g;
+// eslint-disable-next-line no-control-regex
+const ANSI_STR_SEQ_RE = /(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[^\u001b\u009c]{0,4096}(?:\u001b\\|\u009c)/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 // eslint-disable-next-line no-control-regex
@@ -135,17 +137,24 @@ const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 // eslint-disable-next-line no-control-regex
 const NON_WS_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/g;
 
-const stripAnsiAndNonWsControl = (s) =>
-  String(s ?? '')
-    .replace(ANSI_OSC_RE, '')
-    .replace(ANSI_CSI_RE, '')
-    .replace(ANSI_C1_CSI_RE, '')
-    .replace(NON_WS_CONTROL_RE, '');
+const stripAnsiAndNonWsControl = (s) => {
+  let out = String(s ?? '');
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out
+      .replace(ANSI_OSC_RE, '')
+      .replace(ANSI_STR_SEQ_RE, '')
+      .replace(ANSI_CSI_RE, '')
+      .replace(ANSI_C1_CSI_RE, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out.replace(NON_WS_CONTROL_RE, '');
+};
 
 const stripAnsiAndControl = (s) => stripAnsiAndNonWsControl(s).replace(CONTROL_CHARS_GLOBAL_RE, '');
 
-const EMBEDDED_URL_RE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
-const MALFORMED_URL_USERINFO_RE = /^([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/i;
+const EMBEDDED_URL_RE = /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const MALFORMED_URL_USERINFO_RE = /^([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^/?#\s]+@/i;
 const MALFORMED_SECRET_QUERY_PARAMS = new Set([
   'key',
   'apikey',
@@ -166,10 +175,26 @@ const MALFORMED_SECRET_QUERY_PARAMS = new Set([
   'cookie',
 ]);
 
+// Linear O(N) trailing punctuation splitter (zero regex backtracking).
+function splitTrailingUrlPunct(token) {
+  let end = token.length;
+  while (end > 0) {
+    const ch = token.charCodeAt(end - 1);
+    if (ch === 44 || ch === 46 || ch === 59 || ch === 58 || ch === 41) {
+      // , . ; : )
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  if (end === token.length || end === 0) return { core: token, trail: '' };
+  return { core: token.slice(0, end), trail: token.slice(end) };
+}
+
 function scrubMalformedUrlToken(token, counter) {
-  const trailMatch = token.match(/^(.*?)([,.;:)]+)$/);
-  let core = trailMatch && trailMatch[1] ? trailMatch[1] : token;
-  const trail = trailMatch && trailMatch[1] ? trailMatch[2] : '';
+  const split = splitTrailingUrlPunct(token);
+  let core = split.core;
+  const trail = split.trail;
   let changed = false;
 
   if (MALFORMED_URL_USERINFO_RE.test(core)) {
@@ -242,21 +267,21 @@ export function scrubUrlCredentials(str, counter = { count: 0 }) {
       }
       return token;
     }
-    const m = token.match(/^(.*?)([,.;:)]+)$/);
-    if (m && m[1]) {
+    const { core: strippedCore, trail } = splitTrailingUrlPunct(token);
+    if (trail && strippedCore) {
       let coreParsedOk = false;
       try {
-        new URL(m[1]);
+        new URL(strippedCore);
         coreParsedOk = true;
       } catch {
         coreParsedOk = false;
       }
       if (coreParsedOk) {
         const c2 = { count: 0 };
-        const cleaned = sanitizeUrl(m[1], c2);
+        const cleaned = sanitizeUrl(strippedCore, c2);
         if (c2.count > 0) {
           counter.count += c2.count;
-          return cleaned + m[2];
+          return cleaned + trail;
         }
         return token;
       }

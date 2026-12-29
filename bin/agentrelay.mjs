@@ -1288,10 +1288,11 @@ async function main() {
       throw new Error('Specify either --html <path> or --out <path>, not both');
     }
 
-    const assertSafeOutputPath = (rawPath, flagName) => {
+    const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
       const s = String(rawPath || '').trim();
+      if (allowMemory && s === ':memory:') return ':memory:';
       // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f]/.test(s)) {
+      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1302,6 +1303,8 @@ async function main() {
 
     const htmlPath = flags.html !== undefined ? assertSafeOutputPath(flags.html, 'html') : null;
     const outPath = flags.out !== undefined ? assertSafeOutputPath(flags.out, 'out') : null;
+    const validatedDbFlag =
+      flags.db !== undefined ? assertSafeOutputPath(flags.db, 'db', { allowMemory: true }) : undefined;
 
     const shockOpts = {
       days: flags.days,
@@ -1318,11 +1321,38 @@ async function main() {
       appVersion: APP_VERSION,
     };
     const normalizedOpts = normalizeShockOptions(shockOpts);
-    const explicitDbFlag = typeof flags.db === 'string' && flags.db.trim().length > 0;
-    const candidateDbPath = resolveDbPathNoCreate(dbPath);
-    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
-    if (normalizedOpts.profile === 'ledger' && explicitDbFlag && candidateDbPath !== ':memory:' && !hasExistingDb) {
-      throw new Error(`Database file not found: ${candidateDbPath}`);
+    const explicitDbFlag = validatedDbFlag !== undefined;
+    const candidateDbPath = explicitDbFlag ? validatedDbFlag : resolveDbPathNoCreate(undefined);
+    let hasExistingDb = false;
+    if (normalizedOpts.profile === 'ledger' && candidateDbPath && candidateDbPath !== ':memory:') {
+      const openFlags =
+        fs.constants.O_RDONLY |
+        (fs.constants.O_NOFOLLOW || 0) |
+        (fs.constants.O_NONBLOCK || 0);
+      let fd = -1;
+      try {
+        fd = fs.openSync(candidateDbPath, openFlags);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          if (explicitDbFlag) {
+            throw new Error('Database file not found');
+          }
+        } else if (err && err.code === 'ELOOP') {
+          throw new Error('Refusing to open symlink as database file');
+        } else {
+          throw new Error(`Unable to open database file (${err?.code || 'ERR'})`);
+        }
+      }
+      if (fd >= 0) {
+        try {
+          if (!fs.fstatSync(fd).isFile()) {
+            throw new Error('Refusing to open non-regular file as database');
+          }
+          hasExistingDb = true;
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
     }
 
     let report;

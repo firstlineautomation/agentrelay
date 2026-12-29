@@ -11,8 +11,9 @@
  * Numbers we computed ourselves are written bare. Records end with CRLF.
  */
 
-// ASCII triggers plus their full-width forms, which some spreadsheet apps normalize.
-const FORMULA_TRIGGER_RE = /^[\s\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]*[=+\-@\uff1d\uff0b\uff0d\uff20]/;
+// ASCII triggers plus Unicode operator variants and leading invisible/zero-width/bidi formatters.
+const FORMULA_TRIGGER_RE =
+  /^[\s\u00a0\u00ad\u034f\u061c\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u2069\u3000\ufeff]*[=+\-@\u2212\ufe62\ufe63\ufe66\ufe6b\uff1d\uff0b\uff0d\uff20]/;
 const LEADING_CONTROL_RE = /^[\t\r\n]/;
 
 /** True when a spreadsheet could interpret `value` as a formula. */

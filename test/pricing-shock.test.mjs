@@ -26,6 +26,8 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
+import { cleanSecretSafe, scrubUrlCredentials } from '../src/anomalies.mjs';
+import { csvCell, isFormulaLike } from '../src/csv.mjs';
 import { APP_VERSION, createHub } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
@@ -1263,4 +1265,363 @@ test('v3.3.0 release: version 3.3.0 everywhere, zero runtime & dev dependencies,
   assert.equal(escShockHtml('<b>ok</b>'), '&lt;b&gt;ok&lt;/b&gt;');
   assert.equal(sanitizeShockLabel('  hello\tworld  '), 'hello world');
   assert.ok(generateSyntheticShockRows('unknown').length === 0);
+});
+
+/* ========================================================================= */
+/* 10. Security Audit Regression Tests (All 11 Findings)                     */
+/* ========================================================================= */
+
+test('v3.3.0 audit #1 & #10: non-alpha URL schemes, @-in-password malformed URLs & linear 50k-comma URL scrubbing', () => {
+  const cases = [
+    ['1https://admin:SecretPass11@api.example.com/v1', 'SecretPass11', 'api.example.com/v1'],
+    ['-postgres://admin:SecretPass22@db.internal:5432/prod', 'SecretPass22', 'db.internal:5432/prod'],
+    ['ws_1postgres://admin:SecretPass33@db.internal/prod', 'SecretPass33', 'db.internal/prod'],
+    ['https://admin:p@ssword99@api.example.com:99999/v1', 'p@ssword99', 'api.example.com:99999/v1'],
+    [
+      'https://admin:p@ssword99@api.example.com:99999/v1?api_key=MYKEY999&ok=1',
+      'MYKEY999',
+      'api.example.com:99999/v1?ok=1',
+    ],
+  ];
+  for (const [input, secret, expectedHost] of cases) {
+    const out = cleanSecretSafe(input);
+    assert.ok(!out.includes(secret), `expected ${secret} scrubbed from ${input}, got ${out}`);
+    assert.ok(out.includes(expectedHost), `expected host ${expectedHost} preserved in ${out}`);
+  }
+  // Clean URLs & @ in path remain unchanged
+  assert.equal(scrubUrlCredentials('https://example.com/v1'), 'https://example.com/v1');
+  assert.equal(scrubUrlCredentials('https://example.com:99999/@handle'), 'https://example.com:99999/@handle');
+
+  // Linear-time (O(N)) scrubbing on 50,000-comma trailing and mid-string URLs (zero O(N^2) backtracking)
+  const trailingCommas = `https://u:SecretTrail99@example.com:99999/${','.repeat(50_000)}`;
+  const midCommas = `https://u:SecretMid99@example.com:99999/${','.repeat(50_000)}x`;
+  const t0 = performance.now();
+  const outTrail = scrubUrlCredentials(trailingCommas);
+  const outMid = scrubUrlCredentials(midCommas);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(!outTrail.includes('SecretTrail99'), '50k trailing-comma URL password scrubbed');
+  assert.ok(!outMid.includes('SecretMid99'), '50k mid-comma URL password scrubbed');
+  assert.ok(elapsedMs < 500, `expected linear-time URL scrubbing (<500ms), took ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('v3.3.0 audit #2: shockProvider/outageProvider rejects secret-shaped tokens pre/post-lowercase & formatShockJson scrubs strings', () => {
+  const secretProviders = [
+    'sk-ant-api03-SUPERSECRET1234567890',
+    'SK-ANT-API03-SUPERSECRET1234567890',
+    'AIzaSyD1234567890123456789012345',
+    'AKIAIOSFODNN7EXAMPLE',
+    'ghp_123456789012345678901234567890123456',
+  ];
+  for (const secret of secretProviders) {
+    assert.throws(
+      () => normalizeShockOptions({ shockProvider: secret }),
+      (err) => {
+        assert.equal(err.statusCode, 400);
+        assert.ok(!err.message.includes(secret), 'no secret reflection');
+        return true;
+      }
+    );
+    assert.throws(
+      () => normalizeShockOptions({ outageProvider: secret }),
+      (err) => {
+        assert.equal(err.statusCode, 400);
+        assert.ok(!err.message.includes(secret), 'no secret reflection');
+        return true;
+      }
+    );
+    assert.throws(
+      () => parseShockQuery(new URLSearchParams(`shockProvider=${secret}`)),
+      (err) => err.statusCode === 400 && !err.message.includes(secret)
+    );
+  }
+
+  // Defense-in-depth scrubbing replacer in formatShockJson
+  const rawReport = {
+    format: SHOCK_FORMAT,
+    workspace: 'sk-ant-api03-RAWJSONSECRET1234567890',
+    nested: {
+      note: 'https://admin:JsonUrlPass99@api.example.com:99999/v1',
+      key: 'AIzaSyD1234567890123456789012345',
+    },
+  };
+  const jsonOut = formatShockJson(rawReport);
+  assert.ok(!jsonOut.includes('RAWJSONSECRET1234567890'), 'JSON replacer scrubbed sk-ant secret');
+  assert.ok(!jsonOut.includes('JsonUrlPass99'), 'JSON replacer scrubbed URL password');
+  assert.ok(!jsonOut.includes('AIzaSyD1234567890123456789012345'), 'JSON replacer scrubbed AIza secret');
+});
+
+test('v3.3.0 audit #3: Unicode zero-width, bidi override/isolate & formula operator variants neutralized in CSV', () => {
+  const payloads = [
+    '\u00ad=CMD("calc")',
+    '\u034f=1+1',
+    '\u061c=1+1',
+    '\u180e=1+1',
+    '\u200b=1+1',
+    '\u200c+1+1',
+    '\u200d-1+1',
+    '\u200e@SUM(A1)',
+    '\u200f=1+1',
+    '\u202e=CMD("calc")',
+    '\u2066+1+1\u2069',
+    '\u2060=1+1',
+    '\ufeff=1+1',
+    '\u22121+1',
+    '\ufe621+1',
+    '\ufe631+1',
+    '\ufe661+1',
+    '\ufe6bSUM(A1)',
+    '\uff1d1+1',
+    '\uff0b1+1',
+    '\uff0d1+1',
+    '\uff20SUM(A1)',
+  ];
+  for (const p of payloads) {
+    assert.equal(isFormulaLike(p), true, `isFormulaLike detects ${JSON.stringify(p)}`);
+    assert.ok(csvCell(p).startsWith('"\''), `csvCell neutralizes ${JSON.stringify(p)}`);
+    const shockCell = sanitizeShockCsvCell(p);
+    assert.ok(shockCell.startsWith('"\''), `sanitizeShockCsvCell neutralizes ${JSON.stringify(p)}, got ${shockCell}`);
+    assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(shockCell), `bidi override/isolate stripped from ${shockCell}`);
+  }
+  // Bidi + leading tab also neutralized
+  const bidiTab = sanitizeShockCsvCell('\u202e\tfoo');
+  assert.ok(bidiTab.startsWith('"\''), `bidi+tab neutralized, got ${bidiTab}`);
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(bidiTab));
+});
+
+test('v3.3.0 audit #4: --db and buildPricingShockReport reject FIFO, symlink, traversal & C1 control chars without echoing raw path', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v330-audit4-'));
+  try {
+    const realDb = path.join(dir, 'real.db');
+    const hub = createHub({ dbPath: realDb });
+    hub.close();
+
+    // Symlink DB rejected by CLI and direct buildPricingShockReport
+    const symDb = path.join(dir, 'sym.db');
+    fs.symlinkSync(realDb, symDb);
+    const cliSym = runCli(['shock', '--db', symDb]);
+    assert.equal(cliSym.status, 1, 'CLI rejects symlink --db');
+    assert.ok(!cliSym.stderr.includes(symDb), 'CLI error does not echo raw symlink --db path');
+    assert.throws(() => buildPricingShockReport(symDb), /symlink/i);
+
+    // FIFO DB rejected immediately (no hang) by CLI and direct buildPricingShockReport
+    if (process.platform !== 'win32') {
+      const fifoDb = path.join(dir, 'pipe.db');
+      const mk = spawnSync('mkfifo', [fifoDb]);
+      if (mk.status === 0) {
+        const cliFifo = runCli(['shock', '--db', fifoDb]);
+        assert.equal(cliFifo.status, 1, 'CLI rejects FIFO --db without hanging');
+        assert.ok(!cliFifo.stderr.includes(fifoDb), 'CLI error does not echo raw FIFO --db path');
+        assert.throws(() => buildPricingShockReport(fifoDb), /non-regular/i);
+      }
+    }
+
+    // Traversal and C1/line-separator control chars rejected on --db, --out, --html
+    const travDb = runCli(['shock', '--db', '../escape-SENTINEL44.db']);
+    assert.equal(travDb.status, 1);
+    assert.ok(!travDb.stderr.includes('SENTINEL44'));
+
+    const ctrlDb = runCli(['shock', '--db', `${dir}/bad\u009b31m-SENTINEL55.db`]);
+    assert.equal(ctrlDb.status, 1);
+    assert.ok(!ctrlDb.stderr.includes('SENTINEL55'));
+
+    const ctrlOut = runCli(['shock', '--profile', 'multi-provider', '--out', `${dir}/bad\u009b31m.json`]);
+    assert.equal(ctrlOut.status, 1);
+
+    const lsHtml = runCli(['shock', '--profile', 'multi-provider', '--html', `${dir}/bad\u2028.html`]);
+    assert.equal(lsHtml.status, 1);
+
+    // Missing explicit --db does not echo raw untrusted path
+    const missingSentinel = path.join(dir, 'missing-UNTRUSTED_DB_SENTINEL77.db');
+    const missingRes = runCli(['shock', '--db', missingSentinel]);
+    assert.equal(missingRes.status, 1);
+    assert.ok(!missingRes.stderr.includes('UNTRUSTED_DB_SENTINEL77'), 'missing --db error does not echo raw path');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.3.0 audit #5: C1 OSC, DCS/SOS/PM/APC & nested CSI secret splitting scrubbed cleanly', () => {
+  const payloads = [
+    ['sk-ant-\u009d0;title\u009capi03-C1OSCSECRET123456', 'C1OSCSECRET123456'],
+    ['sk-ant-\u001bP1$q\u001b\\api03-DCS7SECRET123456', 'DCS7SECRET123456'],
+    ['sk-ant-\u0090payload\u009capi03-DCS8SECRET123456', 'DCS8SECRET123456'],
+    ['sk-ant-\u0098sosdata\u009capi03-SOSSECRET123456', 'SOSSECRET123456'],
+    ['sk-ant-\u009epmdata\u009capi03-PMSECRET123456', 'PMSECRET123456'],
+    ['sk-ant-\u009fapcdata\u009capi03-APCSECRET123456', 'APCSECRET123456'],
+    ['sk-ant-\u001b[\u001b[31m31mapi03-NESTEDCSISECRET123456', 'NESTEDCSISECRET123456'],
+  ];
+  for (const [input, secret] of payloads) {
+    const out = cleanSecretSafe(input);
+    assert.ok(!out.includes(secret), `secret ${secret} scrubbed after ANSI/C1 strip, got ${out}`);
+    assert.ok(!/[\u001b\u0090\u0098\u009b\u009c\u009d\u009e\u009f]/.test(out), `no residual escape/C1 control chars in ${out}`);
+  }
+  assert.equal(cleanSecretSafe('\u001b[\u001b[31m31mhello'), 'hello');
+});
+
+test('v3.3.0 audit #6: BigInt safe-cent clamping & exact BigInt reconciliation at extreme scale', () => {
+  // 10,000 rows * $1e9 * 10x = $100T = 1e16 cents > Number.MAX_SAFE_INTEGER (9.007e15)
+  const extremeRows = Array.from({ length: 10_000 }, (_, i) => ({
+    workspace: 'mega',
+    tier: 'cloud',
+    provider: 'anthropic',
+    model: 'claude-opus-4',
+    actualCostUsd: 1e9,
+    estimatedCloudCostUsd: 1e9,
+    createdAt: NOW - (i % 1440) * 60_000,
+  }));
+  const rep = computePricingShock({
+    rows: extremeRows,
+    days: 1,
+    shockProvider: 'anthropic',
+    shockMultiplier: 10,
+    monthlyBudgetUsd: 1_000_000,
+    nowMs: NOW,
+  });
+  const sc = rep.scenarios[0];
+  assert.equal(sc.reconciliationOk, true);
+  assert.equal(rep.summary.reconciliationOk, true);
+  assert.ok(Number.isSafeInteger(sc.baselineCostCents), 'baselineCostCents is safe integer');
+  assert.ok(Number.isSafeInteger(sc.simulatedCostCents), 'simulatedCostCents is safe integer');
+  assert.ok(Number.isSafeInteger(sc.deltaCostCents), 'deltaCostCents is safe integer');
+  assert.ok(Number.isSafeInteger(sc.projectedMonthlyBaselineCents), 'projectedMonthlyBaselineCents is safe integer');
+  assert.ok(Number.isSafeInteger(sc.projectedMonthlySimulatedCents), 'projectedMonthlySimulatedCents is safe integer');
+  assert.ok(Number.isSafeInteger(sc.projectedMonthlyDeltaCents), 'projectedMonthlyDeltaCents is safe integer');
+  assert.equal(sc.baselineCostCents + sc.deltaCostCents, sc.simulatedCostCents);
+});
+
+test('v3.3.0 audit #7 & #8: scenario=all rejects custom overrides & full ISO datetime rejects invalid calendar dates', () => {
+  const badCombos = [
+    () => normalizeShockOptions({ scenario: 'all', shockMultiplier: 2 }),
+    () => normalizeShockOptions({ scenario: 'all', shockProvider: 'openai' }),
+    () => normalizeShockOptions({ scenario: 'all', outageProvider: 'openai' }),
+    () => parseShockQuery(new URLSearchParams('scenario=all&shockMultiplier=2')),
+    () => normalizeShockOptions({ since: '2026-02-31T00:00:00Z' }),
+    () => normalizeShockOptions({ until: '2026-02-31T23:59:59Z' }),
+    () => normalizeShockOptions({ since: '2026-02-29T12:00:00+02:00' }),
+    () => normalizeShockOptions({ until: '2026-04-31T00:00:00.000Z' }),
+  ];
+  for (const fn of badCombos) {
+    assert.throws(fn, (err) => err.statusCode === 400);
+  }
+
+  // Valid ISO-8601 datetime with timezone offset still accepted
+  const tzOk = normalizeShockOptions({ since: '2026-12-29T23:30:00-05:00' });
+  assert.equal(tzOk.since, '2026-12-30T04:30:00.000Z');
+});
+
+test('v3.3.0 audit #9 & #11: failoverRoutes:[null], failoverRoutesTruncated, 2000-key map cap & Markdown code-span backtick safety', () => {
+  // #9: failoverRoutes containing null/non-objects never throws in formatShockHtml
+  const nullRoutesReport = {
+    format: SHOCK_FORMAT,
+    profile: 'ledger',
+    workspace: 'app',
+    monthlyBudgetUsd: 50,
+    baseline: { totalRequests: 1, costUsd: 1, projectedMonthlyCostUsd: 1 },
+    summary: { resilienceGrade: 'RESILIENT', riskScore: 10, reconciliationOk: true },
+    scenarios: [
+      {
+        id: 'outage-openai',
+        label: 'OpenAI Outage',
+        severity: 'LOW',
+        affectedRequests: 1,
+        affectedPct: 100,
+        baselineCostUsd: 1,
+        simulatedCostUsd: 1.15,
+        deltaCostUsd: 0.15,
+        deltaPct: 15,
+        projectedMonthlySimulatedUsd: 1.15,
+        budgetImpactPct: 0.3,
+        redistribution: {
+          failoverRoutes: [null, undefined, 'bad', { route: 'openai (cloud) -> anthropic (cloud)' }],
+        },
+      },
+      {
+        id: 'null-only',
+        label: 'Null Only',
+        severity: 'LOW',
+        redistribution: { failoverRoutes: [null] },
+      },
+    ],
+    mitigations: [],
+  };
+  const html = formatShockHtml(nullRoutesReport);
+  assert.ok(html.includes('openai (cloud) -&gt; anthropic (cloud)'));
+
+  // #11a: failoverRoutesTruncated exposed when > 20 routes
+  const manyRouteRows = Array.from({ length: 25 }, (_, i) => ({
+    workspace: 'app',
+    tier: 'overflow',
+    provider: `customprov${String(i).padStart(2, '0')}`,
+    model: 'generic-m',
+    actualCostUsd: 0.1,
+    estimatedCloudCostUsd: 0.5,
+    createdAt: NOW - DAY,
+  }));
+  const routeRep = computePricingShock({
+    rows: manyRouteRows,
+    days: 30,
+    scenario: 'outage-openrouter',
+    nowMs: NOW,
+  });
+  const routeSc = routeRep.scenarios[0];
+  assert.equal(routeSc.redistribution.failoverRoutes.length, 20);
+  assert.equal(routeSc.redistribution.failoverRoutesTruncated, true);
+
+  // #11b: >2,000 distinct model keys fold excess into '(other)'
+  const highCardRows = Array.from({ length: 2_100 }, (_, i) => ({
+    workspace: 'app',
+    tier: 'cloud',
+    provider: 'openai',
+    model: `m-${String(i).padStart(4, '0')}`,
+    actualCostUsd: i >= 2000 ? 10 : 0.01,
+    estimatedCloudCostUsd: i >= 2000 ? 10 : 0.01,
+    createdAt: NOW - DAY,
+  }));
+  const cardRep = computePricingShock({
+    rows: highCardRows,
+    days: 30,
+    scenario: 'flagship-hike-25',
+    nowMs: NOW,
+  });
+  const cardSc = cardRep.scenarios[0];
+  assert.equal(cardSc.redistribution.modelsTruncated, true);
+  assert.ok(
+    cardSc.redistribution.models.some((m) => m.model === '(other)' && m.baselineRequests === 100),
+    'excess keys beyond 2,000 folded into (other)'
+  );
+
+  // #11c: Markdown inline code spans strip/delimit backticks & neutralize backtick-split secrets
+  const mdReport = {
+    format: SHOCK_FORMAT,
+    profile: 'prof`[link](https://evil.example)`',
+    workspace: 'ws`sk-ant-`api03-BACKTICKSECRET123456',
+    monthlyBudgetUsd: 50,
+    baseline: { totalRequests: 1, costUsd: 1, projectedMonthlyCostUsd: 1 },
+    summary: { resilienceGrade: 'RESILIENT', riskScore: 5, worstCaseSeverity: 'LOW`break`', reconciliationOk: true },
+    scenarios: [
+      {
+        id: 'sc`id|col2|col3`',
+        label: 'Test',
+        severity: 'HIGH`x`',
+        affectedRequests: 1,
+        affectedPct: 100,
+        baselineCostUsd: 1,
+        simulatedCostUsd: 1.25,
+        deltaCostUsd: 0.25,
+        deltaPct: 25,
+        projectedMonthlySimulatedUsd: 1.25,
+        budgetImpactPct: 0.5,
+      },
+    ],
+    mitigations: [],
+  };
+  const md = formatShockMarkdown(mdReport);
+  assert.ok(!md.includes('BACKTICKSECRET123456'), 'backtick-split secret scrubbed in Markdown code span');
+  assert.ok(!md.includes('`prof`['), 'no backtick breakout in profile code span');
+  assert.ok(!md.includes('(`sc`id'), 'no backtick breakout in scenario id code span');
+  // Every table row has exactly 8 data columns (9 unescaped pipes)
+  const scLine = md.split('\n').find((l) => l.startsWith('| **Test**'));
+  assert.ok(scLine, 'scenario table line present');
+  const unescapedPipes = scLine.replace(/\\\|/g, '').match(/\|/g) || [];
+  assert.equal(unescapedPipes.length, 9, 'no unescaped pipe breakout in Markdown table row');
 });
