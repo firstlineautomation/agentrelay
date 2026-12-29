@@ -22,6 +22,7 @@ import { buildExecutiveDigest, buildSpendDigest, parseDigestQuery, parseExecDige
 import { buildOtelExport, parseOtelQuery } from './otel.mjs';
 import { buildPolicyCheck, parsePolicyCheckQuery } from './policy-check.mjs';
 import { buildChargebackReport, parseChargebackQuery } from './chargeback.mjs';
+import { buildPricingShockReport, parseShockQuery } from './pricing-shock.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
@@ -1088,6 +1089,25 @@ export async function startServer({
             sendJson(res, 400, { error: err.message });
           } else {
             sendJson(res, 500, { error: 'internal chargeback error' });
+          }
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v3.3.0 — LLM Pricing-Shock & Provider-Outage Sensitivity Simulator (read-only JSON; auth-gated above; strict bounded allowlist → 400; static 500)
+      if (method === 'GET' && pathname === '/api/shock') {
+        let report;
+        try {
+          const opts = parseShockQuery(url.searchParams);
+          report = buildPricingShockReport(hub, { ...opts, appVersion: APP_VERSION });
+        } catch (err) {
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal shock error' });
           }
           return;
         }

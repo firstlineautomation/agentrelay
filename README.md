@@ -22,6 +22,18 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v3.3.0
+
+**LLM Pricing-Shock & Provider-Outage Sensitivity Simulator + Formula-Safe CSV & Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **LLM Pricing-Shock & Provider-Outage Sensitivity Simulator** (`src/pricing-shock.mjs`). Pure, zero-dependency, read-only sensitivity engine replaying real SQLite ledger spend (`{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, supporting `--days`, `--window`, `--since`, `--until`, and `--workspace`) OR deterministic multi-provider synthetic profiles (`multi-provider`, `cloud-heavy`, `local-first`):
+  - **8 Built-In Stress Scenarios + Custom Overrides:** tests `flagship-hike-25` (`+25%`), `flagship-hike-50` (`+50%`), provider outages (`outage-openai`, `outage-anthropic`, `outage-google`, `outage-openrouter`), `cache-degradation` (`+35%` paid-tier inflation), `local-offline-cloud` (Tier 1 offline fallback to Tier 3 cloud), and custom `--shock-provider` / `--shock-multiplier` (`0.1..10.0`) / `--outage-provider` combinations.
+  - **Exact BigInt Micro-Dollar & Penny-Safe Integer Math:** computes exact penny-reconciled delta costs (`baselineCostCents + deltaCostCents === simulatedCostCents`), % spend & monthly budget impact, affected request counts, failover tier/provider/model redistribution, runway & budget breach days, severity (`LOW`/`MEDIUM`/`HIGH`/`CRITICAL`), overall resilience grade (`RESILIENT`/`ELEVATED`/`VULNERABLE`), and prioritized actionable mitigations.
+  - **Renderers:** Text, JSON (`--format json`), Executive Markdown (`--format md`), **formula-injection safe CSV** (`--format csv`), and **Standalone Airgapped Dark-Mode Executive SVG HTML Report** (`--format html` / `--html <path>`, inline SVG `#shockSensitivityChart` with strictly bounded finite coordinates, exact SHA-256 `<meta>` CSP, zero external URLs).
+  - **CLI:** `agentrelay shock [--days 30 | --window 30d] [--since <iso>] [--until <iso>] [--workspace <name>] [--profile ledger|multi-provider|cloud-heavy|local-first] [--scenario <id>] [--shock-provider <p>] [--shock-multiplier <n>] [--outage-provider <p>] [--monthly-budget <usd>] [--format text|json|md|csv|html] [--html <path>|--out <path>] [--strict]`. `--strict` exits **2** on `VULNERABLE`; writes via `O_NOFOLLOW` + `O_NONBLOCK` + `fchmodSync(0o600)` before writing with path-traversal protection; never creates a DB on invalid/synthetic/missing-db/read-only runs.
+  - **REST:** read-only `GET /api/shock?profile=multi-provider&scenario=all`, behind dashboard auth, loopback Host protection, and strict bounded query allowlisting (`days`, `window`, `since`, `until`, `profile`, `workspace`, `scenario`, `shockProvider`, `shockMultiplier`, `outageProvider`, `monthlyBudgetUsd`).
+- **Pricing-Shock & Provider-Outage Sensitivity dashboard card** (`#v330ShockSection`). Dark-mode card with Profile, Scenario, and Monthly Budget controls, Run Stress Test button (zero new `<form>`), Resilience Grade badge (`RESILIENT`/`ELEVATED`/`VULNERABLE`), 6 KPI tiles, Scenario Stress Matrix table, and Top Mitigations list built 100% with safe DOM APIs (zero `innerHTML`).
+
 ## What's new in v3.2.0
 
 **Multi-Workspace / Department AI Cost Attribution & FinOps Chargeback Engine + Formula-Safe CSV & Airgapped Dark-Mode SVG HTML Statement.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.

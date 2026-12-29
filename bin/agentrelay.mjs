@@ -127,6 +127,16 @@ import {
   formatChargebackText,
   normalizeChargebackOptions,
 } from '../src/chargeback.mjs';
+import {
+  buildPricingShockReport,
+  computePricingShock,
+  formatShockCsv,
+  formatShockHtml,
+  formatShockJson,
+  formatShockMarkdown,
+  formatShockText,
+  normalizeShockOptions,
+} from '../src/pricing-shock.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -280,6 +290,11 @@ Usage:
                         [--overhead-usd <usd>] [--allocation-basis spend|requests|tokens] [--markup-pct <0..100>]
                         [--text | --json | --csv | --markdown] [--html <path> | --out file] [--strict] [--db <path>]
                         (v3.2.0 Multi-Workspace AI FinOps chargeback & penny-reconciled cost allocation + formula-safe CSV & airgapped SVG HTML statement; --strict exits 2 if $0 billable or unreconciled)
+  agentrelay shock [--days 30 | --window 30d] [--since <iso>] [--until <iso>] [--workspace <w>]
+                   [--profile ledger|multi-provider|cloud-heavy|local-first] [--scenario all|flagship-hike-25|flagship-hike-50|outage-openai|outage-anthropic|outage-google|outage-openrouter|cache-degradation|local-offline-cloud|custom]
+                   [--shock-provider <p>] [--shock-multiplier <0.1..10>] [--outage-provider <p>] [--monthly-budget <usd>]
+                   [--format text|json|md|csv|html | --text | --json | --csv | --markdown] [--html <path> | --out file] [--strict] [--db <path>]
+                   (v3.3.0 LLM Pricing-Shock & Provider-Outage Sensitivity Simulator + formula-safe CSV & airgapped SVG HTML report; --strict exits 2 on VULNERABLE)
   agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]
                    (security & routing policy posture audit: 10 checks, 0-100 score, A-F grade; read-only, no network;
                     --strict exits 2 on any FAIL; dashboard auth read from AGENTRELAY_PASSWORD)
@@ -1217,6 +1232,143 @@ async function main() {
       }
     }
     if (flags.strict && (report.totals.billableCents === 0 || !report.reconciliation.ok)) {
+      process.exitCode = 2;
+    }
+    return;
+  }
+
+  // v3.3.0 — LLM Pricing-Shock & Provider-Outage Sensitivity Simulator.
+  // Dispatched BEFORE createHub() so invalid flags, synthetic profiles, missing explicit --db, and
+  // chmod 444 read-only SQLite files never create or write to a database file.
+  if (command === 'shock') {
+    const valueFlags = [
+      'days',
+      'window',
+      'since',
+      'until',
+      'workspace',
+      'profile',
+      'scenario',
+      'shock-provider',
+      'shock-multiplier',
+      'outage-provider',
+      'monthly-budget',
+      'format',
+      'html',
+      'out',
+      'db',
+    ];
+    const boolFlags = ['text', 'json', 'csv', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for shock: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for shock: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+
+    const shortFormats = ['text', 'json', 'csv', 'markdown'].filter((f) => flags[f]);
+    if (shortFormats.length > 1) throw new Error('Choose only one of --text, --json, --csv or --markdown');
+    if (flags.format !== undefined && shortFormats.length > 0) {
+      throw new Error('Specify either --format <fmt> or one of --text/--json/--csv/--markdown, not both');
+    }
+    let resolvedFormat = shortFormats[0] || 'text';
+    if (flags.format !== undefined) {
+      const fNorm = String(flags.format).trim().toLowerCase();
+      if (fNorm === 'md' || fNorm === 'markdown') resolvedFormat = 'markdown';
+      else if (fNorm === 'text' || fNorm === 'json' || fNorm === 'csv' || fNorm === 'html') resolvedFormat = fNorm;
+      else throw new Error('format must be one of: text, json, md, markdown, csv, html');
+    }
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const assertSafeOutputPath = (rawPath, flagName) => {
+      const s = String(rawPath || '').trim();
+      // eslint-disable-next-line no-control-regex
+      if (!s || /[\u0000-\u001f\u007f]/.test(s)) {
+        throw new Error(`--${flagName} must be a valid printable file path`);
+      }
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
+        throw new Error(`--${flagName} must not contain path traversal segments (..)`);
+      }
+      return path.resolve(s);
+    };
+
+    const htmlPath = flags.html !== undefined ? assertSafeOutputPath(flags.html, 'html') : null;
+    const outPath = flags.out !== undefined ? assertSafeOutputPath(flags.out, 'out') : null;
+
+    const shockOpts = {
+      days: flags.days,
+      window: flags.window,
+      since: flags.since,
+      until: flags.until,
+      workspace: flags.workspace,
+      profile: flags.profile,
+      scenario: flags.scenario,
+      shockProvider: flags['shock-provider'],
+      shockMultiplier: flags['shock-multiplier'],
+      outageProvider: flags['outage-provider'],
+      monthlyBudgetUsd: flags['monthly-budget'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeShockOptions(shockOpts);
+    const explicitDbFlag = typeof flags.db === 'string' && flags.db.trim().length > 0;
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    if (normalizedOpts.profile === 'ledger' && explicitDbFlag && candidateDbPath !== ':memory:' && !hasExistingDb) {
+      throw new Error(`Database file not found: ${candidateDbPath}`);
+    }
+
+    let report;
+    if (normalizedOpts.profile !== 'ledger') {
+      report = buildPricingShockReport(null, shockOpts);
+    } else if (hasExistingDb) {
+      report = buildPricingShockReport(candidateDbPath, shockOpts);
+    } else {
+      report = computePricingShock({ ...shockOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    const renderFormat = (fmt) =>
+      fmt === 'json'
+        ? formatShockJson(report)
+        : fmt === 'csv'
+          ? formatShockCsv(report)
+          : fmt === 'markdown'
+            ? formatShockMarkdown(report)
+            : fmt === 'html'
+              ? formatShockHtml(report)
+              : formatShockText(report);
+
+    if (htmlPath) {
+      const htmlDoc = formatShockHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (shortFormats.length === 0 && flags.format === undefined) {
+        const dUsd = report.summary.worstCaseMonthlyDeltaUsd;
+        const dStr = `${dUsd < 0 ? '-' : '+'}$${Math.abs(dUsd).toFixed(2)}`;
+        console.log(
+          `Wrote ${htmlPath} (${report.summary.scenarioCount} scenario(s), grade ${report.summary.resilienceGrade}, risk ${report.summary.riskScore}/100, worst 30d delta ${dStr}, 0 external URLs)`
+        );
+      } else {
+        process.stdout.write(renderFormat(resolvedFormat));
+      }
+    } else {
+      const output = renderFormat(resolvedFormat);
+      if (outPath) {
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (${report.summary.scenarioCount} scenario(s), grade ${report.summary.resilienceGrade}, risk ${report.summary.riskScore}/100)`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.summary.resilienceGrade === 'VULNERABLE') {
       process.exitCode = 2;
     }
     return;
