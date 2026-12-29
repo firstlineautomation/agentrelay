@@ -80,10 +80,10 @@ const SECRET_PATTERNS = Object.freeze([
   ['github-token', /ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/],
   ['slack-token', /xox[abp]-[A-Za-z0-9-]{10,}/],
   ['google-api-key', /AIza[0-9A-Za-z_-]{20,}/],
-  ['aws-access-key', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
-  ['bearer-token', /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/i],
+  ['aws-access-key', /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/],
+  ['bearer-token', /(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/=-]{8,}/i],
 ]);
-const EXTRA_SECRET_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const EXTRA_SECRET_RE = /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g;
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const pct = (part, whole) => (whole > 0 ? round2((part / whole) * 100) : 0);

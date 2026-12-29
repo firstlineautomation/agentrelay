@@ -33,7 +33,7 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { scrubSecrets } from './audit.mjs';
-import { sanitizeUrl } from './hub.mjs';
+import { isSecretKey, sanitizeUrl } from './hub.mjs';
 import { defangUrls, escHtml } from './report-html.mjs';
 import { DEFAULT_BUDGET } from './router.mjs';
 
@@ -144,8 +144,80 @@ const stripAnsiAndNonWsControl = (s) =>
 
 const stripAnsiAndControl = (s) => stripAnsiAndNonWsControl(s).replace(CONTROL_CHARS_GLOBAL_RE, '');
 
-const EMBEDDED_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const EMBEDDED_URL_RE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
 const MALFORMED_URL_USERINFO_RE = /^([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/i;
+const MALFORMED_SECRET_QUERY_PARAMS = new Set([
+  'key',
+  'apikey',
+  'api_key',
+  'access_token',
+  'token',
+  'auth',
+  'password',
+  'passwd',
+  'secret',
+  'sig',
+  'signature',
+  'credential',
+  'credentials',
+  'private_key',
+  'access_key',
+  'authorization',
+  'cookie',
+]);
+
+function scrubMalformedUrlToken(token, counter) {
+  const trailMatch = token.match(/^(.*?)([,.;:)]+)$/);
+  let core = trailMatch && trailMatch[1] ? trailMatch[1] : token;
+  const trail = trailMatch && trailMatch[1] ? trailMatch[2] : '';
+  let changed = false;
+
+  if (MALFORMED_URL_USERINFO_RE.test(core)) {
+    core = core.replace(MALFORMED_URL_USERINFO_RE, '$1');
+    counter.count += 1;
+    changed = true;
+  }
+
+  const qIdx = core.indexOf('?');
+  if (qIdx !== -1) {
+    const prefix = core.slice(0, qIdx);
+    const rest = core.slice(qIdx + 1);
+    const hashIdx = rest.indexOf('#');
+    const query = hashIdx !== -1 ? rest.slice(0, hashIdx) : rest;
+    const hash = hashIdx !== -1 ? rest.slice(hashIdx) : '';
+    const kept = [];
+    let queryChanged = false;
+    for (const seg of query.split('&')) {
+      const eqIdx = seg.indexOf('=');
+      const rawKey = eqIdx === -1 ? seg : seg.slice(0, eqIdx);
+      let decodedKey = rawKey;
+      try {
+        decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+      } catch {
+        // Keep raw key on malformed percent-encoding
+      }
+      const normKey = decodedKey.trim().toLowerCase();
+      const rawNormKey = rawKey.trim().toLowerCase();
+      if (
+        MALFORMED_SECRET_QUERY_PARAMS.has(normKey) ||
+        MALFORMED_SECRET_QUERY_PARAMS.has(rawNormKey) ||
+        isSecretKey(decodedKey) ||
+        isSecretKey(rawKey)
+      ) {
+        counter.count += 1;
+        queryChanged = true;
+      } else {
+        kept.push(seg);
+      }
+    }
+    if (queryChanged) {
+      core = prefix + (kept.length ? `?${kept.join('&')}` : '') + hash;
+      changed = true;
+    }
+  }
+
+  return changed ? core + trail : token;
+}
 
 /**
  * Redacts credentials (`user:pass@` and secret query params via `sanitizeUrl`) inside all
@@ -189,11 +261,7 @@ export function scrubUrlCredentials(str, counter = { count: 0 }) {
         return token;
       }
     }
-    if (MALFORMED_URL_USERINFO_RE.test(token)) {
-      counter.count += 1;
-      return token.replace(MALFORMED_URL_USERINFO_RE, '$1');
-    }
-    return token;
+    return scrubMalformedUrlToken(token, counter);
   });
 }
 

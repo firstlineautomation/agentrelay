@@ -170,17 +170,17 @@ function writeFileSecureNoFollow(targetPath, content) {
     if (!fs.fstatSync(fd).isFile()) {
       throw new Error('Refusing to write to non-regular file');
     }
+    try {
+      fs.fchmodSync(fd, 0o600);
+    } catch {
+      // Platforms/filesystems without fchmod support
+    }
     const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
     let offset = 0;
     while (offset < buf.length) {
       const written = fs.writeSync(fd, buf, offset, buf.length - offset);
       if (written <= 0) throw new Error(`Short write while writing ${targetPath}`);
       offset += written;
-    }
-    try {
-      fs.fchmodSync(fd, 0o600);
-    } catch {
-      // Platforms/filesystems without fchmod support
     }
   } finally {
     fs.closeSync(fd);

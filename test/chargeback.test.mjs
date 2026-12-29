@@ -33,7 +33,9 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
-import { APP_VERSION, createHub } from '../src/hub.mjs';
+import { APP_VERSION, createHub, redactSecretValues } from '../src/hub.mjs';
+import { cleanSecretSafe, scrubUrlCredentials } from '../src/anomalies.mjs';
+import { detectSecretKind, scrubSecrets } from '../src/audit.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
 import {
@@ -1800,4 +1802,458 @@ test('v3.2.0 edge #16: buildChargebackHtmlReport matches formatChargebackHtml(bu
     )
   );
   assert.equal(a.html, b);
+});
+
+/* ========================================================================= */
+/* 12. Security-Auditor Hardening Regression Tests (All 6 Findings)          */
+/* ========================================================================= */
+
+test('v3.2.0 audit fix #1 (HIGH): scrubUrlCredentials strips underscore-prefixed URLs and malformed-port secret query params', () => {
+  // Underscore-prefixed embedded URL (previously bypassed \b boundary)
+  const underscored = 'ws_postgres://admin:DB_PASS_123@db.internal:5432/prod?api_key=TOK_456&env=prod';
+  const c1 = { count: 0 };
+  const cleaned1 = scrubUrlCredentials(underscored, c1);
+  assert.ok(c1.count >= 2, 'should strip both userinfo and api_key');
+  assert.ok(!cleaned1.includes('DB_PASS_123'), 'password stripped from ws_postgres://');
+  assert.ok(!cleaned1.includes('TOK_456'), 'api_key stripped from ws_postgres://');
+  assert.ok(cleaned1.startsWith('ws_postgres://db.internal:5432/prod'), `got ${cleaned1}`);
+  assert.ok(cleaned1.includes('env=prod'), 'benign query param preserved');
+
+  // Malformed port (:99999 fails new URL()) with userinfo + secret query params + benign param
+  const malformed =
+    'ws_postgres://admin:DB_PASS_123@db.internal:99999/prod?api_key=TOK_456&sig=SIG_789&private_key=PK_321&passwd=PW_111&credential=CR_222&env=prod#frag';
+  const c2 = { count: 0 };
+  const cleaned2 = scrubUrlCredentials(malformed, c2);
+  assert.ok(c2.count >= 6, 'should strip userinfo + all 5 secret query params on malformed URL');
+  for (const leaked of ['DB_PASS_123', 'TOK_456', 'SIG_789', 'PK_321', 'PW_111', 'CR_222']) {
+    assert.ok(!cleaned2.includes(leaked), `malformed URL must not leak ${leaked}, got ${cleaned2}`);
+  }
+  assert.ok(cleaned2.includes('env=prod#frag'), `benign param + fragment preserved, got ${cleaned2}`);
+
+  // Clean malformed URL without credentials stays byte-for-byte unchanged
+  const cleanMalformed = 'https://host.internal:99999/path?env=prod';
+  const c3 = { count: 0 };
+  assert.equal(scrubUrlCredentials(cleanMalformed, c3), cleanMalformed);
+  assert.equal(c3.count, 0);
+
+  // End-to-end across all 5 chargeback renderers
+  const rep = computeChargeback({
+    rows: [
+      {
+        workspace: underscored,
+        tier: 'cloud',
+        model: 'https://user:MAL_PASS_999@api.internal:99999/v1?api_key=TOK_456&signature=SIG_888',
+        actualCostUsd: 1.5,
+        estimatedCloudCostUsd: 2.0,
+        createdAt: NOW - 1000,
+      },
+    ],
+    nowMs: NOW,
+  });
+  for (const out of [
+    formatChargebackText(rep),
+    formatChargebackJson(rep),
+    formatChargebackCsv(rep),
+    formatChargebackMarkdown(rep),
+    formatChargebackHtml(rep),
+  ]) {
+    for (const secret of ['DB_PASS_123', 'TOK_456', 'MAL_PASS_999', 'SIG_888']) {
+      assert.ok(!out.includes(secret), `renderer leaked ${secret}`);
+    }
+  }
+});
+
+test('v3.2.0 audit fix #2 (MEDIUM #1): extreme 1e9 x 12,000 rows BigInt reconciliation stays penny-exact & UI fmtUsd aligned', async () => {
+  const rows = [];
+  for (let i = 0; i < 12_000; i++) {
+    rows.push({
+      workspace: `mega-${i % 3}`,
+      tier: 'cloud',
+      model: 'claude-opus-4',
+      inputTokens: 1e12,
+      outputTokens: 1e12,
+      actualCostUsd: 1e9,
+      estimatedCloudCostUsd: 1e9,
+      createdAt: NOW - (i + 1) * 1000,
+    });
+  }
+  const rep = computeChargeback({
+    rows,
+    overheadUsd: 1_000_000,
+    allocationBasis: 'tokens',
+    markupPct: 15.25,
+    nowMs: NOW,
+  });
+
+  // 12,000 * 1e9 USD = $1.2e13 = 1,200,000,000,000,000 cents (> old 1e15 clamp!)
+  assert.equal(rep.totals.directSpendCents, 1_200_000_000_000_000);
+  assert.equal(rep.totals.sharedOverheadCents, 100_000_000);
+  assert.equal(rep.reconciliation.ok, true);
+  assert.equal(rep.reconciliation.directDeltaCents, 0);
+  assert.equal(rep.reconciliation.overheadDeltaCents, 0);
+  assert.equal(rep.reconciliation.marginDeltaCents, 0);
+  assert.equal(rep.reconciliation.billableDeltaCents, 0);
+
+  const sumDirect = rep.costCenters.reduce((s, c) => s + c.directSpendCents, 0);
+  const sumOverhead = rep.costCenters.reduce((s, c) => s + c.allocatedOverheadCents, 0);
+  const sumMargin = rep.costCenters.reduce((s, c) => s + c.marginCents, 0);
+  const sumBillable = rep.costCenters.reduce((s, c) => s + c.billableCents, 0);
+  assert.equal(sumDirect, rep.totals.directSpendCents);
+  assert.equal(sumOverhead, rep.totals.sharedOverheadCents);
+  assert.equal(sumMargin, rep.totals.marginCents);
+  assert.equal(sumBillable, rep.totals.billableCents);
+  assert.equal(sumDirect + sumOverhead + sumMargin, sumBillable);
+
+  // Direct allocator handles >1e15 cents cleanly
+  const alloc = allocateCentsLargestRemainder(1_200_000_000_000_000, [
+    { key: 'a', weight: 1n },
+    { key: 'b', weight: 1n },
+    { key: 'c', weight: 1n },
+  ]);
+  assert.equal(alloc.reduce((a, b) => a + b, 0), 1_200_000_000_000_000);
+
+  // UI fmtUsd aligns with engine MAX_BILLABLE_COST_USD (does not prematurely clamp at 1e14)
+  const { document, byId } = createV320MockDom();
+  vm.runInNewContext(panelScript.body, {
+    document,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          format: CHARGEBACK_FORMAT,
+          profile: 'ledger',
+          allocationBasis: 'spend',
+          overheadUsd: 0,
+          markupPct: 0,
+          reconciliation: { ok: true, effectiveAllocationBasis: 'spend', overheadDeltaCents: 0, billableDeltaCents: 0 },
+          totals: {
+            directSpendUsd: 2.5e14,
+            allocatedOverheadUsd: 0,
+            marginUsd: 0,
+            billableUsd: 2.5e14,
+            avoidedCloudSpendUsd: 0,
+            netRoiPct: 0,
+            totalCostCenters: 1,
+            requests: 250000,
+            offloadRatePct: 0,
+          },
+          costCenters: [],
+        }),
+    }),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+  await flush();
+  assert.equal(byId.get('v320KpiBillableTotal').textContent, '$250000000000000.00');
+});
+
+test('v3.2.0 audit fix #3 (MEDIUM #2): >50 cost-center truncation reconciles CSV penny sums via rollup row + Markdown/HTML/UI notices', async () => {
+  const rows = Array.from({ length: 65 }, (_, i) => ({
+    workspace: `ws-${String(i + 1).padStart(3, '0')}`,
+    tier: i % 3 === 0 ? 'local' : i % 3 === 1 ? 'overflow' : 'cloud',
+    model: i % 3 === 0 ? 'qwen3.5-9b' : i % 3 === 1 ? 'qwen/qwen4-35b-a3b' : 'claude-sonnet-4',
+    inputTokens: 1000 + i * 137,
+    outputTokens: 200 + i * 19,
+    actualCostUsd: i % 3 === 0 ? 0 : Number((0.11 + i * 0.037).toFixed(6)),
+    estimatedCloudCostUsd: Number((0.55 + i * 0.09).toFixed(6)),
+    createdAt: NOW - (i + 1) * 1000,
+  }));
+  const rep = computeChargeback({ rows, overheadUsd: 100.01, markupPct: 12.5, nowMs: NOW });
+
+  assert.equal(rep.costCentersTruncated, true);
+  assert.equal(rep.costCenters.length, 50);
+  assert.ok(rep.omittedRollup, 'omittedRollup must be populated when truncated');
+  assert.equal(rep.omittedRollup.count, 15);
+
+  // CSV has 1 header + 50 top rows + 1 "(other 15 cost centers)" rollup row = 52 lines
+  const csv = formatChargebackCsv(rep);
+  const csvLines = csv.trim().split('\r\n');
+  assert.equal(csvLines.length, 52);
+  assert.ok(csvLines[51].startsWith('"(other 15 cost centers)",'));
+
+  // Summing EVERY numeric CSV column across all 51 data rows matches totals to the exact penny/unit!
+  const parseCsvRow = (line) => {
+    const out = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inQ) {
+        if (ch === '"' && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else if (ch === '"') {
+          inQ = false;
+        } else {
+          cur += ch;
+        }
+      } else if (ch === '"') {
+        inQ = true;
+      } else if (ch === ',') {
+        out.push(cur);
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur);
+    return out;
+  };
+
+  let csvReqs = 0;
+  let csvInTok = 0;
+  let csvOutTok = 0;
+  let csvTotTok = 0;
+  let csvLocalMicro = 0;
+  let csvOverflowMicro = 0;
+  let csvCloudMicro = 0;
+  let csvDirectCents = 0;
+  let csvOverheadCents = 0;
+  let csvMarginCents = 0;
+  let csvBillableCents = 0;
+  let csvAvoidedMicro = 0;
+
+  for (const line of csvLines.slice(1)) {
+    const cols = parseCsvRow(line);
+    csvReqs += Number(cols[1]);
+    csvInTok += Number(cols[2]);
+    csvOutTok += Number(cols[3]);
+    csvTotTok += Number(cols[4]);
+    csvLocalMicro += Math.round(Number(cols[5]) * 1e6);
+    csvOverflowMicro += Math.round(Number(cols[6]) * 1e6);
+    csvCloudMicro += Math.round(Number(cols[7]) * 1e6);
+    csvDirectCents += Math.round(Number(cols[8]) * 100);
+    csvOverheadCents += Math.round(Number(cols[9]) * 100);
+    csvMarginCents += Math.round(Number(cols[10]) * 100);
+    csvBillableCents += Math.round(Number(cols[11]) * 100);
+    csvAvoidedMicro += Math.round(Number(cols[12]) * 1e6);
+  }
+
+  assert.equal(csvReqs, rep.totals.requests);
+  assert.equal(csvInTok, rep.totals.inputTokens);
+  assert.equal(csvOutTok, rep.totals.outputTokens);
+  assert.equal(csvTotTok, rep.totals.totalTokens);
+  assert.equal(csvLocalMicro, Math.round(rep.totals.tierSpend.localUsd * 1e6));
+  assert.equal(csvOverflowMicro, Math.round(rep.totals.tierSpend.overflowUsd * 1e6));
+  assert.equal(csvCloudMicro, Math.round(rep.totals.tierSpend.cloudUsd * 1e6));
+  assert.equal(csvDirectCents, rep.totals.directSpendCents);
+  assert.equal(csvOverheadCents, rep.totals.allocatedOverheadCents);
+  assert.equal(csvMarginCents, rep.totals.marginCents);
+  assert.equal(csvBillableCents, rep.totals.billableCents);
+  assert.equal(csvAvoidedMicro, Math.round(rep.totals.avoidedCloudSpendUsd * 1e6));
+
+  // Markdown includes explicit truncation note + rollup row
+  const md = formatChargebackMarkdown(rep);
+  assert.match(md, /15 other cost centers/);
+  assert.match(md, /Truncated to top 50 cost centers/i);
+  assert.match(md, /totals reflect all 65 cost centers/i);
+
+  // HTML includes rollup row
+  const html = formatChargebackHtml(rep);
+  assert.ok(html.includes('(other 15 cost centers)'));
+
+  // VM sandbox UI displays truncation indicator in #v320ChargebackMeta AND rollup footer row
+  const { document, byId } = createV320MockDom();
+  vm.runInNewContext(panelScript.body, {
+    document,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(rep),
+    }),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+  await flush();
+  const renderedRows = byId.get('v320ChargebackRows').children;
+  assert.equal(renderedRows.length, 51, '50 cost-center rows + 1 truncated rollup footer row');
+  assert.equal(renderedRows[50].getAttribute('data-chargeback-truncated'), 'true');
+  assert.match(byId.get('v320ChargebackMeta').textContent, /Showing top 50 of 65 cost centers \(truncated/i);
+});
+
+test('v3.2.0 audit fix #4 (LOW #1): SVG stacked bar heights stay strictly clamped inside viewBox even on malformed direct+overhead+margin > billable', () => {
+  const malformedReport = {
+    days: 30,
+    profile: 'ledger',
+    workspace: 'all',
+    overheadUsd: 50,
+    allocationBasis: 'spend',
+    markupPct: 50,
+    reconciliation: { ok: false, effectiveAllocationBasis: 'spend', overheadDeltaCents: 0, billableDeltaCents: 0 },
+    totals: { totalCostCenters: 2, requests: 2, billableUsd: 10 },
+    costCenters: [
+      {
+        workspace: 'malformed-huge',
+        requests: 1,
+        totalTokens: 1000,
+        directSpendUsd: 50,
+        allocatedOverheadUsd: 50,
+        marginUsd: 50,
+        billableUsd: 10, // intentionally < direct + overhead + margin
+        avoidedCloudSpendUsd: 0,
+        netRoiPct: 0,
+        dominantTier: 'cloud',
+        dominantModel: 'claude-sonnet-4',
+      },
+      {
+        workspace: 'tiny-segs',
+        requests: 1,
+        totalTokens: 1000,
+        directSpendUsd: 149.98,
+        allocatedOverheadUsd: 0.01,
+        marginUsd: 0.01,
+        billableUsd: 150,
+        avoidedCloudSpendUsd: 0,
+        netRoiPct: 0,
+        dominantTier: 'cloud',
+        dominantModel: 'claude-sonnet-4',
+      },
+    ],
+  };
+
+  const html = formatChargebackHtml(malformedReport);
+  const svgMatch = html.match(/<svg[^>]*id="chargebackStackChart"[\s\S]*?<\/svg>/);
+  assert.ok(svgMatch, 'SVG chart present');
+  const svg = svgMatch[0];
+  const rectRe = /<rect\s+class="(bar-(?:direct|overhead|margin))"\s+x="([^"]+)"\s+y="([^"]+)"\s+width="([^"]+)"\s+height="([^"]+)"\/>/g;
+  const rects = [...svg.matchAll(rectRe)];
+  assert.ok(rects.length >= 4, 'bar segments rendered');
+  for (const [, cls, xStr, yStr, wStr, hStr] of rects) {
+    const x = Number(xStr);
+    const y = Number(yStr);
+    const w = Number(wStr);
+    const h = Number(hStr);
+    assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(w) && Number.isFinite(h));
+    assert.ok(y >= 26, `${cls} y=${y} must not overshoot padT=26`);
+    assert.ok(h >= 0, `${cls} height=${h} must be non-negative`);
+    assert.ok(y + h <= 216.1, `${cls} bottom=${y + h} must stay inside plot baseY=216`);
+  }
+  const valRe = /<text\s+class="svg-val"\s+x="([^"]+)"\s+y="([^"]+)"/g;
+  for (const [, , yStr] of svg.matchAll(valRe)) {
+    const y = Number(yStr);
+    assert.ok(y >= 14 && y <= 216, `value label y=${y} must stay inside SVG viewBox`);
+  }
+});
+
+test('v3.2.0 audit fix #5 (LOW #2): writeFileSecureNoFollow tightens pre-existing 0o644 file to 0o600 BEFORE writeSync', () => {
+  // Static check: fchmodSync appears before writeSync inside writeFileSecureNoFollow
+  const cliSrc = fs.readFileSync(CLI, 'utf8');
+  const fnStart = cliSrc.indexOf('function writeFileSecureNoFollow(');
+  assert.ok(fnStart !== -1);
+  const fnEnd = cliSrc.indexOf('\nfunction ', fnStart + 1);
+  const fnBody = cliSrc.slice(fnStart, fnEnd);
+  const fstatIdx = fnBody.indexOf('fstatSync(fd).isFile()');
+  const fchmodIdx = fnBody.indexOf('fchmodSync(fd, 0o600)');
+  const writeIdx = fnBody.indexOf('writeSync(fd,');
+  assert.ok(fstatIdx !== -1 && fchmodIdx !== -1 && writeIdx !== -1);
+  assert.ok(fstatIdx < fchmodIdx && fchmodIdx < writeIdx, 'fchmodSync(fd, 0o600) must run after fstatSync and before writeSync');
+
+  // Functional check: pre-existing 0o644 file is tightened to 0o600 on both --out and --html
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v320-chmod-'));
+  try {
+    const env = { AGENTRELAY_DB: path.join(dir, 'unused.db') };
+    const preOut = path.join(dir, 'pre-existing.csv');
+    const preHtml = path.join(dir, 'pre-existing.html');
+    fs.writeFileSync(preOut, 'old', 'utf8');
+    fs.writeFileSync(preHtml, 'old', 'utf8');
+    fs.chmodSync(preOut, 0o644);
+    fs.chmodSync(preHtml, 0o644);
+    assert.equal(fs.statSync(preOut).mode & 0o777, 0o644);
+    assert.equal(fs.statSync(preHtml).mode & 0o777, 0o644);
+
+    const r1 = runCli(['chargeback', '--profile', 'solo-founder', '--csv', '--out', preOut], env);
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.equal(fs.statSync(preOut).mode & 0o777, 0o600, 'pre-existing 0o644 --out tightened to 0o600');
+
+    const r2 = runCli(['chargeback', '--profile', 'solo-founder', '--html', preHtml], env);
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.equal(fs.statSync(preHtml).mode & 0o777, 0o600, 'pre-existing 0o644 --html tightened to 0o600');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.2.0 audit fix #6 (INFO): underscore-prefixed AKIA/Bearer & multiline whitespace boundaries redacted across all layers', () => {
+  const awsToken = 'aws_AKIAIOSFODNN7EXAMPLE';
+  assert.equal(detectSecretKind(awsToken), 'aws-access-key');
+  assert.equal(scrubSecrets(awsToken), 'aws_[REDACTED]');
+  assert.equal(cleanSecretSafe(awsToken), 'aws_[REDACTED]');
+  assert.equal(sanitizeChargebackLabel(awsToken), 'aws_[REDACTED]');
+
+  const bearerToken = 'auth_Bearer SECRET_TOKEN_998877';
+  assert.equal(detectSecretKind(bearerToken), 'bearer-token');
+  assert.ok(!redactSecretValues(bearerToken).includes('SECRET_TOKEN_998877'));
+  assert.ok(!cleanSecretSafe(bearerToken).includes('SECRET_TOKEN_998877'));
+
+  // Multiline whitespace normalized to spaces BEFORE cleanSecretSafe preserves word boundaries
+  const multiBearer = 'line1\nBearer MULTILINE_SECRET_776655';
+  const multiUrl = 'line1\npostgres://u:LINE_PASS_4433@db.internal/app';
+  const cleanLabel1 = sanitizeChargebackLabel(multiBearer);
+  const cleanLabel2 = sanitizeChargebackLabel(multiUrl);
+  assert.ok(!cleanLabel1.includes('MULTILINE_SECRET_776655'), `got ${cleanLabel1}`);
+  assert.equal(cleanLabel1, 'line1 [REDACTED]');
+  assert.ok(!cleanLabel2.includes('LINE_PASS_4433'), `got ${cleanLabel2}`);
+  assert.equal(cleanLabel2, 'line1 postgres://db.internal/app');
+
+  const csvCell = sanitizeChargebackCsvCell(multiBearer);
+  assert.ok(!csvCell.includes('MULTILINE_SECRET_776655'), `CSV leaked multiline bearer: ${csvCell}`);
+  assert.equal(csvCell, '"line1 [REDACTED]"');
+});
+
+test('v3.2.0 audit fix #1b (HIGH): malformed URL fallback handles trailing punctuation & percent-encoded secret param names', () => {
+  const wrapped = '(postgres://u:PASS_77@db.internal:99999/prod?token=TOK_88&api%5Fkey=ENC_SECRET_999&safe=1),';
+  const c = { count: 0 };
+  const cleaned = scrubUrlCredentials(wrapped, c);
+  assert.ok(c.count >= 3, 'userinfo + token + percent-encoded api_key stripped');
+  assert.ok(!cleaned.includes('PASS_77'));
+  assert.ok(!cleaned.includes('TOK_88'));
+  assert.ok(!cleaned.includes('ENC_SECRET_999'));
+  assert.equal(cleaned, '(postgres://db.internal:99999/prod?safe=1),');
+});
+
+test('v3.2.0 audit fix #2b (MEDIUM #1/#2): omittedRollup is null when <=50 cost centers and exact BigInt reconciled when >50', () => {
+  const small = computeChargeback({ profile: 'solo-founder', overheadUsd: 10, markupPct: 10, nowMs: NOW });
+  assert.equal(small.costCentersTruncated, false);
+  assert.equal(small.omittedRollup, null);
+
+  // 55 workspaces with extreme 1e9 per-row spend & 50% markup -> exact penny reconciliation across displayed + omittedRollup
+  const rows = [];
+  for (let i = 0; i < 55; i++) {
+    rows.push({
+      workspace: `ext-${String(i).padStart(2, '0')}`,
+      tier: 'cloud',
+      model: 'claude-opus-4',
+      inputTokens: 1e12,
+      outputTokens: 5e11,
+      actualCostUsd: 1e9,
+      estimatedCloudCostUsd: 1e9,
+      createdAt: NOW - (i + 1) * 1000,
+    });
+  }
+  const bigRep = computeChargeback({ rows, overheadUsd: 1234.56, markupPct: 50, allocationBasis: 'spend', nowMs: NOW });
+  assert.equal(bigRep.costCentersTruncated, true);
+  assert.equal(bigRep.reconciliation.ok, true);
+  assert.ok(bigRep.omittedRollup && bigRep.omittedRollup.count === 5);
+
+  const dispDirect = bigRep.costCenters.reduce((s, c) => s + c.directSpendCents, 0);
+  const dispOv = bigRep.costCenters.reduce((s, c) => s + c.allocatedOverheadCents, 0);
+  const dispMg = bigRep.costCenters.reduce((s, c) => s + c.marginCents, 0);
+  const dispBill = bigRep.costCenters.reduce((s, c) => s + c.billableCents, 0);
+  assert.equal(dispDirect + bigRep.omittedRollup.directSpendCents, bigRep.totals.directSpendCents);
+  assert.equal(dispOv + bigRep.omittedRollup.allocatedOverheadCents, bigRep.totals.allocatedOverheadCents);
+  assert.equal(dispMg + bigRep.omittedRollup.marginCents, bigRep.totals.marginCents);
+  assert.equal(dispBill + bigRep.omittedRollup.billableCents, bigRep.totals.billableCents);
 });

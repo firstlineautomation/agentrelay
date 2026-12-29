@@ -10567,8 +10567,9 @@
         const n = parseNum(v);
         return Number.isFinite(n) ? String(Math.max(0, Math.round(n))) : '0';
       };
+      const MAX_CHARGEBACK_USD = 500002000000000;
       const fmtUsd = (v) => {
-        const n = clampNum(v, 0, 1e14, 0);
+        const n = clampNum(v, 0, MAX_CHARGEBACK_USD, 0);
         return `$${n.toFixed(2)}`;
       };
       const fmtPct = (v) => {
@@ -10734,6 +10735,88 @@
 
             return tr;
           });
+          if (report && report.costCentersTruncated) {
+            const om = report.omittedRollup && typeof report.omittedRollup === 'object' ? report.omittedRollup : null;
+            const trTrunc = document.createElement('tr');
+            trTrunc.setAttribute('data-chargeback-truncated', 'true');
+            if (om) {
+              const omCount = Math.max(1, Number(fmtInt(om.count)) || 1);
+              const omReqs = fmtInt(om.requests);
+              const omToks = fmtInt(om.totalTokens ?? om.tokens);
+              const omTier = (om.tierSpend && typeof om.tierSpend === 'object' && om.tierSpend) || {};
+
+              const tdWs = document.createElement('td');
+              const wsSpan = document.createElement('span');
+              wsSpan.className = 'v320-mono';
+              wsSpan.textContent = `(other ${omCount} cost centers)`;
+              tdWs.appendChild(wsSpan);
+              const wsSub = document.createElement('span');
+              wsSub.className = 'v320-sub';
+              wsSub.textContent = `${omReqs} reqs · ${omToks} tok · truncated rollup`;
+              tdWs.appendChild(wsSub);
+              trTrunc.appendChild(tdWs);
+
+              const tdTier = document.createElement('td');
+              const tPill = document.createElement('span');
+              tPill.className = 'v080-pill ok';
+              tPill.textContent = 'rollup';
+              tdTier.appendChild(tPill);
+              const mSub = document.createElement('span');
+              mSub.className = 'v320-sub v320-mono';
+              mSub.textContent = 'multiple';
+              tdTier.appendChild(mSub);
+              trTrunc.appendChild(tdTier);
+
+              const tdDirect = document.createElement('td');
+              tdDirect.className = 'num v320-mono';
+              tdDirect.textContent = fmtUsd(om.directSpendUsd);
+              const dSub = document.createElement('span');
+              dSub.className = 'v320-sub';
+              dSub.textContent = `T2 ${fmtUsd(omTier.overflowUsd)} · T3 ${fmtUsd(omTier.cloudUsd)}`;
+              tdDirect.appendChild(dSub);
+              trTrunc.appendChild(tdDirect);
+
+              const tdOv = document.createElement('td');
+              tdOv.className = 'num v320-mono';
+              tdOv.textContent = fmtUsd(om.allocatedOverheadUsd);
+              const ovSub = document.createElement('span');
+              ovSub.className = 'v320-sub';
+              ovSub.textContent = fmtPct(om.overheadSharePct);
+              tdOv.appendChild(ovSub);
+              trTrunc.appendChild(tdOv);
+
+              const tdMg = document.createElement('td');
+              tdMg.className = 'num v320-mono';
+              tdMg.textContent = fmtUsd(om.marginUsd);
+              trTrunc.appendChild(tdMg);
+
+              const tdBill = document.createElement('td');
+              tdBill.className = 'num v320-mono';
+              const bStrong = document.createElement('strong');
+              bStrong.textContent = fmtUsd(om.billableUsd);
+              tdBill.appendChild(bStrong);
+              const bSub = document.createElement('span');
+              bSub.className = 'v320-sub';
+              bSub.textContent = fmtPct(om.billableSharePct);
+              tdBill.appendChild(bSub);
+              trTrunc.appendChild(tdBill);
+
+              const tdAvoid = document.createElement('td');
+              tdAvoid.className = 'num v320-mono';
+              tdAvoid.textContent = fmtUsd(om.avoidedCloudSpendUsd);
+              const roiSub = document.createElement('span');
+              roiSub.className = 'v320-sub';
+              roiSub.textContent = `ROI ${fmtRoi(om.netRoiPct)}`;
+              tdAvoid.appendChild(roiSub);
+              trTrunc.appendChild(tdAvoid);
+            } else {
+              const tdNote = document.createElement('td');
+              tdNote.setAttribute('colspan', '7');
+              tdNote.textContent = `Showing top ${centersRaw.length} of ${totalCenters} cost centers (truncated; totals reflect all ${totalCenters} cost centers).`;
+              trTrunc.appendChild(tdNote);
+            }
+            trs.push(trTrunc);
+          }
           tbody.replaceChildren(...trs);
         } else {
           const tr = document.createElement('tr');
@@ -10744,8 +10827,12 @@
           tbody.replaceChildren(tr);
         }
 
+        const truncNote =
+          report && report.costCentersTruncated
+            ? ` · Showing top ${centersRaw.length} of ${totalCenters} cost centers (truncated; totals reflect all ${totalCenters})`
+            : '';
         $('v320ChargebackMeta').textContent =
-          `Profile ${safeProfile} · Basis ${effBasis} · ${totalCenters} cost centers · Billable ${fmtUsd(t.billableUsd)} (direct ${fmtUsd(t.directSpendUsd)} + overhead ${fmtUsd(t.allocatedOverheadUsd)} + margin ${fmtUsd(t.marginUsd)}) · ${reconOk ? 'penny-reconciled' : 'unreconciled'}.`;
+          `Profile ${safeProfile} · Basis ${effBasis} · ${totalCenters} cost centers${truncNote} · Billable ${fmtUsd(t.billableUsd)} (direct ${fmtUsd(t.directSpendUsd)} + overhead ${fmtUsd(t.allocatedOverheadUsd)} + margin ${fmtUsd(t.marginUsd)}) · ${reconOk ? 'penny-reconciled' : 'unreconciled'}.`;
       }
 
       async function loadChargeback() {

@@ -77,6 +77,8 @@ const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
 const MAX_ENTRY_COST_USD = 1e9;
 const MAX_TOTAL_COST_USD = MAX_ENTRY_COST_USD * CHARGEBACK_MAX_ROWS;
+const MAX_BILLABLE_COST_USD = (MAX_TOTAL_COST_USD + CHARGEBACK_MAX_OVERHEAD_USD) * 2;
+const MAX_TOTAL_CENTS_BIG = BigInt(Math.round(MAX_BILLABLE_COST_USD * 100));
 const MAX_ENTRY_TOKENS = 1e12;
 const MAX_SAFE_DATE_MS = 8.64e15;
 const MAX_MODEL_LEN = 128;
@@ -142,6 +144,9 @@ const centsToUsd = (cents) => {
   return cbRound2(c / 100);
 };
 
+const centsBigToUsd = (centsBig) => Number(centsBig) / 100;
+const microBigToUsd = (microBig) => Number(microBig) / 1e6;
+
 function resolveSafeNowMs(rawNow, days) {
   if (rawNow === null || rawNow === undefined || rawNow === '' || typeof rawNow === 'boolean') {
     return Date.now();
@@ -152,12 +157,10 @@ function resolveSafeNowMs(rawNow, days) {
 }
 
 /**
- * Strip ANSI/C1-CSI/control -> scrub secrets & URL credentials -> normalize delimiters -> re-scrub BEFORE truncation.
+ * Normalize whitespace delimiters -> strip ANSI/C1-CSI/control & scrub secrets/URL credentials BEFORE truncation.
  */
 export function sanitizeChargebackLabel(value, maxLen = CHARGEBACK_MAX_WORKSPACE_LENGTH, fallback = 'default') {
-  const cleaned = cleanSecretSafe(
-    cleanSecretSafe(String(value ?? '').trim()).replace(/[\r\n\t]+/g, ' ')
-  )
+  const cleaned = cleanSecretSafe(String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim())
     .slice(0, maxLen)
     .trim();
   return cleaned || fallback;
@@ -313,20 +316,11 @@ export function parseChargebackQuery(searchParams) {
 /* Exact Integer-Cent / Largest-Remainder (Hamilton Method) Allocator        */
 /* ------------------------------------------------------------------------- */
 
-/**
- * Exact penny-reconciled Largest-Remainder (Hamilton Method) allocator using BigInt arithmetic.
- *
- * Given an integer `totalCents >= 0` and an array of `{ key, weight }` items (non-negative finite
- * integer or BigInt weights), returns an array of non-negative safe integers `allocated[i]` such that:
- *   - `sum(allocated) === totalCents` whenever `items.length > 0` and `sum(weights) > 0`
- *   - Deterministic tie-breaking: largest remainder DESC, largest weight DESC, lexicographical key ASC.
- */
-export function allocateCentsLargestRemainder(totalCents, items = []) {
+function allocateCentsLargestRemainderBigInt(totalCentsBig, items = []) {
   const n = Array.isArray(items) ? items.length : 0;
   if (n === 0) return [];
-  const rawTotal = Number(totalCents);
-  const safeTotal = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.min(1e15, Math.round(rawTotal)) : 0;
-  if (!Number.isFinite(safeTotal) || safeTotal === 0) return new Array(n).fill(0);
+  const T = typeof totalCentsBig === 'bigint' && totalCentsBig > 0n ? totalCentsBig : 0n;
+  if (T === 0n) return new Array(n).fill(0n);
 
   const weights = items.map((item) => {
     const raw = item && typeof item === 'object' ? item.weight : 0;
@@ -339,9 +333,8 @@ export function allocateCentsLargestRemainder(totalCents, items = []) {
 
   let sumW = 0n;
   for (const w of weights) sumW += w;
-  if (sumW <= 0n) return new Array(n).fill(0);
+  if (sumW <= 0n) return new Array(n).fill(0n);
 
-  const T = BigInt(safeTotal);
   const floors = new Array(n);
   const remainders = new Array(n);
   let floorSum = 0n;
@@ -370,7 +363,33 @@ export function allocateCentsLargestRemainder(totalCents, items = []) {
     }
   }
 
-  return floors.map((v) => Number(v));
+  return floors;
+}
+
+/**
+ * Exact penny-reconciled Largest-Remainder (Hamilton Method) allocator using BigInt arithmetic.
+ *
+ * Given an integer `totalCents >= 0` (Number or BigInt) and an array of `{ key, weight }` items
+ * (non-negative finite integer or BigInt weights), returns an array of non-negative integers `allocated[i]`
+ * such that:
+ *   - `sum(allocated) === totalCents` whenever `items.length > 0` and `sum(weights) > 0`
+ *   - Deterministic tie-breaking: largest remainder DESC, largest weight DESC, lexicographical key ASC.
+ */
+export function allocateCentsLargestRemainder(totalCents, items = []) {
+  const n = Array.isArray(items) ? items.length : 0;
+  if (n === 0) return [];
+  let totalBig = 0n;
+  if (typeof totalCents === 'bigint') {
+    if (totalCents <= 0n) return new Array(n).fill(0);
+    totalBig = totalCents > MAX_TOTAL_CENTS_BIG ? MAX_TOTAL_CENTS_BIG : totalCents;
+  } else {
+    const rawTotal = Number(totalCents);
+    if (!Number.isFinite(rawTotal) || rawTotal <= 0) return new Array(n).fill(0);
+    const capped = Math.min(Number(MAX_TOTAL_CENTS_BIG), Math.round(rawTotal));
+    if (!Number.isFinite(capped) || capped <= 0) return new Array(n).fill(0);
+    totalBig = BigInt(capped);
+  }
+  return allocateCentsLargestRemainderBigInt(totalBig, items).map((v) => Number(v));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -608,15 +627,20 @@ function normalizeChargebackRow(row, pricing) {
     estimatedCloudCostUsd = cbRound6(Math.min(MAX_ENTRY_COST_USD, Math.max(actualCostUsd, derived)));
   }
 
+  const inputTokensBig = BigInt(inputTokens);
+  const outputTokensBig = BigInt(outputTokens);
+  const actualCostMicroUsd = BigInt(Math.round(actualCostUsd * 1e6));
+  const estimatedCloudCostMicroUsd = BigInt(Math.round(estimatedCloudCostUsd * 1e6));
+
   return {
     workspace,
     tier,
     model,
-    inputTokens,
-    outputTokens,
-    totalTokens: inputTokens + outputTokens,
-    actualCostUsd,
-    estimatedCloudCostUsd,
+    inputTokensBig,
+    outputTokensBig,
+    totalTokensBig: inputTokensBig + outputTokensBig,
+    actualCostMicroUsd,
+    estimatedCloudCostMicroUsd,
     ts,
   };
 }
@@ -628,14 +652,14 @@ function createWorkspaceAcc(workspace) {
     localRequests: 0,
     overflowRequests: 0,
     cloudRequests: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    localSpendUsd: 0,
-    overflowSpendUsd: 0,
-    cloudSpendUsd: 0,
-    directSpendExactUsd: 0,
-    cloudBaselineUsd: 0,
+    inputTokensBig: 0n,
+    outputTokensBig: 0n,
+    totalTokensBig: 0n,
+    localSpendMicroUsd: 0n,
+    overflowSpendMicroUsd: 0n,
+    cloudSpendMicroUsd: 0n,
+    directSpendMicroUsd: 0n,
+    cloudBaselineMicroUsd: 0n,
     modelCounts: Object.create(null),
   };
 }
@@ -667,8 +691,8 @@ function dominantModelOf(acc, fallbackTier) {
 }
 
 function computeNetRoiPct(cloudBaselineUsd, billableUsd) {
-  const base = cbSafeNonNeg(cloudBaselineUsd, MAX_TOTAL_COST_USD);
-  const bill = cbSafeNonNeg(billableUsd, MAX_TOTAL_COST_USD);
+  const base = cbSafeNonNeg(cloudBaselineUsd, MAX_BILLABLE_COST_USD);
+  const bill = cbSafeNonNeg(billableUsd, MAX_BILLABLE_COST_USD);
   if (bill <= 0) {
     return base > 0 ? 100 : 0;
   }
@@ -754,20 +778,20 @@ export function computeChargeback({
     acc.requests += 1;
     if (r.tier === 'local') {
       acc.localRequests += 1;
-      acc.localSpendUsd += r.actualCostUsd;
+      acc.localSpendMicroUsd += r.actualCostMicroUsd;
     } else if (r.tier === 'overflow') {
       acc.overflowRequests += 1;
-      acc.overflowSpendUsd += r.actualCostUsd;
+      acc.overflowSpendMicroUsd += r.actualCostMicroUsd;
     } else {
       acc.cloudRequests += 1;
-      acc.cloudSpendUsd += r.actualCostUsd;
+      acc.cloudSpendMicroUsd += r.actualCostMicroUsd;
     }
 
-    acc.inputTokens += r.inputTokens;
-    acc.outputTokens += r.outputTokens;
-    acc.totalTokens += r.totalTokens;
-    acc.directSpendExactUsd += r.actualCostUsd;
-    acc.cloudBaselineUsd += r.estimatedCloudCostUsd;
+    acc.inputTokensBig += r.inputTokensBig;
+    acc.outputTokensBig += r.outputTokensBig;
+    acc.totalTokensBig += r.totalTokensBig;
+    acc.directSpendMicroUsd += r.actualCostMicroUsd;
+    acc.cloudBaselineMicroUsd += r.estimatedCloudCostMicroUsd;
     acc.modelCounts[r.model] = (acc.modelCounts[r.model] || 0) + 1;
   }
 
@@ -776,17 +800,18 @@ export function computeChargeback({
     .sort(cmpStr)
     .map((k) => wsMap[k]);
 
-  const sharedOverheadCents = Math.round(opts.overheadUsd * 100);
+  const sharedOverheadCentsBig = BigInt(Math.round(opts.overheadUsd * 100));
 
-  // Compute exact direct spend cents via largest-remainder reconciliation against total ledger direct spend
-  const totalDirectExactUsd = accList.reduce((sum, a) => sum + a.directSpendExactUsd, 0);
-  const totalDirectSpendCents = Math.round(totalDirectExactUsd * 100);
+  // Compute exact direct spend cents in BigInt via largest-remainder reconciliation
+  let totalDirectMicroUsdBig = 0n;
+  for (const a of accList) totalDirectMicroUsdBig += a.directSpendMicroUsd;
+  const totalDirectSpendCentsBig = (totalDirectMicroUsdBig + 5000n) / 10000n;
 
   const directMicroWeights = accList.map((a) => ({
     key: a.workspace,
-    weight: Math.round(a.directSpendExactUsd * 1e6),
+    weight: a.directSpendMicroUsd,
   }));
-  const directCentsAlloc = allocateCentsLargestRemainder(totalDirectSpendCents, directMicroWeights);
+  const directCentsAllocBig = allocateCentsLargestRemainderBigInt(totalDirectSpendCentsBig, directMicroWeights);
 
   // Determine effective overhead allocation basis (graceful fallback if chosen basis sums to 0)
   let effectiveAllocationBasis = opts.allocationBasis;
@@ -795,76 +820,85 @@ export function computeChargeback({
       key: a.workspace,
       weight:
         basis === 'spend'
-          ? Math.round(a.directSpendExactUsd * 1e6)
+          ? a.directSpendMicroUsd
           : basis === 'tokens'
-            ? Math.round(a.totalTokens)
-            : Math.round(a.requests),
+            ? a.totalTokensBig
+            : BigInt(a.requests),
     }));
 
   let overheadWeights = weightsForBasis(effectiveAllocationBasis);
-  let overheadWeightSum = overheadWeights.reduce((s, item) => s + item.weight, 0);
-  if (accList.length > 0 && overheadWeightSum <= 0) {
+  let overheadWeightSum = overheadWeights.reduce((s, item) => s + item.weight, 0n);
+  if (accList.length > 0 && overheadWeightSum <= 0n) {
     if (effectiveAllocationBasis !== 'requests') {
       const reqWeights = weightsForBasis('requests');
-      const reqSum = reqWeights.reduce((s, item) => s + item.weight, 0);
-      if (reqSum > 0) {
+      const reqSum = reqWeights.reduce((s, item) => s + item.weight, 0n);
+      if (reqSum > 0n) {
         effectiveAllocationBasis = 'requests';
         overheadWeights = reqWeights;
         overheadWeightSum = reqSum;
       }
     }
-    if (overheadWeightSum <= 0) {
+    if (overheadWeightSum <= 0n) {
       effectiveAllocationBasis = 'equal';
-      overheadWeights = accList.map((a) => ({ key: a.workspace, weight: 1 }));
+      overheadWeights = accList.map((a) => ({ key: a.workspace, weight: 1n }));
     }
   }
 
-  const overheadCentsAlloc =
-    accList.length > 0 ? allocateCentsLargestRemainder(sharedOverheadCents, overheadWeights) : [];
+  const overheadCentsAllocBig =
+    accList.length > 0 ? allocateCentsLargestRemainderBigInt(sharedOverheadCentsBig, overheadWeights) : [];
 
-  // Subtotal & optional agency margin (exact penny-reconciled via largest-remainder)
-  const subtotalCentsList = accList.map((_, i) => directCentsAlloc[i] + overheadCentsAlloc[i]);
-  const totalSubtotalCents = subtotalCentsList.reduce((s, c) => s + c, 0);
-  const totalMarginCents =
-    opts.markupPct > 0 && totalSubtotalCents > 0
-      ? Math.round((totalSubtotalCents * opts.markupPct) / 100)
-      : 0;
+  // Subtotal & optional agency margin (exact BigInt integer-cent reconciliation)
+  const subtotalCentsBigList = accList.map((_, i) => directCentsAllocBig[i] + overheadCentsAllocBig[i]);
+  let totalSubtotalCentsBig = 0n;
+  for (const c of subtotalCentsBigList) totalSubtotalCentsBig += c;
+
+  const markupBps = BigInt(Math.round(opts.markupPct * 100));
+  const totalMarginCentsBig =
+    markupBps > 0n && totalSubtotalCentsBig > 0n
+      ? (totalSubtotalCentsBig * markupBps + 5000n) / 10000n
+      : 0n;
   const marginWeights = accList.map((a, i) => ({
     key: a.workspace,
-    weight: subtotalCentsList[i],
+    weight: subtotalCentsBigList[i],
   }));
-  const marginCentsAlloc =
-    accList.length > 0 && totalMarginCents > 0
-      ? allocateCentsLargestRemainder(totalMarginCents, marginWeights)
-      : new Array(accList.length).fill(0);
+  const marginCentsAllocBig =
+    accList.length > 0 && totalMarginCentsBig > 0n
+      ? allocateCentsLargestRemainderBigInt(totalMarginCentsBig, marginWeights)
+      : new Array(accList.length).fill(0n);
 
-  const totalBillableCents = totalSubtotalCents + totalMarginCents;
+  const totalBillableCentsBig = totalSubtotalCentsBig + totalMarginCentsBig;
 
   // Build full cost center items (before top-50 preview cap)
   let totalRequests = 0;
   let totalLocalRequests = 0;
   let totalOverflowRequests = 0;
   let totalCloudRequests = 0;
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  let totalTokens = 0;
-  let totalLocalSpendUsd = 0;
-  let totalOverflowSpendUsd = 0;
-  let totalCloudSpendUsd = 0;
-  let totalCloudBaselineUsd = 0;
-  let totalAvoidedCloudSpendUsd = 0;
-  let sumAllocatedOverheadCents = 0;
-  let sumDirectSpendCents = 0;
-  let sumMarginCents = 0;
-  let sumWorkspaceBillableCents = 0;
+  let totalInputTokensBig = 0n;
+  let totalOutputTokensBig = 0n;
+  let totalTokensBig = 0n;
+  let totalLocalSpendMicroUsdBig = 0n;
+  let totalOverflowSpendMicroUsdBig = 0n;
+  let totalCloudSpendMicroUsdBig = 0n;
+  let totalCloudBaselineMicroUsdBig = 0n;
+  let totalAvoidedCloudSpendMicroUsdBig = 0n;
+  let sumAllocatedOverheadCentsBig = 0n;
+  let sumDirectSpendCentsBig = 0n;
+  let sumMarginCentsBig = 0n;
+  let sumWorkspaceBillableCentsBig = 0n;
 
-  const allCostCenters = accList.map((acc, i) => {
-    const directCents = directCentsAlloc[i];
-    const ovCents = overheadCentsAlloc[i];
-    const mgCents = marginCentsAlloc[i];
-    const billCents = directCents + ovCents + mgCents;
+  const sharedOverheadCentsNum = Number(sharedOverheadCentsBig);
+  const totalBillableCentsNum = Number(totalBillableCentsBig);
 
-    const avoidedUsd = cbRound6(Math.max(0, acc.cloudBaselineUsd - acc.directSpendExactUsd));
+  const allEntries = accList.map((acc, i) => {
+    const directCentsBig = directCentsAllocBig[i];
+    const ovCentsBig = overheadCentsAllocBig[i];
+    const mgCentsBig = marginCentsAllocBig[i];
+    const billCentsBig = directCentsBig + ovCentsBig + mgCentsBig;
+
+    const avoidedMicroBig =
+      acc.cloudBaselineMicroUsd > acc.directSpendMicroUsd
+        ? acc.cloudBaselineMicroUsd - acc.directSpendMicroUsd
+        : 0n;
     const domTier = dominantTierOf(acc);
     const domModel = dominantModelOf(acc, domTier);
 
@@ -872,110 +906,217 @@ export function computeChargeback({
     totalLocalRequests += acc.localRequests;
     totalOverflowRequests += acc.overflowRequests;
     totalCloudRequests += acc.cloudRequests;
-    totalInputTokens += acc.inputTokens;
-    totalOutputTokens += acc.outputTokens;
-    totalTokens += acc.totalTokens;
-    totalLocalSpendUsd += acc.localSpendUsd;
-    totalOverflowSpendUsd += acc.overflowSpendUsd;
-    totalCloudSpendUsd += acc.cloudSpendUsd;
-    totalCloudBaselineUsd += acc.cloudBaselineUsd;
-    totalAvoidedCloudSpendUsd += avoidedUsd;
+    totalInputTokensBig += acc.inputTokensBig;
+    totalOutputTokensBig += acc.outputTokensBig;
+    totalTokensBig += acc.totalTokensBig;
+    totalLocalSpendMicroUsdBig += acc.localSpendMicroUsd;
+    totalOverflowSpendMicroUsdBig += acc.overflowSpendMicroUsd;
+    totalCloudSpendMicroUsdBig += acc.cloudSpendMicroUsd;
+    totalCloudBaselineMicroUsdBig += acc.cloudBaselineMicroUsd;
+    totalAvoidedCloudSpendMicroUsdBig += avoidedMicroBig;
 
-    sumDirectSpendCents += directCents;
-    sumAllocatedOverheadCents += ovCents;
-    sumMarginCents += mgCents;
-    sumWorkspaceBillableCents += billCents;
+    sumDirectSpendCentsBig += directCentsBig;
+    sumAllocatedOverheadCentsBig += ovCentsBig;
+    sumMarginCentsBig += mgCentsBig;
+    sumWorkspaceBillableCentsBig += billCentsBig;
 
-    return {
+    const cloudBaselineUsd = microBigToUsd(acc.cloudBaselineMicroUsd);
+    const billableUsd = centsBigToUsd(billCentsBig);
+
+    const item = {
       workspace: acc.workspace,
       requests: acc.requests,
       localRequests: acc.localRequests,
       overflowRequests: acc.overflowRequests,
       cloudRequests: acc.cloudRequests,
       offloadRatePct: cbPct(acc.localRequests + acc.overflowRequests, acc.requests),
-      inputTokens: Math.round(acc.inputTokens),
-      outputTokens: Math.round(acc.outputTokens),
-      totalTokens: Math.round(acc.totalTokens),
+      inputTokens: Number(acc.inputTokensBig),
+      outputTokens: Number(acc.outputTokensBig),
+      totalTokens: Number(acc.totalTokensBig),
       tierSpend: {
-        localUsd: cbRound6(acc.localSpendUsd),
-        overflowUsd: cbRound6(acc.overflowSpendUsd),
-        cloudUsd: cbRound6(acc.cloudSpendUsd),
+        localUsd: microBigToUsd(acc.localSpendMicroUsd),
+        overflowUsd: microBigToUsd(acc.overflowSpendMicroUsd),
+        cloudUsd: microBigToUsd(acc.cloudSpendMicroUsd),
       },
-      directSpendCents: directCents,
-      directSpendUsd: centsToUsd(directCents),
-      directSpendExactUsd: cbRound6(acc.directSpendExactUsd),
-      allocatedOverheadCents: ovCents,
-      allocatedOverheadUsd: centsToUsd(ovCents),
-      overheadSharePct: cbPct(ovCents, sharedOverheadCents),
-      marginCents: mgCents,
-      marginUsd: centsToUsd(mgCents),
-      billableCents: billCents,
-      billableUsd: centsToUsd(billCents),
-      billableSharePct: cbPct(billCents, totalBillableCents),
-      cloudBaselineUsd: cbRound6(acc.cloudBaselineUsd),
-      avoidedCloudSpendUsd: avoidedUsd,
-      netRoiPct: computeNetRoiPct(acc.cloudBaselineUsd, centsToUsd(billCents)),
+      directSpendCents: Number(directCentsBig),
+      directSpendUsd: centsBigToUsd(directCentsBig),
+      directSpendExactUsd: microBigToUsd(acc.directSpendMicroUsd),
+      allocatedOverheadCents: Number(ovCentsBig),
+      allocatedOverheadUsd: centsBigToUsd(ovCentsBig),
+      overheadSharePct: cbPct(Number(ovCentsBig), sharedOverheadCentsNum),
+      marginCents: Number(mgCentsBig),
+      marginUsd: centsBigToUsd(mgCentsBig),
+      billableCents: Number(billCentsBig),
+      billableUsd,
+      billableSharePct: cbPct(Number(billCentsBig), totalBillableCentsNum),
+      cloudBaselineUsd,
+      avoidedCloudSpendUsd: microBigToUsd(avoidedMicroBig),
+      netRoiPct: computeNetRoiPct(cloudBaselineUsd, billableUsd),
       dominantTier: domTier,
       dominantModel: domModel,
+    };
+
+    return {
+      item,
+      big: {
+        inputTokensBig: acc.inputTokensBig,
+        outputTokensBig: acc.outputTokensBig,
+        totalTokensBig: acc.totalTokensBig,
+        localSpendMicroUsd: acc.localSpendMicroUsd,
+        overflowSpendMicroUsd: acc.overflowSpendMicroUsd,
+        cloudSpendMicroUsd: acc.cloudSpendMicroUsd,
+        directSpendMicroUsd: acc.directSpendMicroUsd,
+        cloudBaselineMicroUsd: acc.cloudBaselineMicroUsd,
+        avoidedMicroBig,
+        directCentsBig,
+        ovCentsBig,
+        mgCentsBig,
+        billCentsBig,
+      },
     };
   });
 
   // Sort cost centers descending by billableCents, then exact directSpend, requests, workspace ASC
-  allCostCenters.sort((a, b) => {
-    if (b.billableCents !== a.billableCents) return b.billableCents - a.billableCents;
-    if (b.directSpendExactUsd !== a.directSpendExactUsd) return b.directSpendExactUsd - a.directSpendExactUsd;
-    if (b.requests !== a.requests) return b.requests - a.requests;
-    return cmpStr(a.workspace, b.workspace);
+  allEntries.sort((a, b) => {
+    if (b.big.billCentsBig !== a.big.billCentsBig) return b.big.billCentsBig > a.big.billCentsBig ? 1 : -1;
+    if (b.big.directSpendMicroUsd !== a.big.directSpendMicroUsd) {
+      return b.big.directSpendMicroUsd > a.big.directSpendMicroUsd ? 1 : -1;
+    }
+    if (b.item.requests !== a.item.requests) return b.item.requests - a.item.requests;
+    return cmpStr(a.item.workspace, b.item.workspace);
   });
 
-  const costCentersTruncated = allCostCenters.length > CHARGEBACK_MAX_COST_CENTERS;
-  const costCenters = costCentersTruncated
-    ? allCostCenters.slice(0, CHARGEBACK_MAX_COST_CENTERS)
-    : allCostCenters;
+  const costCentersTruncated = allEntries.length > CHARGEBACK_MAX_COST_CENTERS;
+  const displayedEntries = costCentersTruncated ? allEntries.slice(0, CHARGEBACK_MAX_COST_CENTERS) : allEntries;
+  const costCenters = displayedEntries.map((e) => e.item);
 
-  const overheadDeltaCents = sharedOverheadCents - sumAllocatedOverheadCents;
-  const directDeltaCents = totalDirectSpendCents - sumDirectSpendCents;
-  const marginDeltaCents = totalMarginCents - sumMarginCents;
-  const billableDeltaCents = totalBillableCents - sumWorkspaceBillableCents;
+  let omittedRollup = null;
+  if (costCentersTruncated) {
+    const omitted = allEntries.slice(CHARGEBACK_MAX_COST_CENTERS);
+    let omRequests = 0;
+    let omLocalRequests = 0;
+    let omOverflowRequests = 0;
+    let omCloudRequests = 0;
+    let omInputTokensBig = 0n;
+    let omOutputTokensBig = 0n;
+    let omTotalTokensBig = 0n;
+    let omLocalSpendMicroBig = 0n;
+    let omOverflowSpendMicroBig = 0n;
+    let omCloudSpendMicroBig = 0n;
+    let omDirectSpendMicroBig = 0n;
+    let omCloudBaselineMicroBig = 0n;
+    let omAvoidedMicroBig = 0n;
+    let omDirectCentsBig = 0n;
+    let omOverheadCentsBig = 0n;
+    let omMarginCentsBig = 0n;
+    let omBillableCentsBig = 0n;
+
+    for (const e of omitted) {
+      omRequests += e.item.requests;
+      omLocalRequests += e.item.localRequests;
+      omOverflowRequests += e.item.overflowRequests;
+      omCloudRequests += e.item.cloudRequests;
+      omInputTokensBig += e.big.inputTokensBig;
+      omOutputTokensBig += e.big.outputTokensBig;
+      omTotalTokensBig += e.big.totalTokensBig;
+      omLocalSpendMicroBig += e.big.localSpendMicroUsd;
+      omOverflowSpendMicroBig += e.big.overflowSpendMicroUsd;
+      omCloudSpendMicroBig += e.big.cloudSpendMicroUsd;
+      omDirectSpendMicroBig += e.big.directSpendMicroUsd;
+      omCloudBaselineMicroBig += e.big.cloudBaselineMicroUsd;
+      omAvoidedMicroBig += e.big.avoidedMicroBig;
+      omDirectCentsBig += e.big.directCentsBig;
+      omOverheadCentsBig += e.big.ovCentsBig;
+      omMarginCentsBig += e.big.mgCentsBig;
+      omBillableCentsBig += e.big.billCentsBig;
+    }
+
+    const omCloudBaselineUsd = microBigToUsd(omCloudBaselineMicroBig);
+    const omBillableUsd = centsBigToUsd(omBillableCentsBig);
+    const omCloudSavingsCentsBig = (omAvoidedMicroBig + 5000n) / 10000n;
+
+    omittedRollup = {
+      count: omitted.length,
+      workspace: `(other ${omitted.length} cost centers)`,
+      requests: omRequests,
+      localRequests: omLocalRequests,
+      overflowRequests: omOverflowRequests,
+      cloudRequests: omCloudRequests,
+      inputTokens: Number(omInputTokensBig),
+      outputTokens: Number(omOutputTokensBig),
+      totalTokens: Number(omTotalTokensBig),
+      tokens: Number(omTotalTokensBig),
+      tierSpend: {
+        localUsd: microBigToUsd(omLocalSpendMicroBig),
+        overflowUsd: microBigToUsd(omOverflowSpendMicroBig),
+        cloudUsd: microBigToUsd(omCloudSpendMicroBig),
+      },
+      directSpendCents: Number(omDirectCentsBig),
+      directSpendUsd: centsBigToUsd(omDirectCentsBig),
+      directSpendExactUsd: microBigToUsd(omDirectSpendMicroBig),
+      allocatedOverheadCents: Number(omOverheadCentsBig),
+      allocatedOverheadUsd: centsBigToUsd(omOverheadCentsBig),
+      overheadSharePct: cbPct(Number(omOverheadCentsBig), sharedOverheadCentsNum),
+      marginCents: Number(omMarginCentsBig),
+      marginUsd: centsBigToUsd(omMarginCentsBig),
+      billableCents: Number(omBillableCentsBig),
+      billableUsd: omBillableUsd,
+      billableSharePct: cbPct(Number(omBillableCentsBig), totalBillableCentsNum),
+      cloudBaselineUsd: omCloudBaselineUsd,
+      avoidedCloudSpendUsd: microBigToUsd(omAvoidedMicroBig),
+      cloudSavingsCents: Number(omCloudSavingsCentsBig),
+      netRoiPct: computeNetRoiPct(omCloudBaselineUsd, omBillableUsd),
+      dominantTier: 'mixed',
+      dominantModel: 'multiple',
+    };
+  }
+
+  const overheadDeltaCentsBig = sharedOverheadCentsBig - sumAllocatedOverheadCentsBig;
+  const directDeltaCentsBig = totalDirectSpendCentsBig - sumDirectSpendCentsBig;
+  const marginDeltaCentsBig = totalMarginCentsBig - sumMarginCentsBig;
+  const billableDeltaCentsBig = totalBillableCentsBig - sumWorkspaceBillableCentsBig;
 
   const reconciliationOk =
-    overheadDeltaCents === 0 &&
-    directDeltaCents === 0 &&
-    marginDeltaCents === 0 &&
-    billableDeltaCents === 0 &&
-    sumDirectSpendCents + sumAllocatedOverheadCents + sumMarginCents === totalBillableCents;
+    overheadDeltaCentsBig === 0n &&
+    directDeltaCentsBig === 0n &&
+    marginDeltaCentsBig === 0n &&
+    billableDeltaCentsBig === 0n &&
+    sumDirectSpendCentsBig + sumAllocatedOverheadCentsBig + sumMarginCentsBig === totalBillableCentsBig;
+
+  const totalCloudBaselineUsd = microBigToUsd(totalCloudBaselineMicroUsdBig);
+  const totalBillableUsd = centsBigToUsd(totalBillableCentsBig);
 
   const totals = {
     totalRows,
-    totalCostCenters: allCostCenters.length,
+    totalCostCenters: allEntries.length,
     displayedCostCenters: costCenters.length,
     requests: totalRequests,
     localRequests: totalLocalRequests,
     overflowRequests: totalOverflowRequests,
     cloudRequests: totalCloudRequests,
     offloadRatePct: cbPct(totalLocalRequests + totalOverflowRequests, totalRequests),
-    inputTokens: Math.round(totalInputTokens),
-    outputTokens: Math.round(totalOutputTokens),
-    totalTokens: Math.round(totalTokens),
+    inputTokens: Number(totalInputTokensBig),
+    outputTokens: Number(totalOutputTokensBig),
+    totalTokens: Number(totalTokensBig),
     tierSpend: {
-      localUsd: cbRound6(totalLocalSpendUsd),
-      overflowUsd: cbRound6(totalOverflowSpendUsd),
-      cloudUsd: cbRound6(totalCloudSpendUsd),
+      localUsd: microBigToUsd(totalLocalSpendMicroUsdBig),
+      overflowUsd: microBigToUsd(totalOverflowSpendMicroUsdBig),
+      cloudUsd: microBigToUsd(totalCloudSpendMicroUsdBig),
     },
-    directSpendCents: totalDirectSpendCents,
-    directSpendUsd: centsToUsd(totalDirectSpendCents),
-    directSpendExactUsd: cbRound6(totalDirectExactUsd),
-    sharedOverheadCents,
-    sharedOverheadUsd: centsToUsd(sharedOverheadCents),
-    allocatedOverheadCents: sumAllocatedOverheadCents,
-    allocatedOverheadUsd: centsToUsd(sumAllocatedOverheadCents),
-    marginCents: totalMarginCents,
-    marginUsd: centsToUsd(totalMarginCents),
-    billableCents: totalBillableCents,
-    billableUsd: centsToUsd(totalBillableCents),
-    cloudBaselineUsd: cbRound6(totalCloudBaselineUsd),
-    avoidedCloudSpendUsd: cbRound6(totalAvoidedCloudSpendUsd),
-    netRoiPct: computeNetRoiPct(totalCloudBaselineUsd, centsToUsd(totalBillableCents)),
+    directSpendCents: Number(totalDirectSpendCentsBig),
+    directSpendUsd: centsBigToUsd(totalDirectSpendCentsBig),
+    directSpendExactUsd: microBigToUsd(totalDirectMicroUsdBig),
+    sharedOverheadCents: sharedOverheadCentsNum,
+    sharedOverheadUsd: centsBigToUsd(sharedOverheadCentsBig),
+    allocatedOverheadCents: Number(sumAllocatedOverheadCentsBig),
+    allocatedOverheadUsd: centsBigToUsd(sumAllocatedOverheadCentsBig),
+    marginCents: Number(totalMarginCentsBig),
+    marginUsd: centsBigToUsd(totalMarginCentsBig),
+    billableCents: totalBillableCentsNum,
+    billableUsd: totalBillableUsd,
+    cloudBaselineUsd: totalCloudBaselineUsd,
+    avoidedCloudSpendUsd: microBigToUsd(totalAvoidedCloudSpendMicroUsdBig),
+    netRoiPct: computeNetRoiPct(totalCloudBaselineUsd, totalBillableUsd),
   };
 
   const reconciliation = {
@@ -983,16 +1124,16 @@ export function computeChargeback({
     method: 'largest-remainder-integer-cents',
     requestedAllocationBasis: opts.allocationBasis,
     effectiveAllocationBasis,
-    sharedOverheadCents,
-    allocatedOverheadCents: sumAllocatedOverheadCents,
-    overheadDeltaCents,
-    directSpendCents: totalDirectSpendCents,
-    directDeltaCents,
-    marginCents: totalMarginCents,
-    marginDeltaCents,
-    billableCents: totalBillableCents,
-    sumWorkspaceBillableCents,
-    billableDeltaCents,
+    sharedOverheadCents: sharedOverheadCentsNum,
+    allocatedOverheadCents: Number(sumAllocatedOverheadCentsBig),
+    overheadDeltaCents: Number(overheadDeltaCentsBig),
+    directSpendCents: Number(totalDirectSpendCentsBig),
+    directDeltaCents: Number(directDeltaCentsBig),
+    marginCents: Number(totalMarginCentsBig),
+    marginDeltaCents: Number(marginDeltaCentsBig),
+    billableCents: totalBillableCentsNum,
+    sumWorkspaceBillableCents: Number(sumWorkspaceBillableCentsBig),
+    billableDeltaCents: Number(billableDeltaCentsBig),
   };
 
   return {
@@ -1012,6 +1153,7 @@ export function computeChargeback({
     },
     rowsTruncated,
     costCentersTruncated,
+    omittedRollup,
     totals,
     reconciliation,
     costCenters,
@@ -1165,7 +1307,7 @@ export function buildChargebackReport(source, options = {}, { now = () => Date.n
 /* ------------------------------------------------------------------------- */
 
 const cbUsd = (n, dp = 2) => {
-  const v = cbSafeNonNeg(n, MAX_TOTAL_COST_USD);
+  const v = cbSafeNonNeg(n, MAX_BILLABLE_COST_USD);
   return `$${v.toFixed(dp)}`;
 };
 
@@ -1176,12 +1318,10 @@ const cbRoiStr = (n) => {
 };
 
 const cbPctStr = (n) => `${Math.max(0, Math.min(100, cbRound2(n))).toFixed(1)}%`;
-const cbSafeText = (s) => cleanSecretSafe(String(s ?? '')).replace(/[\r\n\t]+/g, ' ');
+const cbSafeText = (s) => cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' '));
 const cbMd = (s) =>
   cleanSecretSafe(
-    cleanSecretSafe(String(s ?? ''))
-      .replace(/[\r\n\t]+/g, ' ')
-      .replace(/([\\|`*_[\]<>])/g, '\\$1')
+    cleanSecretSafe(String(s ?? '').replace(/[\r\n\t]+/g, ' ')).replace(/([\\|`*_[\]<>])/g, '\\$1')
   );
 
 function safeCostCenters(report) {
@@ -1193,8 +1333,9 @@ function safeCostCenters(report) {
 
 /**
  * Formula-injection safe CSV cell sanitizer.
- * Runs `cleanSecretSafe()` first, neutralizes any cell starting with `=`, `+`, `-`, `@`, `\t`, `\r`
- * (including leading whitespace/full-width triggers) with a leading `'`, and RFC 4180 quotes strings.
+ * Normalizes whitespace delimiters, runs `cleanSecretSafe()`, neutralizes any cell starting with
+ * `=`, `+`, `-`, `@`, `\t`, `\r` (including leading whitespace/full-width triggers) with a leading `'`,
+ * and RFC 4180 quotes strings.
  */
 export function sanitizeChargebackCsvCell(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
@@ -1202,7 +1343,8 @@ export function sanitizeChargebackCsvCell(value) {
   if (value === null || value === undefined) return '';
   const raw = String(value);
   const hadLeadingTabOrCr = /^[\t\r]/.test(raw);
-  const cleaned = cleanSecretSafe(cleanSecretSafe(raw).replace(/[\r\n\t]+/g, ' '));
+  const normalized = raw.replace(/^[\t\r\n]+/, '').replace(/[\r\n\t]+/g, ' ');
+  const cleaned = cleanSecretSafe(normalized);
   const neutralized = hadLeadingTabOrCr || isFormulaLike(cleaned) ? `'${cleaned}` : cleaned;
   return `"${neutralized.replace(/"/g, '""')}"`;
 }
@@ -1269,27 +1411,43 @@ export function formatChargebackCsv(report) {
   const r = report && typeof report === 'object' ? report : computeChargeback();
   const centers = safeCostCenters(r);
   const lines = [CHARGEBACK_CSV_COLUMNS.map((h) => sanitizeChargebackCsvCell(h)).join(',')];
-  for (const c of centers) {
+  const pushCsvRow = (c, fallbackWorkspace) => {
     const ts = c.tierSpend && typeof c.tierSpend === 'object' ? c.tierSpend : {};
     const row = [
-      String(c.workspace ?? 'default'),
+      String(c.workspace ?? fallbackWorkspace),
       Math.max(0, Math.round(cbFiniteNum(c.requests))),
       Math.max(0, Math.round(cbFiniteNum(c.inputTokens))),
       Math.max(0, Math.round(cbFiniteNum(c.outputTokens))),
-      Math.max(0, Math.round(cbFiniteNum(c.totalTokens))),
-      cbRound6(cbSafeNonNeg(ts.localUsd, MAX_TOTAL_COST_USD)),
-      cbRound6(cbSafeNonNeg(ts.overflowUsd, MAX_TOTAL_COST_USD)),
-      cbRound6(cbSafeNonNeg(ts.cloudUsd, MAX_TOTAL_COST_USD)),
-      cbRound2(cbSafeNonNeg(c.directSpendUsd, MAX_TOTAL_COST_USD)),
-      cbRound2(cbSafeNonNeg(c.allocatedOverheadUsd, MAX_TOTAL_COST_USD)),
-      cbRound2(cbSafeNonNeg(c.marginUsd, MAX_TOTAL_COST_USD)),
-      cbRound2(cbSafeNonNeg(c.billableUsd, MAX_TOTAL_COST_USD)),
-      cbRound6(cbSafeNonNeg(c.avoidedCloudSpendUsd, MAX_TOTAL_COST_USD)),
+      Math.max(0, Math.round(cbFiniteNum(c.totalTokens ?? c.tokens))),
+      cbRound6(cbSafeNonNeg(ts.localUsd, MAX_BILLABLE_COST_USD)),
+      cbRound6(cbSafeNonNeg(ts.overflowUsd, MAX_BILLABLE_COST_USD)),
+      cbRound6(cbSafeNonNeg(ts.cloudUsd, MAX_BILLABLE_COST_USD)),
+      cbRound2(cbSafeNonNeg(c.directSpendUsd ?? centsToUsd(c.directSpendCents), MAX_BILLABLE_COST_USD)),
+      cbRound2(cbSafeNonNeg(c.allocatedOverheadUsd ?? centsToUsd(c.allocatedOverheadCents), MAX_BILLABLE_COST_USD)),
+      cbRound2(cbSafeNonNeg(c.marginUsd ?? centsToUsd(c.marginCents), MAX_BILLABLE_COST_USD)),
+      cbRound2(cbSafeNonNeg(c.billableUsd ?? centsToUsd(c.billableCents), MAX_BILLABLE_COST_USD)),
+      cbRound6(cbSafeNonNeg(c.avoidedCloudSpendUsd, MAX_BILLABLE_COST_USD)),
       cbRound2(Math.max(MIN_ROI_PCT, Math.min(MAX_ROI_PCT, cbFiniteNum(c.netRoiPct)))),
       String(c.dominantTier ?? 'local'),
       String(c.dominantModel ?? 'unknown'),
     ];
     lines.push(row.map(sanitizeChargebackCsvCell).join(','));
+  };
+  for (const c of centers) {
+    pushCsvRow(c, 'default');
+  }
+  if (r.costCentersTruncated && r.omittedRollup && typeof r.omittedRollup === 'object') {
+    const om = r.omittedRollup;
+    const omCount = Math.max(1, Math.round(cbFiniteNum(om.count)));
+    pushCsvRow(
+      {
+        ...om,
+        workspace: `(other ${omCount} cost centers)`,
+        dominantTier: om.dominantTier ?? 'mixed',
+        dominantModel: om.dominantModel ?? 'multiple',
+      },
+      `(other ${omCount} cost centers)`
+    );
   }
   return `${lines.join('\r\n')}\r\n`;
 }
@@ -1319,6 +1477,20 @@ export function formatChargebackMarkdown(report) {
     for (const c of centers) {
       lines.push(
         `| ${cbMd(c.workspace || 'default')} | ${Math.max(0, Math.round(cbFiniteNum(c.requests)))} | ${cbUsd(c.directSpendUsd)} | ${cbUsd(c.allocatedOverheadUsd)} | ${cbUsd(c.marginUsd)} | **${cbUsd(c.billableUsd)}** | ${cbUsd(c.avoidedCloudSpendUsd)} | ${cbRoiStr(c.netRoiPct)} | ${cbMd(c.dominantTier || 'local')} / ${cbMd(c.dominantModel || 'unknown')} |`
+      );
+    }
+    if (r.costCentersTruncated) {
+      const totalCc = Math.max(centers.length, Math.round(cbFiniteNum(t.totalCostCenters ?? centers.length)));
+      const om = r.omittedRollup && typeof r.omittedRollup === 'object' ? r.omittedRollup : null;
+      if (om) {
+        const omCount = Math.max(1, Math.round(cbFiniteNum(om.count ?? totalCc - centers.length)));
+        lines.push(
+          `| _(${omCount} other cost centers)_ | ${Math.max(0, Math.round(cbFiniteNum(om.requests)))} | ${cbUsd(om.directSpendUsd ?? centsToUsd(om.directSpendCents))} | ${cbUsd(om.allocatedOverheadUsd ?? centsToUsd(om.allocatedOverheadCents))} | ${cbUsd(om.marginUsd ?? centsToUsd(om.marginCents))} | **${cbUsd(om.billableUsd ?? centsToUsd(om.billableCents))}** | ${cbUsd(om.avoidedCloudSpendUsd)} | ${cbRoiStr(om.netRoiPct)} | mixed / multiple |`
+        );
+      }
+      lines.push('');
+      lines.push(
+        `> _Truncated to top ${CHARGEBACK_MAX_COST_CENTERS} cost centers (showing ${centers.length} of ${totalCc}; totals reflect all ${totalCc} cost centers)._`
       );
     }
   }
@@ -1440,7 +1612,13 @@ function renderChargebackStackChartSvg(report) {
   const plotH = H - padT - padB;
 
   const centers = safeCostCenters(report).slice(0, 10);
-  const maxBillable = centers.reduce((mx, c) => Math.max(mx, cbSafeNonNeg(c.billableUsd, MAX_TOTAL_COST_USD)), 0);
+  const maxBillable = centers.reduce((mx, c) => {
+    const direct = cbSafeNonNeg(c.directSpendUsd, MAX_BILLABLE_COST_USD);
+    const overhead = cbSafeNonNeg(c.allocatedOverheadUsd, MAX_BILLABLE_COST_USD);
+    const margin = cbSafeNonNeg(c.marginUsd, MAX_BILLABLE_COST_USD);
+    const total = cbSafeNonNeg(c.billableUsd, MAX_BILLABLE_COST_USD);
+    return Math.max(mx, total, direct + overhead + margin);
+  }, 0);
 
   const gridLines = [];
   for (let i = 0; i <= 4; i++) {
@@ -1462,10 +1640,10 @@ function renderChargebackStackChartSvg(report) {
     const slotW = plotW / centers.length;
     const barW = Math.max(20, Math.min(64, slotW * 0.58));
     centers.forEach((c, idx) => {
-      const direct = cbSafeNonNeg(c.directSpendUsd, MAX_TOTAL_COST_USD);
-      const overhead = cbSafeNonNeg(c.allocatedOverheadUsd, MAX_TOTAL_COST_USD);
-      const margin = cbSafeNonNeg(c.marginUsd, MAX_TOTAL_COST_USD);
-      const total = cbSafeNonNeg(c.billableUsd, MAX_TOTAL_COST_USD);
+      const direct = cbSafeNonNeg(c.directSpendUsd, MAX_BILLABLE_COST_USD);
+      const overhead = cbSafeNonNeg(c.allocatedOverheadUsd, MAX_BILLABLE_COST_USD);
+      const margin = cbSafeNonNeg(c.marginUsd, MAX_BILLABLE_COST_USD);
+      const total = cbSafeNonNeg(c.billableUsd, MAX_BILLABLE_COST_USD);
 
       const cx = padL + idx * slotW + slotW / 2;
       const x = cx - barW / 2;
@@ -1477,34 +1655,26 @@ function renderChargebackStackChartSvg(report) {
 
       let cursorY = baseY;
       const segs = [];
-      if (hDirect > 0) {
-        const segH = Math.max(1.5, hDirect);
-        cursorY -= segH;
+      const pushSeg = (cls, rawH) => {
+        if (rawH <= 0) return;
+        const avail = Math.max(0, cursorY - padT);
+        if (avail <= 0) return;
+        const segH = Math.min(avail, Math.max(1.5, rawH));
+        cursorY = Math.max(padT, cursorY - segH);
         segs.push(
-          `<rect class="bar-direct" x="${fmtSvgCoord(x)}" y="${fmtSvgCoord(cursorY)}" width="${fmtSvgCoord(barW)}" height="${fmtSvgCoord(segH)}"/>`
+          `<rect class="${cls}" x="${fmtSvgCoord(x)}" y="${fmtSvgCoord(cursorY)}" width="${fmtSvgCoord(barW)}" height="${fmtSvgCoord(segH)}"/>`
         );
-      }
-      if (hOverhead > 0) {
-        const segH = Math.max(1.5, hOverhead);
-        cursorY -= segH;
-        segs.push(
-          `<rect class="bar-overhead" x="${fmtSvgCoord(x)}" y="${fmtSvgCoord(cursorY)}" width="${fmtSvgCoord(barW)}" height="${fmtSvgCoord(segH)}"/>`
-        );
-      }
-      if (hMargin > 0) {
-        const segH = Math.max(1.5, hMargin);
-        cursorY -= segH;
-        segs.push(
-          `<rect class="bar-margin" x="${fmtSvgCoord(x)}" y="${fmtSvgCoord(cursorY)}" width="${fmtSvgCoord(barW)}" height="${fmtSvgCoord(segH)}"/>`
-        );
-      }
+      };
+      pushSeg('bar-direct', hDirect);
+      pushSeg('bar-overhead', hOverhead);
+      pushSeg('bar-margin', hMargin);
 
       const rawLabel = cbSafeText(c.workspace || 'default');
       const shortLabel = rawLabel.length > 14 ? `${rawLabel.slice(0, 13)}…` : rawLabel;
 
       bars.push(
         segs.join('') +
-          `<text class="svg-val" x="${fmtSvgCoord(cx)}" y="${fmtSvgCoord(Math.max(padT + 10, cursorY - 5))}" text-anchor="middle">${escChargebackHtml(cbUsd(total))}</text>` +
+          `<text class="svg-val" x="${fmtSvgCoord(cx)}" y="${fmtSvgCoord(Math.max(14, cursorY - 5))}" text-anchor="middle">${escChargebackHtml(cbUsd(total))}</text>` +
           `<text class="svg-label" x="${fmtSvgCoord(cx)}" y="${fmtSvgCoord(H - 22)}" text-anchor="middle">${escChargebackHtml(shortLabel)}</text>`
       );
     });
@@ -1536,23 +1706,38 @@ export function formatChargebackHtml(report) {
   const kpi = (label, value, note = '') =>
     `<div class="kpi"><div class="kpi-label">${escChargebackHtml(label)}</div><div class="kpi-value">${escChargebackHtml(value)}</div>${note ? `<div class="kpi-note">${escChargebackHtml(note)}</div>` : ''}</div>`;
 
-  const centerRows = centers.length
-    ? centers
-        .map((c) => {
-          const ts = c.tierSpend && typeof c.tierSpend === 'object' ? c.tierSpend : {};
-          return (
-            `<tr>` +
-            `<td class="mono">${escChargebackHtml(c.workspace || 'default')}<span class="sub">${escChargebackHtml(String(Math.max(0, Math.round(cbFiniteNum(c.requests)))))} reqs · ${escChargebackHtml(String(Math.max(0, Math.round(cbFiniteNum(c.totalTokens)))))} tok</span></td>` +
-            `<td>${tierBadgeHtml(c.dominantTier)}<span class="sub mono">${escChargebackHtml(c.dominantModel || 'unknown')}</span></td>` +
-            `<td class="num">${escChargebackHtml(cbUsd(c.directSpendUsd))}<span class="sub">T2 ${escChargebackHtml(cbUsd(ts.overflowUsd))} · T3 ${escChargebackHtml(cbUsd(ts.cloudUsd))}</span></td>` +
-            `<td class="num">${escChargebackHtml(cbUsd(c.allocatedOverheadUsd))}<span class="sub">${escChargebackHtml(cbPctStr(c.overheadSharePct))}</span></td>` +
-            `<td class="num">${escChargebackHtml(cbUsd(c.marginUsd))}</td>` +
-            `<td class="num"><strong>${escChargebackHtml(cbUsd(c.billableUsd))}</strong><span class="sub">${escChargebackHtml(cbPctStr(c.billableSharePct))}</span></td>` +
-            `<td class="num">${escChargebackHtml(cbUsd(c.avoidedCloudSpendUsd))}<span class="sub">ROI ${escChargebackHtml(cbRoiStr(c.netRoiPct))}</span></td>` +
-            `</tr>`
-          );
-        })
-        .join('\n')
+  const centerRowItems = centers.map((c) => {
+    const ts = c.tierSpend && typeof c.tierSpend === 'object' ? c.tierSpend : {};
+    return (
+      `<tr>` +
+      `<td class="mono">${escChargebackHtml(c.workspace || 'default')}<span class="sub">${escChargebackHtml(String(Math.max(0, Math.round(cbFiniteNum(c.requests)))))} reqs · ${escChargebackHtml(String(Math.max(0, Math.round(cbFiniteNum(c.totalTokens)))))} tok</span></td>` +
+      `<td>${tierBadgeHtml(c.dominantTier)}<span class="sub mono">${escChargebackHtml(c.dominantModel || 'unknown')}</span></td>` +
+      `<td class="num">${escChargebackHtml(cbUsd(c.directSpendUsd))}<span class="sub">T2 ${escChargebackHtml(cbUsd(ts.overflowUsd))} · T3 ${escChargebackHtml(cbUsd(ts.cloudUsd))}</span></td>` +
+      `<td class="num">${escChargebackHtml(cbUsd(c.allocatedOverheadUsd))}<span class="sub">${escChargebackHtml(cbPctStr(c.overheadSharePct))}</span></td>` +
+      `<td class="num">${escChargebackHtml(cbUsd(c.marginUsd))}</td>` +
+      `<td class="num"><strong>${escChargebackHtml(cbUsd(c.billableUsd))}</strong><span class="sub">${escChargebackHtml(cbPctStr(c.billableSharePct))}</span></td>` +
+      `<td class="num">${escChargebackHtml(cbUsd(c.avoidedCloudSpendUsd))}<span class="sub">ROI ${escChargebackHtml(cbRoiStr(c.netRoiPct))}</span></td>` +
+      `</tr>`
+    );
+  });
+  if (r.costCentersTruncated && r.omittedRollup && typeof r.omittedRollup === 'object') {
+    const om = r.omittedRollup;
+    const omTs = om.tierSpend && typeof om.tierSpend === 'object' ? om.tierSpend : {};
+    const omCount = Math.max(1, Math.round(cbFiniteNum(om.count)));
+    centerRowItems.push(
+      `<tr>` +
+        `<td class="mono">${escChargebackHtml(`(other ${omCount} cost centers)`)}<span class="sub">${escChargebackHtml(String(Math.max(0, Math.round(cbFiniteNum(om.requests)))))} reqs · ${escChargebackHtml(String(Math.max(0, Math.round(cbFiniteNum(om.totalTokens ?? om.tokens)))))} tok</span></td>` +
+        `<td><span class="badge b-info">rollup</span><span class="sub mono">multiple</span></td>` +
+        `<td class="num">${escChargebackHtml(cbUsd(om.directSpendUsd ?? centsToUsd(om.directSpendCents)))}<span class="sub">T2 ${escChargebackHtml(cbUsd(omTs.overflowUsd))} · T3 ${escChargebackHtml(cbUsd(omTs.cloudUsd))}</span></td>` +
+        `<td class="num">${escChargebackHtml(cbUsd(om.allocatedOverheadUsd ?? centsToUsd(om.allocatedOverheadCents)))}<span class="sub">${escChargebackHtml(cbPctStr(om.overheadSharePct))}</span></td>` +
+        `<td class="num">${escChargebackHtml(cbUsd(om.marginUsd ?? centsToUsd(om.marginCents)))}</td>` +
+        `<td class="num"><strong>${escChargebackHtml(cbUsd(om.billableUsd ?? centsToUsd(om.billableCents)))}</strong><span class="sub">${escChargebackHtml(cbPctStr(om.billableSharePct))}</span></td>` +
+        `<td class="num">${escChargebackHtml(cbUsd(om.avoidedCloudSpendUsd))}<span class="sub">ROI ${escChargebackHtml(cbRoiStr(om.netRoiPct))}</span></td>` +
+        `</tr>`
+    );
+  }
+  const centerRows = centerRowItems.length
+    ? centerRowItems.join('\n')
     : '<tr><td colspan="7">No cost-center ledger activity in this window.</td></tr>';
 
   return `<!DOCTYPE html>

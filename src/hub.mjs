@@ -62,9 +62,21 @@ const SECRET_KEY_SUFFIXES = [
   'authorization',
   'cookie',
 ];
-const SECRET_QUERY_PARAMS = new Set(['key', 'apikey', 'api_key', 'access_token', 'token', 'auth', 'secret', 'password']);
+const SECRET_QUERY_PARAMS = new Set([
+  'key',
+  'apikey',
+  'api_key',
+  'access_token',
+  'token',
+  'auth',
+  'secret',
+  'password',
+  'passwd',
+  'sig',
+  'signature',
+]);
 const SECRET_VALUE_RE =
-  /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|\b[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{8,})/g;
+  /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|(?<![A-Za-z0-9])[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{8,})/g;
 
 const SECRET_VALUE_TEST_RE = new RegExp(SECRET_VALUE_RE.source);
 
