@@ -25,6 +25,7 @@ import { buildChargebackReport, parseChargebackQuery } from './chargeback.mjs';
 import { buildPricingShockReport, parseShockQuery } from './pricing-shock.mjs';
 import { buildCacheAuditReport, parseCacheAuditQuery } from './cache-audit.mjs';
 import { buildSloReport, parseSloQuery } from './slo.mjs';
+import { buildVendorRiskReport, parseVendorRiskQuery } from './vendor-risk.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
@@ -1148,6 +1149,25 @@ export async function startServer({
             sendJson(res, 400, { error: err.message });
           } else {
             sendJson(res, 500, { error: 'internal slo error' });
+          }
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v3.6.0 — Deterministic AI FinOps Provider-Concentration (HHI) & Vendor Lock-In Risk Auditor (read-only JSON; auth-gated above; strict bounded allowlist → 400; static 500)
+      if (method === 'GET' && pathname === '/api/vendor-risk') {
+        let report;
+        try {
+          const opts = parseVendorRiskQuery(url.searchParams);
+          report = buildVendorRiskReport(hub, { ...opts, appVersion: APP_VERSION });
+        } catch (err) {
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal vendor-risk error' });
           }
           return;
         }

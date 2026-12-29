@@ -41,7 +41,7 @@ import {
 } from './providers.mjs';
 import { DEFAULT_ALERT_WEBHOOK, maskWebhookUrl, normalizeAlertWebhookConfig } from './alerts.mjs';
 
-export const APP_VERSION = '3.5.0';
+export const APP_VERSION = '3.6.0';
 export const CONFIG_SNAPSHOT_FORMAT = 'agentrelay-config';
 const REDACTED = '[REDACTED]';
 
@@ -3680,6 +3680,137 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
   }
 
   /**
+   * v3.6.0 — Read-only savings ledger rows + privacy policy for the AI FinOps
+   * Provider-Concentration (HHI) & Vendor Lock-In Risk Auditor (src/vendor-risk.mjs).
+   * Guarded with `PRAGMA query_only = ON` (restored in `finally`).
+   * Strictly bounded by `limit` (clamped to 1..250000); oldest-first ordering.
+   */
+  function getLedgerVendorRiskRows({ sinceIso, untilIso, days = 30, limit = 250000 } = {}) {
+    const cap = Math.max(1, Math.min(250000, Math.floor(Number(limit) || 250000)));
+    const nowMs = now();
+    const span = Math.max(1, Math.min(3650, Math.floor(Number(days) || 30)));
+    const effectiveUntilIso =
+      typeof untilIso === 'string' && untilIso.trim() ? untilIso.trim() : nowIso(nowMs);
+    const effectiveSinceIso =
+      typeof sinceIso === 'string' && sinceIso.trim()
+        ? sinceIso.trim()
+        : nowIso(nowMs - span * 86400000);
+
+    const parseOptBool = (raw) => {
+      if (raw === true || raw === 1 || raw === '1') return true;
+      if (raw === false || raw === 0 || raw === '0') return false;
+      if (typeof raw === 'string') {
+        const s = raw.trim().toLowerCase();
+        if (s === 'true' || s === 'yes') return true;
+        if (s === 'false' || s === 'no') return false;
+      }
+      return undefined;
+    };
+
+    let prevQueryOnly = 0;
+    try {
+      const qRow = db.prepare('PRAGMA query_only;').get();
+      prevQueryOnly = Number(qRow && (qRow.query_only ?? Object.values(qRow)[0])) || 0;
+    } catch {
+      prevQueryOnly = 0;
+    }
+    db.exec('PRAGMA query_only = ON;');
+    try {
+      const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
+      const hasFallbackUsed = cols.has('fallback_used');
+      const hasFallback = cols.has('fallback');
+      const fallbackExpr =
+        hasFallbackUsed && hasFallback
+          ? 'COALESCE(fallback_used, fallback, 0) AS fallback_used'
+          : hasFallbackUsed
+            ? 'fallback_used'
+            : hasFallback
+              ? 'fallback AS fallback_used'
+              : '0 AS fallback_used';
+      const hasZdr = cols.has('zdr');
+      const hasDenyDc = cols.has('deny_data_collection');
+      const zdrExpr =
+        hasZdr && hasDenyDc
+          ? 'COALESCE(zdr, deny_data_collection) AS zdr_flag'
+          : hasZdr
+            ? 'zdr AS zdr_flag'
+            : hasDenyDc
+              ? 'deny_data_collection AS zdr_flag'
+              : 'NULL AS zdr_flag';
+      const hasPortable = cols.has('portable');
+      const hasIsPortable = cols.has('is_portable');
+      const portableExpr =
+        hasPortable && hasIsPortable
+          ? 'COALESCE(portable, is_portable) AS portable_flag'
+          : hasPortable
+            ? 'portable AS portable_flag'
+            : hasIsPortable
+              ? 'is_portable AS portable_flag'
+              : 'NULL AS portable_flag';
+
+      const selCols = [
+        'workspace',
+        'tier',
+        cols.has('provider') ? 'provider' : "'' AS provider",
+        cols.has('model') ? 'model' : "'' AS model",
+        cols.has('task_type') ? 'task_type' : "'general' AS task_type",
+        cols.has('input_tokens_est') ? 'input_tokens_est' : '0 AS input_tokens_est',
+        cols.has('output_tokens_est') ? 'output_tokens_est' : '0 AS output_tokens_est',
+        cols.has('actual_cost_usd') ? 'actual_cost_usd' : '0 AS actual_cost_usd',
+        cols.has('estimated_cloud_cost_usd') ? 'estimated_cloud_cost_usd' : '0 AS estimated_cloud_cost_usd',
+        fallbackExpr,
+        zdrExpr,
+        portableExpr,
+        'created_at',
+      ].join(', ');
+
+      const rows = db
+        .prepare(
+          `SELECT ${selCols} FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+           ORDER BY created_at DESC, id DESC LIMIT ?`
+        )
+        .all(effectiveSinceIso, effectiveUntilIso, cap + 1);
+      const truncated = rows.length > cap;
+      const privacyPolicy = getPrivacyPolicy();
+      return {
+        sinceIso: effectiveSinceIso,
+        untilIso: effectiveUntilIso,
+        nowMs,
+        generatedAt: nowIso(nowMs),
+        truncated,
+        privacyPolicy,
+        rows: rows
+          .slice(0, cap)
+          .reverse()
+          .map((r) => ({
+            workspace: r.workspace,
+            tier: r.tier,
+            provider: r.provider,
+            model: r.model,
+            taskType: r.task_type,
+            inputTokens: Number(r.input_tokens_est || 0),
+            outputTokens: Number(r.output_tokens_est || 0),
+            actualCostUsd: Number(r.actual_cost_usd || 0),
+            estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+            fallbackUsed: parseLedgerFallbackFlag(r.fallback_used),
+            zdr: r.zdr_flag === null || r.zdr_flag === undefined ? undefined : parseOptBool(r.zdr_flag),
+            portable:
+              r.portable_flag === null || r.portable_flag === undefined ? undefined : parseOptBool(r.portable_flag),
+            createdAt: r.created_at,
+          })),
+      };
+    } finally {
+      if (!prevQueryOnly) {
+        try {
+          db.exec('PRAGMA query_only = OFF;');
+        } catch {
+          // Ignore when opened read-only
+        }
+      }
+    }
+  }
+
+  /**
    * v0.8.0 — Formula-safe RFC 4180 CSV export of the savings & spend ledger.
    * `days` omitted / 0 = all time. Rows are oldest-first and capped at 100k.
    */
@@ -4545,6 +4676,8 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getLedgerCacheAuditRows,
     // v3.5.0
     getLedgerSloRows,
+    // v3.6.0
+    getLedgerVendorRiskRows,
     exportConfig,
     importConfig,
     // v0.6.0

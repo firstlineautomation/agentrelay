@@ -157,6 +157,16 @@ import {
   formatSloText,
   normalizeSloOptions,
 } from '../src/slo.mjs';
+import {
+  buildVendorRiskReport,
+  computeVendorRiskAudit,
+  formatVendorRiskCsv,
+  formatVendorRiskHtml,
+  formatVendorRiskJson,
+  formatVendorRiskMarkdown,
+  formatVendorRiskText,
+  normalizeVendorRiskOptions,
+} from '../src/vendor-risk.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -452,6 +462,11 @@ Usage:
                  [--target-success-pct 50..99.99] [--target-cost-per-1k-cents 1..1000000]
                  [--format text|json|md|csv|html | --text|--json|--csv|--markdown] [--html <path> | --out <path>] [--strict] [--db <path>]
                  (AI FinOps SLO, error-budget & Latency-vs-Cost Pareto Frontier scorecard + formula-safe CSV + airgapped SVG HTML report; --strict exits 2 on BREACHED)
+  agentrelay vendor-risk [--days 30 | --window 30d] [--since <iso>] [--until <iso>] [--workspace <w>]
+                         [--profile ledger|multi-provider|single-vendor-lockin|balanced]
+                         [--max-provider-share 10..100] [--max-hhi 1000..10000]
+                         [--format text|json|md|csv|html | --text|--json|--csv|--markdown] [--html <path> | --out <path>] [--strict] [--db <path>]
+                         (AI FinOps provider-concentration HHI & vendor lock-in risk auditor + formula-safe CSV + airgapped SVG HTML report; --strict exits 2 on CRITICAL_LOCKIN)
   agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
@@ -1872,6 +1887,193 @@ async function main() {
       }
     }
     if (flags.strict && report.summary.status === 'BREACHED') {
+      process.exitCode = 2;
+    }
+    return;
+  }
+
+  // v3.6.0 — Deterministic AI FinOps Provider-Concentration (HHI) & Vendor Lock-In Risk Auditor.
+  // Dispatched BEFORE createHub() so invalid flags, duplicate flags, synthetic profiles, missing
+  // explicit --db, and chmod 444 read-only SQLite files never create or write to a database file.
+  if (command === 'vendor-risk') {
+    const valueFlags = [
+      'days',
+      'window',
+      'since',
+      'until',
+      'workspace',
+      'profile',
+      'max-provider-share',
+      'max-hhi',
+      'format',
+      'html',
+      'out',
+      'db',
+    ];
+    const boolFlags = ['text', 'json', 'csv', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) {
+      throw new Error(
+        `Unknown flag(s) for vendor-risk (${unknown.length} unrecognized option(s); run "agentrelay --help" for usage)`
+      );
+    }
+    if (positional.length) {
+      throw new Error(
+        `Unexpected positional argument(s) for vendor-risk (${positional.length} argument(s); run "agentrelay --help" for usage)`
+      );
+    }
+    if (duplicateFlags.size > 0) {
+      const dupAllowed = [...duplicateFlags].filter((f) => allowed.has(f));
+      if (dupAllowed.length > 0) {
+        throw new Error(
+          `Duplicate flag(s) for vendor-risk: ${dupAllowed.map((f) => `--${f}`).join(', ')} may only be given once`
+        );
+      }
+      throw new Error('Duplicate flag(s) are not allowed for vendor-risk');
+    }
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+
+    const shortFormats = ['text', 'json', 'csv', 'markdown'].filter((f) => flags[f]);
+    if (shortFormats.length > 1) throw new Error('Choose only one of --text, --json, --csv or --markdown');
+    if (flags.format !== undefined && shortFormats.length > 0) {
+      throw new Error('Specify either --format <fmt> or one of --text/--json/--csv/--markdown, not both');
+    }
+    let resolvedFormat = shortFormats[0] || 'text';
+    if (flags.format !== undefined) {
+      const fNorm = String(flags.format).trim().toLowerCase();
+      if (fNorm === 'md' || fNorm === 'markdown') resolvedFormat = 'markdown';
+      else if (fNorm === 'text' || fNorm === 'json' || fNorm === 'csv' || fNorm === 'html') resolvedFormat = fNorm;
+      else throw new Error('format must be one of: text, json, md, markdown, csv, html');
+    }
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
+      const s = String(rawPath || '').trim();
+      if (allowMemory && s === ':memory:') return ':memory:';
+      // eslint-disable-next-line no-control-regex
+      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
+        throw new Error(`--${flagName} must be a valid printable file path`);
+      }
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
+        throw new Error(`--${flagName} must not contain path traversal segments (..)`);
+      }
+      const resolved = path.resolve(s);
+      assertNoSymlinkParent(resolved, `--${flagName}`);
+      return resolved;
+    };
+
+    const htmlPath = flags.html !== undefined ? assertSafeOutputPath(flags.html, 'html') : null;
+    const outPath = flags.out !== undefined ? assertSafeOutputPath(flags.out, 'out') : null;
+    const validatedDbFlag =
+      flags.db !== undefined ? assertSafeOutputPath(flags.db, 'db', { allowMemory: true }) : undefined;
+
+    const vrOpts = {
+      days: flags.days,
+      window: flags.window,
+      since: flags.since,
+      until: flags.until,
+      workspace: flags.workspace,
+      profile: flags.profile,
+      maxProviderShare: flags['max-provider-share'],
+      maxHhi: flags['max-hhi'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeVendorRiskOptions(vrOpts);
+    const explicitDbFlag = validatedDbFlag !== undefined;
+    const envDbRaw = process.env.AGENTRELAY_DB;
+    const validatedEnvDb =
+      !explicitDbFlag && normalizedOpts.profile === 'ledger' && envDbRaw !== undefined && String(envDbRaw) !== ''
+        ? assertSafeOutputPath(envDbRaw, 'db', { allowMemory: true })
+        : undefined;
+    const candidateDbPath = explicitDbFlag
+      ? validatedDbFlag
+      : validatedEnvDb !== undefined
+        ? validatedEnvDb
+        : resolveDbPathNoCreate(undefined);
+    let hasExistingDb = false;
+    if (normalizedOpts.profile === 'ledger' && candidateDbPath && candidateDbPath !== ':memory:') {
+      const openFlags =
+        fs.constants.O_RDONLY |
+        (fs.constants.O_NOFOLLOW || 0) |
+        (fs.constants.O_NONBLOCK || 0);
+      let fd = -1;
+      try {
+        fd = fs.openSync(candidateDbPath, openFlags);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          if (explicitDbFlag || validatedEnvDb !== undefined) {
+            throw new Error('Database file not found');
+          }
+        } else if (err && err.code === 'ELOOP') {
+          throw new Error('Refusing to open symlink as database file');
+        } else {
+          throw new Error(`Unable to open database file (${err?.code || 'ERR'})`);
+        }
+      }
+      if (fd >= 0) {
+        try {
+          if (!fs.fstatSync(fd).isFile()) {
+            throw new Error('Refusing to open non-regular file as database');
+          }
+          hasExistingDb = true;
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+    }
+
+    let report;
+    if (normalizedOpts.profile !== 'ledger') {
+      report = buildVendorRiskReport(null, vrOpts);
+    } else if (hasExistingDb) {
+      report = buildVendorRiskReport(candidateDbPath, vrOpts);
+    } else {
+      report = computeVendorRiskAudit({ ...vrOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    const renderFormat = (fmt) =>
+      fmt === 'json'
+        ? formatVendorRiskJson(report)
+        : fmt === 'csv'
+          ? formatVendorRiskCsv(report)
+          : fmt === 'markdown'
+            ? formatVendorRiskMarkdown(report)
+            : fmt === 'html'
+              ? formatVendorRiskHtml(report)
+              : formatVendorRiskText(report);
+
+    if (htmlPath) {
+      const htmlDoc = formatVendorRiskHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (shortFormats.length === 0 && flags.format === undefined) {
+        console.log(
+          `Wrote ${htmlPath} (${report.summary.totalRequests} req(s), grade ${report.summary.grade}, risk ${report.summary.lockInRiskScore}/100, spend HHI ${report.summary.providerSpendHhi}, top share ${report.summary.topProviderSharePct.toFixed(1)}%, 0 external URLs)`
+        );
+      } else {
+        process.stdout.write(renderFormat(resolvedFormat));
+      }
+    } else {
+      const output = renderFormat(resolvedFormat);
+      if (outPath) {
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (${report.summary.totalRequests} req(s), grade ${report.summary.grade}, risk ${report.summary.lockInRiskScore}/100, spend HHI ${report.summary.providerSpendHhi}, top share ${report.summary.topProviderSharePct.toFixed(1)}%)`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.summary.grade === 'CRITICAL_LOCKIN') {
       process.exitCode = 2;
     }
     return;
