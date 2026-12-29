@@ -2,6 +2,28 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.5.0] — 2026-12-29 — Routing Policy Diff & Cost/Quota Recommendation Advisor, Airgapped Dark-Mode SVG HTML Report, `GET /api/advise`, and Policy Optimization Advisor dashboard card
+
+### Added
+- **Routing Policy Optimizer & Recommendation Advisor** (`src/advisor.mjs`). Pure, zero-dependency, read-only policy optimization engine (`computePolicyAdvice()`, `buildPolicyAdvice()`, `buildAdvisorHtmlReport()`) that analyzes historical ledger entries (read-only SQLite `{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, lookback `1..90` days) OR deterministic synthetic workload profiles (`balanced`, `bulk-heavy`, `deep-review`):
+  - **Ranked Actionable Savings & Quota Recommendations** (sorted by monthly USD & cloud-token impact):
+    - `LOCAL_OFFLOAD_SHORT_CLOUD`: Tier 3 cloud calls `<= 250` output tokens eligible for free Tier 1 local offload
+    - `OVERFLOW_LARGE_CONTEXT`: Large-context (`> 15k` chars) calls routing to cloud instead of low-cost Tier 2 overflow
+    - `WORKSPACE_BURN_HOTSPOT`: Dominant workspace spend concentration needing `preferLocal` / dedicated monthly cap
+    - `PEAK_HOUR_QUOTA_PRESSURE`: Peak UTC-hour cloud burst or budget cap pressure needing higher `cloudReservePct`
+    - `SLA_LATENCY_BOTTLENECK`: Tail latency bottleneck (`> 10s` SLA or oversized Tier 1 local generations)
+  - **Side-by-Side Routing Policy Diff** (`current` vs `recommended` thresholds for `localMaxChars`, `overflowMinChars`, `localMaxOutputTokens`, `cloudReservePct`) backed by an exact non-double-counted counterfactual replay computing projected monthly USD savings, cloud quota % preserved, and p95 latency delta (ms).
+  - **Health Score (`0..100`) & Optimization Grade** (`OPTIMAL` / `TUNABLE` / `UNDER_OPTIMIZED`).
+  - **Renderers:** `formatAdvisorText()`, `formatAdvisorJson()`, `formatAdvisorMarkdown()`, and **Standalone Airgapped Dark-Mode Executive HTML Report** `formatAdvisorHtml()` with SHA-256 `<meta>` CSP (`default-src 'none'; script-src 'none'; ...`), inline SVG Optimization Impact Bar Chart, zero external URLs, `defangUrls()`, `escHtml()`, and `scrubSecrets()`.
+  - Hardened with finite numeric bounds (`<= 1e9` USD / `<= 1e12` tokens), secret scrubbing before 128-char workspace truncation, null-prototype lookup maps, and `Object.hasOwn(...)`.
+- CLI `agentrelay advise [--days 30] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <name>] [--monthly-budget <usd>] [--text|--json|--markdown] [--html <path>|--out <path>] [--strict]`. Dispatched BEFORE `createHub()` via `resolveDbPathNoCreate()` + `{ readOnly: true }` + `PRAGMA query_only = ON` so invalid invocations, synthetic profiles, and `chmod 444` read-only DBs never write to disk. Rejects blank `--out`/`--html` and mutual exclusion, writes files via `writeFileSecureNoFollow()` (`O_NOFOLLOW` + `0o600`), and exits `2` on `--strict` + `UNDER_OPTIMIZED`.
+- REST `GET /api/advise` (read-only JSON behind `isAuthorized(req)` and loopback Host guard, strict query allowlist returning `400` on unknown / duplicate / out-of-bounds params without echoing untrusted input, `nosniff`, `no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `CSP: default-src 'none'; frame-ancestors 'none'`).
+- **Policy Optimization Advisor dashboard card** (`#v250AdvisorSection`, script `#v250AdvisorPanelScript`). Features lookback and workload profile selectors, Refresh button (no new `<form>` — still `13` total / `12` delegated), Health Score + Grade badge, Projected Monthly Savings & Cloud Quota Saved KPI tiles, Side-by-Side Policy Diff table, and Ranked Recommendations table built 100% with safe DOM APIs (`document.createElement` + `textContent` + `replaceChildren()`, zero `innerHTML`, zero `style=`, zero `on*=`, zero external CDNs).
+- `test/advisor.test.mjs` covering unit logic, all 5 recommendation detectors, exact counterfactual policy diff, health score/grade transitions, security hardening (`Infinity`/`NaN`, `O_NOFOLLOW` + `0o600`, `chmod 444` read-only DB, zero DB creation on invalid/synthetic runs, secret scrubbing before truncation, `defangUrls()`, SHA-256 CSP hash match, zero `innerHTML`), CLI, REST, `vm` sandbox, and real headless `google-chrome` verification for both the dashboard card and `file://` HTML report.
+
+### Changed
+- Version bumped to **2.5.0** (`package.json`, `APP_VERSION`, MCP `serverInfo.version`). Zero runtime & dev dependencies preserved.
+
 ## [2.4.0] — 2026-12-29 — Routing Policy Chaos & Fallback Simulator, 5-Scenario Resilience Matrix, `GET /api/simulate`, and Routing Chaos & Fallback Resilience dashboard card
 
 ### Added

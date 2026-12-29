@@ -2345,6 +2345,102 @@
         </div>
       </section>
 
+      <!-- v2.5.0: Policy Optimization Advisor card (read-only GET /api/advise; zero inline handlers / styles / forms / CDNs / innerHTML) -->
+      <style>
+        .v250-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v250-controls select { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        .v250-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; }
+        .v250-grade { display: inline-block; padding: 0.2rem 0.8rem; border-radius: 999px; font-weight: 800; letter-spacing: 0.05em; border: 1px solid var(--border); font-family: var(--font-mono); }
+        .v250-grade.optimal { background: var(--green-soft); color: var(--green); border-color: var(--green-bar); }
+        .v250-grade.tunable { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-bar); }
+        .v250-grade.under_optimized { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+        .v250-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v250-mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+        .v250-subhead { margin: 0.9rem 0 0.35rem; font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-muted); }
+        .v250-row-tuned { background: var(--surface-2, rgba(251, 191, 36, 0.08)); }
+        .v250-rec-sub { display: block; font-size: var(--text-xs, 0.75rem); color: var(--ink-muted); margin-top: 0.15rem; }
+      </style>
+      <section class="sheet" id="v250AdvisorSection" aria-labelledby="v250AdvisorHeading">
+        <div class="sheet-bar">
+          <h2 id="v250AdvisorHeading">Policy Optimization Advisor</h2>
+          <div class="inline-actions v250-controls">
+            <label class="v080-row" for="v250AdvDays">Lookback
+              <select id="v250AdvDays" data-change-action="v250-adv-days">
+                <option value="7">7 days</option>
+                <option value="14">14 days</option>
+                <option value="30" selected>30 days</option>
+                <option value="90">90 days</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v250AdvProfile">Workload
+              <select id="v250AdvProfile" data-change-action="v250-adv-profile">
+                <option value="ledger" selected>Real ledger</option>
+                <option value="balanced">Balanced (synthetic)</option>
+                <option value="bulk-heavy">Bulk-heavy (synthetic)</option>
+                <option value="deep-review">Deep-review (synthetic)</option>
+              </select>
+            </label>
+            <button type="button" class="btn-link" id="v250AdvRefreshBtn" data-action="v250-adv-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Analyze historical routing ledger or synthetic workloads to uncover free local offload savings, large-context Tier 2 overflow shifts, workspace burn hotspots, peak-hour quota pressure, and SLA latency bottlenecks with a side-by-side policy diff. Export an airgapped dark-mode HTML report via <code>agentrelay advise --html report.html</code>.
+        </div>
+        <div class="v080-error hidden" id="v250AdvError" role="alert"></div>
+        <div class="v250-summary">
+          <span class="v250-grade optimal" id="v250AdvGrade" aria-live="polite">&ndash;</span>
+          <span class="v250-pills">
+            <span class="v080-pill ok" id="v250AdvWorkloadPill">Workload: &ndash;</span>
+            <span class="v080-pill ok" id="v250AdvRecCountPill">Recommendations: &ndash;</span>
+          </span>
+        </div>
+        <p class="v080-meta" id="v250AdvMeta" aria-live="polite">Loading policy optimization advisor...</p>
+        <div class="v140-kpis" id="v250AdvKpis">
+          <div class="v140-kpi"><span class="v140-kpi-label">Health Score</span><span class="v140-kpi-value" id="v250KpiScore">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Projected Monthly Savings</span><span class="v140-kpi-value" id="v250KpiMonthlySavings">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Cloud Quota Saved</span><span class="v140-kpi-value" id="v250KpiQuotaSaved">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Current Monthly Spend</span><span class="v140-kpi-value" id="v250KpiCurrentSpend">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Optimized Monthly Spend</span><span class="v140-kpi-value" id="v250KpiOptSpend">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">p95 Latency Delta</span><span class="v140-kpi-value" id="v250KpiP95Delta">&ndash;</span></div>
+        </div>
+        <h3 class="v250-subhead">Side-by-Side Routing Policy Diff</h3>
+        <div class="v070-table-wrap">
+          <table class="v070-table v140-table" id="v250AdvPolicyTable">
+            <caption class="v090-sr-only">Side-by-side routing policy threshold diff comparing current vs recommended settings</caption>
+            <thead>
+              <tr>
+                <th scope="col">Parameter</th>
+                <th scope="col" class="num">Current</th>
+                <th scope="col" class="num">Recommended</th>
+                <th scope="col">Status</th>
+                <th scope="col">Projected Impact</th>
+              </tr>
+            </thead>
+            <tbody id="v250AdvPolicyRows">
+              <tr><td colspan="5">Loading policy diff...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3 class="v250-subhead">Ranked Savings &amp; Quota Recommendations</h3>
+        <div class="v070-table-wrap">
+          <table class="v070-table v140-table" id="v250AdvRecTable">
+            <caption class="v090-sr-only">Ranked cost and cloud quota optimization recommendations</caption>
+            <thead>
+              <tr>
+                <th scope="col">Severity</th>
+                <th scope="col">Recommendation</th>
+                <th scope="col" class="num">Est. Savings /mo</th>
+                <th scope="col" class="num">Cloud Quota Saved</th>
+                <th scope="col">Recommended Action</th>
+              </tr>
+            </thead>
+            <tbody id="v250AdvRecRows">
+              <tr><td colspan="5">Loading recommendations...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -7965,6 +8061,276 @@
       });
 
       loadSimulation();
+    })();
+  </script>
+  <script id="v250AdvisorPanelScript">
+    (() => {
+      const section = document.getElementById('v250AdvisorSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const ALLOWED_DAYS = ['7', '14', '30', '90'];
+      const ALLOWED_PROFILES = ['ledger', 'balanced', 'bulk-heavy', 'deep-review'];
+      const GRADES = Object.assign(Object.create(null), {
+        OPTIMAL: 'optimal',
+        TUNABLE: 'tunable',
+        UNDER_OPTIMIZED: 'under_optimized',
+      });
+      const PILL_BY_GRADE = Object.assign(Object.create(null), {
+        OPTIMAL: 'ok',
+        TUNABLE: 'warning',
+        UNDER_OPTIMIZED: 'exceeded',
+      });
+      const PILL_BY_SEVERITY = Object.assign(Object.create(null), {
+        HIGH: 'exceeded',
+        MEDIUM: 'warning',
+        LOW: 'ok',
+      });
+      const ALLOWED_PARAMS = Object.assign(Object.create(null), {
+        localMaxChars: 'localMaxChars',
+        overflowMinChars: 'overflowMinChars',
+        localMaxOutputTokens: 'localMaxOutputTokens',
+        cloudReservePct: 'cloudReservePct',
+      });
+      const state = {
+        days: '30',
+        profile: 'ledger',
+      };
+      let seq = 0;
+
+      const fmtInt = (v) => (Number.isFinite(Number(v)) ? String(Math.round(Number(v))) : '0');
+      const fmtUsd = (v) => (Number.isFinite(Number(v)) ? `$${Number(v).toFixed(4)}` : '$0.0000');
+      const fmtPct = (v) => (Number.isFinite(Number(v)) ? `${Number(v).toFixed(1)}%` : '0.0%');
+      const fmtSignedMs = (v) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return '0 ms';
+        const r = Math.round(n);
+        return `${r > 0 ? '+' : ''}${r} ms`;
+      };
+      const gradeOf = (v) => {
+        const k = String(v);
+        return Object.hasOwn(GRADES, k) ? k : 'OPTIMAL';
+      };
+      const severityOf = (v) => {
+        const k = String(v);
+        return Object.hasOwn(PILL_BY_SEVERITY, k) ? k : 'LOW';
+      };
+
+      function showError(message) {
+        const box = $('v250AdvError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function advisorUrl() {
+        const params = new URLSearchParams({
+          days: state.days,
+          profile: state.profile,
+        });
+        return `/api/advise?${params.toString()}`;
+      }
+
+      function renderAdvisor(d) {
+        const grade = gradeOf(d && d.grade);
+        const score = Math.max(0, Math.min(100, Number(fmtInt(d && d.healthScore))));
+        const b = (d && d.baseline) || {};
+        const p = (d && d.projected) || {};
+        const recs = Array.isArray(d && d.recommendations) ? d.recommendations : [];
+        const diffs = Array.isArray(d && d.policyDiff) ? d.policyDiff : [];
+
+        const badge = $('v250AdvGrade');
+        badge.textContent = `${grade} · ${score}/100`;
+        badge.className = `v250-grade ${GRADES[grade]}`;
+        badge.setAttribute('title', String((d && d.advice) || ''));
+
+        const profileLabel = ALLOWED_PROFILES.includes(String(d && d.profile)) ? String(d.profile) : state.profile;
+        const workloadPill = $('v250AdvWorkloadPill');
+        workloadPill.textContent = `Workload: ${profileLabel} (${fmtInt(b.requests)} req / ${fmtInt(d && d.lookbackDays)}d)`;
+        workloadPill.className = 'v080-pill ok';
+
+        const recCountPill = $('v250AdvRecCountPill');
+        recCountPill.textContent = `Recommendations: ${recs.length}`;
+        recCountPill.className = `v080-pill ${PILL_BY_GRADE[grade]}`;
+
+        $('v250KpiScore').textContent = `${score}/100`;
+        $('v250KpiMonthlySavings').textContent = `${fmtUsd(p.monthlySavingsUsd)}/mo`;
+        $('v250KpiQuotaSaved').textContent = fmtPct(p.cloudQuotaSavedPct);
+        $('v250KpiCurrentSpend').textContent = `${fmtUsd(b.monthlyCostUsd)}/mo`;
+        $('v250KpiOptSpend').textContent = `${fmtUsd(p.monthlyCostUsd)}/mo`;
+        $('v250KpiP95Delta').textContent = fmtSignedMs(p.p95LatencyDeltaMs);
+
+        const diffBody = $('v250AdvPolicyRows');
+        if (diffs.length) {
+          const rows = diffs.map((item) => {
+            const paramKey = String((item && item.param) || '');
+            const safeParam = Object.hasOwn(ALLOWED_PARAMS, paramKey) ? ALLOWED_PARAMS[paramKey] : paramKey;
+            const changed = Boolean(item && item.changed);
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-advisor-param', safeParam);
+            if (changed) tr.className = 'v250-row-tuned';
+
+            const tdParam = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.className = 'v250-mono';
+            strong.textContent = safeParam;
+            tdParam.appendChild(strong);
+            const sub = document.createElement('span');
+            sub.className = 'v250-rec-sub';
+            sub.textContent = String((item && item.label) || '');
+            tdParam.appendChild(sub);
+            tr.appendChild(tdParam);
+
+            const unit = String((item && item.unit) || '');
+            const tdCur = document.createElement('td');
+            tdCur.className = 'num v250-mono';
+            tdCur.textContent = `${fmtInt(item && item.current)} ${unit}`.trim();
+            tr.appendChild(tdCur);
+
+            const tdRec = document.createElement('td');
+            tdRec.className = 'num v250-mono';
+            tdRec.textContent = `${fmtInt(item && item.recommended)} ${unit}`.trim();
+            tr.appendChild(tdRec);
+
+            const tdStatus = document.createElement('td');
+            const pill = document.createElement('span');
+            pill.className = `v080-pill ${changed ? 'warning' : 'ok'}`;
+            pill.textContent = changed ? 'TUNE' : 'KEEP';
+            tdStatus.appendChild(pill);
+            tr.appendChild(tdStatus);
+
+            const tdImpact = document.createElement('td');
+            tdImpact.textContent = String((item && item.impactSummary) || '');
+            tr.appendChild(tdImpact);
+
+            return tr;
+          });
+          diffBody.replaceChildren(...rows);
+        } else {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.setAttribute('colspan', '5');
+          td.textContent = 'No policy diff rows returned.';
+          tr.appendChild(td);
+          diffBody.replaceChildren(tr);
+        }
+
+        const recBody = $('v250AdvRecRows');
+        if (recs.length) {
+          const rows = recs.map((rec) => {
+            const sev = severityOf(rec && rec.severity);
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-advisor-rec', String((rec && rec.id) || 'REC'));
+
+            const tdSev = document.createElement('td');
+            const pill = document.createElement('span');
+            pill.className = `v080-pill ${PILL_BY_SEVERITY[sev]}`;
+            pill.textContent = sev;
+            tdSev.appendChild(pill);
+            tr.appendChild(tdSev);
+
+            const tdTitle = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.textContent = String((rec && rec.title) || '');
+            tdTitle.appendChild(strong);
+            const sum = document.createElement('span');
+            sum.className = 'v250-rec-sub';
+            sum.textContent = String((rec && rec.summary) || '');
+            tdTitle.appendChild(sum);
+            tr.appendChild(tdTitle);
+
+            const tdSave = document.createElement('td');
+            tdSave.className = 'num v250-mono';
+            tdSave.textContent = fmtUsd(rec && rec.monthlySavingsUsd);
+            tr.appendChild(tdSave);
+
+            const tdQuota = document.createElement('td');
+            tdQuota.className = 'num v250-mono';
+            tdQuota.textContent = fmtPct(rec && rec.cloudQuotaSavedPct);
+            tr.appendChild(tdQuota);
+
+            const tdAction = document.createElement('td');
+            tdAction.textContent = String((rec && rec.action) || '');
+            tr.appendChild(tdAction);
+
+            return tr;
+          });
+          recBody.replaceChildren(...rows);
+        } else {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.setAttribute('colspan', '5');
+          td.textContent = 'No optimization recommendations — routing policy is already optimal.';
+          tr.appendChild(td);
+          recBody.replaceChildren(tr);
+        }
+
+        $('v250AdvMeta').textContent =
+          `${String((d && d.advice) || '')} Lookback ${fmtInt(d && d.lookbackDays)}d · profile ${profileLabel} · workspace ${String((d && d.workspace) || 'all')}.`;
+      }
+
+      async function loadAdvisor() {
+        const mine = ++seq;
+        const url = advisorUrl();
+        $('v250AdvMeta').textContent = 'Analyzing routing policy...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return;
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          if (data.format !== 'agentrelay-policy-advisor') throw new Error('unexpected response');
+          renderAdvisor(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            $('v250AdvMeta').textContent = 'Unlock the board to run the policy optimization advisor.';
+            return;
+          }
+          $('v250AdvMeta').textContent = 'Policy optimization advisor unavailable.';
+          showError(`Could not run policy advisor: ${err.message}`);
+        }
+      }
+
+      function applyControl(action, el) {
+        const v = String(el.value ?? '').trim();
+        if (action === 'v250-adv-days') {
+          state.days = ALLOWED_DAYS.includes(v) ? v : '30';
+          el.value = state.days;
+        } else if (action === 'v250-adv-profile') {
+          state.profile = ALLOWED_PROFILES.includes(v) ? v : 'ledger';
+          el.value = state.profile;
+        } else {
+          return;
+        }
+        loadAdvisor();
+      }
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'v250-adv-refresh') loadAdvisor();
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'v250-adv-days' || action === 'v250-adv-profile') {
+          applyControl(action, el);
+        }
+      });
+
+      loadAdvisor();
     })();
   </script>
 </body>

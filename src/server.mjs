@@ -23,6 +23,7 @@ import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
 import { buildChaosSimulation, compareSimulationScenarios, parseSimulateQuery } from './simulate.mjs';
+import { buildPolicyAdvice, parseAdvisorQuery } from './advisor.mjs';
 import { buildHubWebhookPreview, parseWebhookPreviewQuery } from './webhook-preview.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -932,6 +933,21 @@ export async function startServer({
             : buildChaosSimulation(hub, { ...opts, appVersion: APP_VERSION });
         } catch (err) {
           sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid simulate request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.5.0 — Routing policy diff & cost/quota recommendation advisor (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/advise') {
+        let report;
+        try {
+          const opts = parseAdvisorQuery(url.searchParams);
+          report = buildPolicyAdvice(hub, { ...opts, appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid advise request' });
           return;
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');

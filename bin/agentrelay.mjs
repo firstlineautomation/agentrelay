@@ -42,6 +42,15 @@ import {
   normalizeSimulationOptions,
 } from '../src/simulate.mjs';
 import {
+  buildPolicyAdvice,
+  computePolicyAdvice,
+  formatAdvisorHtml,
+  formatAdvisorJson,
+  formatAdvisorMarkdown,
+  formatAdvisorText,
+  normalizeAdvisorOptions,
+} from '../src/advisor.mjs';
+import {
   buildHubWebhookPreview,
   formatWebhookPreviewJson,
   formatWebhookPreviewMarkdown,
@@ -242,6 +251,9 @@ Usage:
   agentrelay forecast [--days 30] [--workspace <w>] [--monthly-budget <usd>] [--offload-pct 0..100]
                       [--offload-target local|overflow] [--text | --json | --markdown] [--html <path>] [--out file] [--strict]
                       (budget burn & quota forecast simulator + airgapped dark-mode SVG HTML report; --strict exits 2 on OVER_BUDGET)
+  agentrelay advise [--days 30] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--monthly-budget <usd>]
+                    [--text | --json | --markdown] [--html <path> | --out file] [--strict]
+                    (routing policy diff & cost/quota optimization advisor + airgapped dark-mode SVG HTML report; --strict exits 2 on UNDER_OPTIMIZED)
   agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
@@ -478,6 +490,85 @@ async function main() {
       process.stdout.write(output);
     }
     if (flags.strict && report.grade === 'EXPOSED') process.exitCode = 2;
+    return;
+  }
+
+  // v2.5.0 — Routing Policy Diff & Cost/Quota Recommendation Advisor.
+  // Dispatched BEFORE createHub() so invalid flags, synthetic profiles, and read-only SQLite files
+  // never create or write to a database file.
+  if (command === 'advise') {
+    const valueFlags = ['days', 'profile', 'workspace', 'monthly-budget', 'html', 'out', 'db'];
+    const boolFlags = ['text', 'json', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for advise: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for advise: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+    if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
+    if (flags.html !== undefined && !String(flags.html).trim()) throw new Error('--html must be given a file path');
+    if (flags.out !== undefined && !String(flags.out).trim()) throw new Error('--out must be given a file path');
+    if (flags.html !== undefined && flags.out !== undefined) throw new Error('Specify either --html <path> or --out <path>, not both');
+    if (flags.db !== undefined && !String(flags.db).trim()) throw new Error('--db must be given a file path');
+
+    const adviseOpts = {
+      days: flags.days,
+      profile: flags.profile,
+      workspace: flags.workspace,
+      monthlyBudgetUsd: flags['monthly-budget'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeAdvisorOptions(adviseOpts);
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    let report;
+    if (hasExistingDb) {
+      report = buildPolicyAdvice(candidateDbPath, adviseOpts);
+    } else if (normalizedOpts.profile !== 'ledger') {
+      report = buildPolicyAdvice(null, adviseOpts);
+    } else {
+      report = computePolicyAdvice({ ...normalizedOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    if (typeof flags.html === 'string' && flags.html.trim()) {
+      const htmlPath = path.resolve(flags.html.trim());
+      const htmlDoc = formatAdvisorHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (formats.length === 0) {
+        console.log(
+          `Wrote ${htmlPath} (Advisor ${report.grade}, score ${report.healthScore}/100, save $${report.projected.monthlySavingsUsd.toFixed(4)}/mo, 0 external URLs)`
+        );
+      } else {
+        const output = flags.json
+          ? formatAdvisorJson(report)
+          : flags.markdown
+            ? formatAdvisorMarkdown(report)
+            : formatAdvisorText(report);
+        process.stdout.write(output);
+      }
+    } else {
+      const output = flags.json
+        ? formatAdvisorJson(report)
+        : flags.markdown
+          ? formatAdvisorMarkdown(report)
+          : formatAdvisorText(report);
+      if (typeof flags.out === 'string' && flags.out.trim()) {
+        const outPath = path.resolve(flags.out.trim());
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (Advisor ${report.grade}, score ${report.healthScore}/100, save $${report.projected.monthlySavingsUsd.toFixed(4)}/mo)`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.grade === 'UNDER_OPTIMIZED') process.exitCode = 2;
     return;
   }
 

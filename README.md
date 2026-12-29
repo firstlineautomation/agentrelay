@@ -22,6 +22,19 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.5.0
+
+**Routing Policy Diff & Cost/Quota Recommendation Advisor + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **Routing Policy Optimizer & Recommendation Advisor** (`src/advisor.mjs`). Analyzes historical ledger rows (read-only SQLite `{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, `1..90` days) or deterministic synthetic workload profiles (`balanced`, `bulk-heavy`, `deep-review`):
+  - **Ranked Actionable Recommendations** sorted by monthly USD & cloud-token impact: short-output (`<= 250` tokens) cloud calls eligible for Tier 1 free local offload, large-context (`> 15k` chars) cloud calls eligible for Tier 2 overflow, workspace burn hotspots, peak-hour quota pressure, and SLA tail-latency bottlenecks.
+  - **Side-by-Side Routing Policy Diff** (`localMaxChars`, `overflowMinChars`, `localMaxOutputTokens`, `cloudReservePct`) with exact non-double-counted counterfactual replay giving projected monthly USD savings, cloud quota % preserved, and p95 latency delta.
+  - **Health Score (`0..100`) & Grade** (`OPTIMAL` / `TUNABLE` / `UNDER_OPTIMIZED`).
+  - **Standalone Airgapped Dark-Mode Executive HTML Report** (`agentrelay advise --html <path>`): inline SVG Optimization Impact Bar Chart, SHA-256 `<meta>` CSP (`default-src 'none'; script-src 'none'; ...`), zero external URLs, `defangUrls()`, `escHtml()`, and `scrubSecrets()`.
+  - **CLI:** `agentrelay advise [--days 30] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--monthly-budget <usd>] [--text|--json|--markdown] [--html <path>|--out <path>] [--strict]`. `--strict` exits with code **2** when graded `UNDER_OPTIMIZED`; `--html`/`--out` write via `O_NOFOLLOW` + `0o600`; read-only DBs and invalid flags never write to disk.
+  - **REST:** read-only `GET /api/advise?days=30&profile=ledger`, behind dashboard auth, loopback Host protection, and strict query allowlisting.
+- **Policy Optimization Advisor dashboard card** (`#v250AdvisorSection`). Lookback & workload selectors, Refresh button, Health Score + Grade badge, Projected Monthly Savings & Cloud Quota Saved KPI tiles, Side-by-Side Policy Diff table, and Ranked Recommendations table built exclusively with safe DOM APIs (`document.createElement` + `textContent` + `replaceChildren()`, zero `innerHTML`).
+
 ## What's new in v2.4.0
 
 **Routing Policy Chaos & Fallback Simulator + 5-Scenario Resilience Matrix.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
