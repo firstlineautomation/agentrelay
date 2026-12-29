@@ -24,6 +24,13 @@ import {
   formatSlaText,
 } from '../src/sla.mjs';
 import {
+  buildBudgetForecast,
+  formatForecastHtml,
+  formatForecastJson,
+  formatForecastMarkdown,
+  formatForecastText,
+} from '../src/forecast.mjs';
+import {
   buildHubWebhookPreview,
   formatWebhookPreviewJson,
   formatWebhookPreviewMarkdown,
@@ -183,6 +190,9 @@ Usage:
   agentrelay sla [--days 14] [--workspace <w>] [--ledger file.jsonl] [--min-availability 99.0] [--max-p95-ms 2500]
                  [--max-error-rate 2.0] [--text | --json | --markdown] [--out file] [--strict]
                  (per-provider & per-tier SLA monitor: PASS/WARN/BREACH; --strict exits 2 on BREACH)
+  agentrelay forecast [--days 30] [--workspace <w>] [--monthly-budget <usd>] [--offload-pct 0..100]
+                      [--offload-target local|overflow] [--text | --json | --markdown] [--html <path>] [--out file] [--strict]
+                      (budget burn & quota forecast simulator + airgapped dark-mode SVG HTML report; --strict exits 2 on OVER_BUDGET)
   agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
@@ -1149,6 +1159,67 @@ async function main() {
           process.stdout.write(output);
         }
         if (flags.strict && report.verdict === 'BREACH') process.exitCode = 2;
+        break;
+      }
+
+      // v2.3.0 — Budget burn & quota forecast simulator + airgapped SVG HTML executive report (--strict exits 2 on OVER_BUDGET)
+      case 'forecast': {
+        const valueFlags = ['days', 'workspace', 'monthly-budget', 'offload-pct', 'offload-target', 'html', 'out', 'db'];
+        const boolFlags = ['text', 'json', 'markdown', 'strict'];
+        const allowed = new Set([...valueFlags, ...boolFlags]);
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for forecast: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        if (positional.length) throw new Error(`Unexpected argument(s) for forecast: ${positional.join(' ')}`);
+        for (const name of valueFlags) {
+          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+        }
+        for (const name of boolFlags) {
+          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+        }
+        const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+        if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+        if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
+        if (flags.html !== undefined && !String(flags.html).trim()) throw new Error('--html must be given a file path');
+        if (flags.html && flags.out) throw new Error('Specify either --html <path> or --out <path>, not both');
+
+        const report = buildBudgetForecast(hub, {
+          days: flags.days,
+          workspace: flags.workspace,
+          monthlyBudgetUsd: flags['monthly-budget'],
+          offloadPct: flags['offload-pct'],
+          offloadTarget: flags['offload-target'],
+          appVersion: APP_VERSION,
+        });
+
+        if (typeof flags.html === 'string' && flags.html.trim()) {
+          const htmlPath = path.resolve(flags.html.trim());
+          const htmlDoc = formatForecastHtml(report);
+          fs.writeFileSync(htmlPath, htmlDoc, 'utf8');
+          if (formats.length === 0) {
+            console.log(`Wrote ${htmlPath} (Forecast ${report.status}, EOM $${report.budget.projectedMonthEndSpendUsd.toFixed(4)}, 0 external URLs)`);
+          } else {
+            const output = flags.json
+              ? formatForecastJson(report)
+              : flags.markdown
+                ? formatForecastMarkdown(report)
+                : formatForecastText(report);
+            process.stdout.write(output);
+          }
+        } else {
+          const output = flags.json
+            ? formatForecastJson(report)
+            : flags.markdown
+              ? formatForecastMarkdown(report)
+              : formatForecastText(report);
+          if (typeof flags.out === 'string' && flags.out.trim()) {
+            const outPath = path.resolve(flags.out.trim());
+            fs.writeFileSync(outPath, output, 'utf8');
+            console.log(`Wrote ${outPath} (Forecast ${report.status}, EOM $${report.budget.projectedMonthEndSpendUsd.toFixed(4)})`);
+          } else {
+            process.stdout.write(output);
+          }
+        }
+        if (flags.strict && report.status === 'OVER_BUDGET') process.exitCode = 2;
         break;
       }
 

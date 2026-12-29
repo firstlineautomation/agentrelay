@@ -21,6 +21,7 @@ import { exportBundle, formatBundleJson, parseBundleQuery } from './bundle.mjs';
 import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
+import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
 import { buildHubWebhookPreview, parseWebhookPreviewQuery } from './webhook-preview.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -899,6 +900,20 @@ export async function startServer({
           report = buildSlaReport(hub, { ...parseSlaQuery(url.searchParams), appVersion: APP_VERSION });
         } catch (err) {
           sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid sla request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.3.0 — Budget burn & quota forecast simulator (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/forecast') {
+        let report;
+        try {
+          report = buildBudgetForecast(hub, { ...parseForecastQuery(url.searchParams), appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid forecast request' });
           return;
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');

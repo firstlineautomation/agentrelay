@@ -1263,16 +1263,17 @@ test('v2.2.0 headless Chrome: Provider SLA Health card controls & refresh — ze
 /* 8. Release Verification                                                    */
 /* ========================================================================= */
 
-test('v2.2.0 release: version 2.2.0 everywhere, zero runtime dependencies, README + CHANGELOG updated', () => {
+test('v2.2.0 release: version >= 2.2.0 everywhere, zero runtime dependencies, README + CHANGELOG updated', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.2.0');
-  assert.equal(APP_VERSION, '2.2.0');
+  const [major, minor] = pkg.version.split('.').map(Number);
+  assert.ok(major > 2 || (major === 2 && minor >= 2), `version ${pkg.version} is at least 2.2.0`);
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.devDependencies ?? {}, {});
   const hub = createHub({ dbPath: ':memory:' });
   try {
     const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    assert.equal(init.result.serverInfo.version, '2.2.0');
+    assert.equal(init.result.serverInfo.version, pkg.version);
   } finally {
     hub.close();
   }

@@ -22,6 +22,19 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.3.0
+
+**Budget Burn & Quota Forecast Simulator + Airgapped Dark-Mode Executive SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, and zero `style=` attributes.
+
+- **Budget Burn & Quota Forecast Simulator** (`src/forecast.mjs`). Projects 7-day, 30-day, and End-of-Month spend & request burn across `local`, `overflow`, and `cloud` tiers using linear + 7d-weighted ledger velocity:
+  - Estimates exact **days until monthly budget cap exhaustion** (`--monthly-budget <usd>`, or falls back to the configured monthly cap).
+  - Simulates **what-if cloud offload savings** (`--offload-pct 0..100`, `--offload-target local|overflow`) moving Tier 3 cloud burn to free Tier 1 local or low-cost Tier 2 overflow, with a `0% / 25% / 50% / 75% / 100%` scenario ladder.
+  - Flags `ON_TRACK`, `AT_RISK`, and `OVER_BUDGET`.
+  - **CLI:** `agentrelay forecast [--days 30] [--workspace <w>] [--monthly-budget <usd>] [--offload-pct 0..100] [--offload-target local|overflow] [--text | --json | --markdown] [--html <path>] [--out file] [--strict]`. `--strict` exits with code **2** on `OVER_BUDGET` for CI/cron budget gating.
+  - **REST:** read-only `GET /api/forecast?days=30&monthlyBudgetUsd=50&offloadPct=40&offloadTarget=local`, behind dashboard auth and loopback Host protection.
+- **Standalone Airgapped Dark-Mode Executive SVG HTML Report** (`agentrelay forecast --html <path>`). Generates a self-contained dark-mode executive HTML report with inline SVG **Monthly Cumulative Burn Curve** and **30-Day Tier Spend & Offload Savings Bar Chart** — zero `<script>`, zero `on*=` handlers, zero inline `style=` attributes, zero `<form>`, zero external URLs, strict `<meta>` SHA-256 CSP, secret-scrubbed and HTML-escaped.
+- **Budget Forecast & Offload Simulator dashboard card** (`#v230ForecastSection`). Lookback, monthly cap, cloud offload %, and offload target controls, Refresh, `ON_TRACK`/`AT_RISK`/`OVER_BUDGET` badge, KPI strip, and per-tier burn projection table. Adds no `<form>`, `style=`, or `on*=` attributes and HTML-escapes every value.
+
 ## What's new in v2.2.0
 
 **Provider SLA compliance monitor & read-only offline webhook preview.** Still **zero runtime dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, and zero `style=` attributes.

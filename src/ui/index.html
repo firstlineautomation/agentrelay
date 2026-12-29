@@ -2157,6 +2157,101 @@
         </div>
       </section>
 
+      <!-- v2.3.0: Budget Forecast & Offload Simulator card (read-only GET /api/forecast; zero inline handlers / styles / forms / CDNs) -->
+      <style>
+        .v230-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v230-controls select { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        .v230-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; }
+        .v230-status { display: inline-block; padding: 0.2rem 0.8rem; border-radius: 999px; font-weight: 800; letter-spacing: 0.05em; border: 1px solid var(--border); font-family: var(--font-mono); }
+        .v230-status.on_track { background: var(--green-soft); color: var(--green); border-color: var(--green-bar); }
+        .v230-status.at_risk { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-bar); }
+        .v230-status.over_budget { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+        .v230-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v230-mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+      </style>
+      <section class="sheet" id="v230ForecastSection" aria-labelledby="v230ForecastHeading">
+        <div class="sheet-bar">
+          <h2 id="v230ForecastHeading">Budget Forecast &amp; Offload Simulator</h2>
+          <div class="inline-actions v230-controls">
+            <label class="v080-row" for="v230ForecastDays">Lookback
+              <select id="v230ForecastDays" data-change-action="forecast-days">
+                <option value="7">Last 7 days</option>
+                <option value="14">Last 14 days</option>
+                <option value="30" selected>Last 30 days</option>
+                <option value="60">Last 60 days</option>
+                <option value="90">Last 90 days</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v230ForecastBudget">Monthly cap
+              <select id="v230ForecastBudget" data-change-action="forecast-budget">
+                <option value="" selected>Configured</option>
+                <option value="10">$10</option>
+                <option value="25">$25</option>
+                <option value="50">$50</option>
+                <option value="100">$100</option>
+                <option value="250">$250</option>
+                <option value="500">$500</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v230ForecastOffloadPct">Offload cloud
+              <select id="v230ForecastOffloadPct" data-change-action="forecast-offload-pct">
+                <option value="0" selected>0%</option>
+                <option value="25">25%</option>
+                <option value="50">50%</option>
+                <option value="75">75%</option>
+                <option value="100">100%</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v230ForecastTarget">Target
+              <select id="v230ForecastTarget" data-change-action="forecast-target">
+                <option value="local" selected>Tier 1 local</option>
+                <option value="overflow">Tier 2 overflow</option>
+              </select>
+            </label>
+            <button type="button" class="btn-link" id="v230ForecastRefreshBtn" data-action="forecast-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          7-day, 30-day, and end-of-month spend projections using 7d-weighted ledger velocity, days until monthly cap exhaustion, and what-if cloud offload savings. Export a dark-mode SVG report with <code>agentrelay forecast --html forecast.html --offload-pct 50</code> or gate CI with <code>--strict</code>.
+        </div>
+        <div class="v080-error hidden" id="v230ForecastError" role="alert"></div>
+        <div class="v230-summary">
+          <span class="v230-status on_track" id="v230ForecastStatus" aria-live="polite">&ndash;</span>
+          <span class="v230-pills">
+            <span class="v080-pill ok" id="v230ForecastRunway">Runway: &ndash;</span>
+            <span class="v080-pill ok" id="v230ForecastSimStatus">Simulated: &ndash;</span>
+          </span>
+        </div>
+        <p class="v080-meta" id="v230ForecastMeta" aria-live="polite">Loading budget forecast...</p>
+        <div class="v140-kpis" id="v230ForecastKpis">
+          <div class="v140-kpi"><span class="v140-kpi-label">Weighted Daily Burn</span><span class="v140-kpi-value" id="v230KpiDaily">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Projected 7d</span><span class="v140-kpi-value" id="v230Kpi7d">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Projected 30d</span><span class="v140-kpi-value" id="v230Kpi30d">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Projected EOM</span><span class="v140-kpi-value" id="v230KpiEom">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Days to Cap</span><span class="v140-kpi-value" id="v230KpiRunway">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">What-If 30d Saved</span><span class="v140-kpi-value" id="v230KpiSaved">&ndash;</span></div>
+        </div>
+        <div class="v070-table-wrap">
+          <table class="v070-table v140-table" id="v230ForecastTable">
+            <caption class="v090-sr-only">Per-tier daily burn velocity, 7d, 30d, end-of-month, and what-if offload simulated projections</caption>
+            <thead>
+              <tr>
+                <th scope="col">Tier</th>
+                <th scope="col" class="num">Weighted $/day</th>
+                <th scope="col" class="num">7d Spend</th>
+                <th scope="col" class="num">30d Spend</th>
+                <th scope="col" class="num">EOM Spend</th>
+                <th scope="col" class="num">Sim 30d Spend</th>
+                <th scope="col" class="num">30d Requests</th>
+              </tr>
+            </thead>
+            <tbody id="v230ForecastRows">
+              <tr><td colspan="7">Loading budget forecast...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -7332,6 +7427,178 @@
       });
 
       loadSla();
+    })();
+  </script>
+  <script id="v230ForecastPanelScript">
+    (() => {
+      const section = document.getElementById('v230ForecastSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+      const ALLOWED_DAYS = ['7', '14', '30', '60', '90'];
+      const ALLOWED_BUDGETS = ['', '10', '25', '50', '100', '250', '500'];
+      const ALLOWED_OFFLOAD = ['0', '25', '50', '75', '100'];
+      const ALLOWED_TARGETS = ['local', 'overflow'];
+      const STATUSES = { ON_TRACK: 'on_track', AT_RISK: 'at_risk', OVER_BUDGET: 'over_budget' };
+      const PILL_BY_STATUS = { ON_TRACK: 'ok', AT_RISK: 'warning', OVER_BUDGET: 'exceeded' };
+      const TIERS = { local: 'Tier 1 free local', overflow: 'Tier 2 overflow', cloud: 'Tier 3 cloud' };
+      const state = { days: '30', monthlyBudgetUsd: '', offloadPct: '0', offloadTarget: 'local' };
+      let seq = 0;
+
+      const fmtUsd = (v) => (Number.isFinite(Number(v)) ? `$${Number(v).toFixed(4)}` : '$0.0000');
+      const fmtNum = (v) => (Number.isFinite(Number(v)) ? String(Math.round(Number(v) * 100) / 100) : '0');
+      const statusOf = (v) => (STATUSES[String(v)] ? String(v) : 'ON_TRACK');
+      const tierOf = (v) => (TIERS[String(v)] ? String(v) : 'cloud');
+      const fmtRunway = (b) => {
+        if (!b || b.monthlyBudgetUsd === null || b.monthlyBudgetUsd === undefined) return 'n/a';
+        if (b.alreadyExhausted) return '0.00 d';
+        if (b.exhaustionUnbounded) return 'unlimited';
+        return Number.isFinite(Number(b.daysUntilExhaustion)) ? `${Number(b.daysUntilExhaustion).toFixed(2)} d` : 'n/a';
+      };
+
+      function showError(message) {
+        const box = $('v230ForecastError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function forecastUrl() {
+        const params = new URLSearchParams({
+          days: state.days,
+          offloadPct: state.offloadPct,
+          offloadTarget: state.offloadTarget,
+        });
+        if (state.monthlyBudgetUsd) params.set('monthlyBudgetUsd', state.monthlyBudgetUsd);
+        return `/api/forecast?${params.toString()}`;
+      }
+
+      function renderForecast(d) {
+        const st = statusOf(d && d.status);
+        const badge = $('v230ForecastStatus');
+        badge.textContent = st;
+        badge.className = `v230-status ${STATUSES[st]}`;
+        badge.setAttribute('title', String((d && d.advice) || ''));
+
+        const b = (d && d.budget) || {};
+        const v = (d && d.velocity) || {};
+        const p = (d && d.projections) || {};
+        const sim = (d && d.simulation) || {};
+        const simSt = statusOf(sim.simulatedStatus);
+
+        const runwayStr = fmtRunway(b);
+        $('v230ForecastRunway').textContent = `Runway: ${runwayStr}`;
+        $('v230ForecastRunway').className = `v080-pill ${PILL_BY_STATUS[st]}`;
+        $('v230ForecastSimStatus').textContent = `Simulated (${fmtNum(sim.offloadPct)}% -> ${String(sim.offloadTarget || 'local')}): ${simSt}`;
+        $('v230ForecastSimStatus').className = `v080-pill ${PILL_BY_STATUS[simSt]}`;
+
+        $('v230KpiDaily').textContent = `${fmtUsd(v.weightedUsdPerDay)}/d`;
+        $('v230Kpi7d').textContent = fmtUsd(p['7d'] && p['7d'].spendUsd);
+        $('v230Kpi30d').textContent = fmtUsd(p['30d'] && p['30d'].spendUsd);
+        $('v230KpiEom').textContent = fmtUsd(b.projectedMonthEndSpendUsd);
+        $('v230KpiRunway').textContent = runwayStr;
+        $('v230KpiSaved').textContent = fmtUsd(sim.savings30dUsd);
+
+        const list = Array.isArray(d && d.tiers) ? d.tiers : [];
+        $('v230ForecastRows').innerHTML = list.length
+          ? list.map((row) => {
+              const t = tierOf(row && row.tier);
+              return (
+                `<tr data-forecast-tier="${esc(t)}">` +
+                `<td><strong>${esc(TIERS[t])}</strong></td>` +
+                `<td class="num v230-mono">${esc(fmtUsd(row && row.weightedUsdPerDay))}</td>` +
+                `<td class="num v230-mono">${esc(fmtUsd(row && row.projected7dSpendUsd))}</td>` +
+                `<td class="num v230-mono">${esc(fmtUsd(row && row.projected30dSpendUsd))}</td>` +
+                `<td class="num v230-mono">${esc(fmtUsd(row && row.projectedEomSpendUsd))}</td>` +
+                `<td class="num v230-mono">${esc(fmtUsd(row && row.simulated30dSpendUsd))}</td>` +
+                `<td class="num v230-mono">${esc(fmtNum(row && row.simulated30dRequests))}</td></tr>`
+              );
+            }).join('')
+          : '<tr><td colspan="7">No ledger rows available in this window.</td></tr>';
+
+        const capTxt =
+          b.monthlyBudgetUsd === null || b.monthlyBudgetUsd === undefined
+            ? 'no monthly cap configured'
+            : `cap $${Number(b.monthlyBudgetUsd).toFixed(2)} (${String(b.budgetSource || 'configured')})`;
+        $('v230ForecastMeta').textContent =
+          `${String((d && d.advice) || '')} Month ${String(b.month || '')} · ${capTxt} · MTD ${fmtUsd(b.mtdSpendUsd)} · workspace ${String((d && d.workspace) || 'all')}.`;
+      }
+
+      async function loadForecast() {
+        const mine = ++seq;
+        const url = forecastUrl();
+        $('v230ForecastMeta').textContent = 'Loading budget forecast...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return;
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          if (data.format !== 'agentrelay-budget-forecast') throw new Error('unexpected response');
+          renderForecast(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            $('v230ForecastMeta').textContent = 'Unlock the board to see budget forecast.';
+            return;
+          }
+          $('v230ForecastMeta').textContent = 'Budget forecast unavailable.';
+          showError(`Could not load budget forecast: ${err.message}`);
+        }
+      }
+
+      function applyControl(action, el) {
+        const v = String(el.value ?? '').trim();
+        if (action === 'forecast-days') {
+          state.days = ALLOWED_DAYS.includes(v) ? v : '30';
+          el.value = state.days;
+        } else if (action === 'forecast-budget') {
+          state.monthlyBudgetUsd = ALLOWED_BUDGETS.includes(v) ? v : '';
+          el.value = state.monthlyBudgetUsd;
+        } else if (action === 'forecast-offload-pct') {
+          state.offloadPct = ALLOWED_OFFLOAD.includes(v) ? v : '0';
+          el.value = state.offloadPct;
+        } else if (action === 'forecast-target') {
+          state.offloadTarget = ALLOWED_TARGETS.includes(v) ? v : 'local';
+          el.value = state.offloadTarget;
+        } else {
+          return;
+        }
+        loadForecast();
+      }
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'forecast-refresh') loadForecast();
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (
+          action === 'forecast-days' ||
+          action === 'forecast-budget' ||
+          action === 'forecast-offload-pct' ||
+          action === 'forecast-target'
+        ) {
+          applyControl(action, el);
+        }
+      });
+
+      loadForecast();
     })();
   </script>
 </body>

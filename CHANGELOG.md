@@ -2,6 +2,27 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.3.0] — 2026-12-29 — Budget Burn & Quota Forecast Simulator, Airgapped Dark-Mode Executive SVG HTML Report, Budget Forecast dashboard card
+
+### Added
+- **Budget Burn & Quota Forecast Simulator** (`src/forecast.mjs`). Pure, deterministic forecaster (`computeBudgetForecast()`, `buildBudgetForecast()`) reading AgentRelay's SQLite ledger (`hub.getLedgerPaceRows()` + `hub.getBudget()`) or a raw SQLite `DatabaseSync` read-only with zero network calls:
+  - Computes linear + 7d-weighted daily spend, request, and token burn velocity (`65%` 7d recent / `35%` lookback linear) overall and across `local` / `overflow` / `cloud` tiers.
+  - Projects **7-day**, **30-day**, and **End-of-Month (EOM)** spend & request burn (UTC calendar month MTD actual + weighted remainder).
+  - Estimates exact **days until monthly budget cap exhaustion** and projected exhaustion date (`--monthly-budget <usd>`, falling back to the hub's configured monthly cap when omitted).
+  - Simulates **what-if cloud offload savings** (`--offload-pct 0..100`, `--offload-target local|overflow`) shifting Tier 3 cloud burn to free Tier 1 local or low-cost Tier 2 overflow, including a `0% / 25% / 50% / 75% / 100%` scenario ladder and simulated status transition.
+  - Flags `ON_TRACK`, `AT_RISK` (≥ 80% projected monthly utilization or tight runway), and `OVER_BUDGET`.
+  - Renderers: `formatForecastText()`, `formatForecastJson()`, `formatForecastMarkdown()`, and `formatForecastHtml()`.
+- **Standalone Airgapped Dark-Mode Executive SVG HTML Report** (`formatForecastHtml()`, `buildForecastHtmlReport()`):
+  - Crisp dark-mode executive HTML report with two inline SVG charts (**Monthly Cumulative Burn Curve** and **30-Day Tier Spend & Offload Savings Bar Chart**), KPI summary cards, per-tier breakdown table, and offload scenario ladder.
+  - 100% airgapped: zero `<script>`, zero `on*=` handlers, zero inline `style=` attributes, zero `<form>`, zero external URLs/CDNs, strict `<meta>` SHA-256 CSP, and full HTML escaping + secret scrubbing + URL defanging.
+- CLI `agentrelay forecast [--days 30] [--workspace <w>] [--monthly-budget <usd>] [--offload-pct 0..100] [--offload-target local|overflow] [--text | --json | --markdown] [--html <path>] [--out file] [--strict]`. `--strict` exits with code **2** on `OVER_BUDGET`; bad, unknown, or conflicting flags exit with code 1.
+- REST `GET /api/forecast` (read-only, behind password auth and loopback Host check, `nosniff`, `no-store`, strict query allowlist returning `400` on unknown / repeated / out-of-bounds params).
+- **Budget Forecast & Offload Simulator dashboard card** (`#v230ForecastSection`, script `#v230ForecastPanelScript`). Includes lookback, monthly cap, cloud offload %, and offload target selectors, Refresh, `ON_TRACK`/`AT_RISK`/`OVER_BUDGET` status badge, runway & simulated status pills, 6-tile KPI strip, and per-tier projection table. Wired exclusively via `addEventListener` inside the nonce'd script with zero `<form>`, `style=`, `on*=`, or external CDN URLs.
+- `test/forecast.test.mjs` covering velocity & horizon projections, exact exhaustion math, what-if offload simulation, secret scrubbing, standalone dark-mode SVG HTML report + `file://` headless Chrome airgap check, CLI (`--json`, `--markdown`, `--html`, `--strict` exit 2), REST contract, `vm` sandbox XSS/CSP checks, and dashboard headless Chrome verification.
+
+### Changed
+- Version bumped to **2.3.0** (`package.json`, `APP_VERSION`, MCP `serverInfo`). Zero runtime & dev dependencies preserved.
+
 ## [2.2.0] — 2026-12-28 — Provider SLA compliance monitor, read-only offline webhook payload preview & SSRF validator, Provider SLA Health dashboard card
 
 ### Added
