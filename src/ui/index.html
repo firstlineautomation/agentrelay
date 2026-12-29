@@ -3161,6 +3161,107 @@
         </div>
       </section>
 
+      <!-- v3.4.0: Deterministic Prompt-Cache Efficiency & Token-Waste Auditor card (read-only GET /api/cache-audit; zero inline handlers / styles / forms / CDNs / innerHTML) -->
+      <style>
+        #v340CacheAuditSection { background: #0f172a; color: #f1f5f9; border-color: #23304a; }
+        #v340CacheAuditSection .sheet-bar { border-bottom-color: #23304a; }
+        #v340CacheAuditSection .sheet-helper { background: #162033; color: #94a3b8; border-bottom-color: #23304a; }
+        #v340CacheAuditSection .sheet-helper code { color: #e2e8f0; }
+        #v340CacheAuditSection .btn-link { color: #38bdf8; text-decoration-color: rgba(56, 189, 248, 0.45); }
+        #v340CacheAuditSection .btn-link:hover { color: #7dd3fc; }
+        #v340CacheAuditSection .v080-meta { color: #94a3b8; }
+        #v340CacheAuditSection .v140-kpi { background: #162033; border-color: #23304a; }
+        #v340CacheAuditSection .v140-kpi-label { color: #94a3b8; }
+        #v340CacheAuditSection .v140-kpi-value { color: #f1f5f9; }
+        #v340CacheAuditSection .v070-table th { color: #94a3b8; border-bottom-color: #23304a; background: #162033; }
+        #v340CacheAuditSection .v070-table td { color: #f1f5f9; border-bottom-color: #23304a; }
+        .v340-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v340-controls label { color: #cbd5e1; }
+        .v340-controls select, .v340-controls input { padding: 0.3rem 0.5rem; border: 1px solid #334155; border-radius: 4px; background: #162033; color: #f1f5f9; font-family: var(--font-mono); }
+        .v340-controls input[type="number"] { width: 5.25rem; }
+        .v340-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 1.25rem 0; }
+        .v340-grade-badge { display: inline-block; padding: 0.2rem 0.85rem; border-radius: 999px; font-weight: 800; letter-spacing: 0.05em; border: 1px solid currentColor; font-family: var(--font-mono); }
+        .v340-grade-badge.g-ok { color: #34d399; background: rgba(52, 211, 153, 0.16); border-color: #34d399; }
+        .v340-grade-badge.g-info { color: #38bdf8; background: rgba(56, 189, 248, 0.16); border-color: #38bdf8; }
+        .v340-grade-badge.g-warn { color: #fbbf24; background: rgba(251, 191, 36, 0.16); border-color: #fbbf24; }
+        .v340-grade-badge.g-fail { color: #f87171; background: rgba(248, 113, 113, 0.16); border-color: #f87171; }
+        .v340-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v340-body-pad { padding: 0 1.25rem 1.25rem; }
+        .v340-mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+        .v340-kpi-note { display: block; font-size: 0.75rem; color: #94a3b8; font-family: var(--font-mono); margin-top: 0.15rem; }
+        .v340-subhead { margin: 1rem 0 0.4rem; font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; }
+        .v340-sub { display: block; font-size: 0.75rem; color: #94a3b8; margin-top: 0.15rem; }
+        .v340-rec-list { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.45rem; }
+        .v340-rec-list li { background: #162033; border: 1px solid #23304a; border-radius: 6px; padding: 0.55rem 0.75rem; font-size: var(--text-sm); }
+      </style>
+      <section class="sheet" id="v340CacheAuditSection" aria-labelledby="v340CacheAuditHeading">
+        <div class="sheet-bar">
+          <h2 id="v340CacheAuditHeading">Prompt-Cache Efficiency &amp; Token-Waste Auditor</h2>
+          <div class="inline-actions v340-controls">
+            <label class="v080-row" for="v340CacheProfile">Profile
+              <select id="v340CacheProfile" data-change-action="v340-cache-audit-profile">
+                <option value="ledger" selected>Live Ledger</option>
+                <option value="multi-provider">Multi-Provider</option>
+                <option value="cache-bleed">Cache Bleed</option>
+                <option value="optimized">Optimized</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v340CacheTarget">Target Hit %
+              <input id="v340CacheTarget" type="number" min="0" max="95" step="5" value="65" data-change-action="v340-cache-audit-target" />
+            </label>
+            <button type="button" class="btn-link" id="v340CacheRunBtn" data-action="v340-cache-audit-run">Run Cache Audit</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Zero-dependency, read-only prompt-cache &amp; token-waste auditor measuring cache hit rates, input/output ratios, context-window bloat, and exact BigInt penny-reconciled recoverable waste. Export CSV via <code>agentrelay cache-audit --format csv</code> or airgapped SVG report via <code>--html cache-audit.html</code>.
+        </div>
+        <div class="v080-error hidden" id="v340CacheError" role="alert"></div>
+        <div class="v340-summary">
+          <span class="v340-grade-badge g-info" id="v340CacheGradeBadge" aria-live="polite">AUDITING</span>
+          <span class="v340-pills">
+            <span class="v080-pill ok" id="v340CacheScorePill">Score: &ndash;</span>
+            <span class="v080-pill ok" id="v340CacheHitPill">Hit Rate: &ndash;</span>
+            <span class="v080-pill ok" id="v340CacheWastePill">Waste: &ndash;</span>
+            <span class="v080-pill ok" id="v340CacheReconPill">Math: &ndash;</span>
+          </span>
+        </div>
+        <div class="v340-body-pad">
+          <p class="v080-meta" id="v340CacheMeta" aria-live="polite">Auditing prompt-cache efficiency &amp; token waste...</p>
+          <div class="v140-kpis" id="v340CacheKpis">
+            <div class="v140-kpi"><span class="v140-kpi-label">Actual Spend</span><span class="v140-kpi-value" id="v340KpiActual">&ndash;</span><span class="v340-kpi-note" id="v340KpiActualNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Recoverable Waste</span><span class="v140-kpi-value" id="v340KpiWaste">&ndash;</span><span class="v340-kpi-note" id="v340KpiWasteNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Cache Savings</span><span class="v140-kpi-value" id="v340KpiSavings">&ndash;</span><span class="v340-kpi-note" id="v340KpiSavingsNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Cache Hit Rate</span><span class="v140-kpi-value" id="v340KpiHitRate">&ndash;</span><span class="v340-kpi-note" id="v340KpiHitRateNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Bloat Requests</span><span class="v140-kpi-value" id="v340KpiBloat">&ndash;</span><span class="v340-kpi-note" id="v340KpiBloatNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Input / Output</span><span class="v140-kpi-value" id="v340KpiIoRatio">&ndash;</span><span class="v340-kpi-note" id="v340KpiIoRatioNote">&ndash;</span></div>
+          </div>
+          <h3 class="v340-subhead">Workspace Token-Waste Breakdown</h3>
+          <div class="v070-table-wrap">
+            <table class="v070-table v140-table" id="v340CacheTable">
+              <caption class="v090-sr-only">Per-workspace prompt-cache efficiency and token waste showing requests, cache hit rate, input/output ratio, actual spend, cache savings, and recoverable waste</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Workspace</th>
+                  <th scope="col" class="num">Requests</th>
+                  <th scope="col" class="num">Hit Rate</th>
+                  <th scope="col" class="num">I/O Ratio</th>
+                  <th scope="col" class="num">Actual</th>
+                  <th scope="col" class="num">Saved</th>
+                  <th scope="col" class="num">Waste</th>
+                </tr>
+              </thead>
+              <tbody id="v340CacheRows">
+                <tr><td colspan="7">Running prompt-cache efficiency audit...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3 class="v340-subhead">Prioritized Caching Recommendations</h3>
+          <ul class="v340-rec-list" id="v340CacheRecs">
+            <li>Waiting for prompt-cache audit results...</li>
+          </ul>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -11394,6 +11495,304 @@
       });
 
       loadShock();
+    })();
+  </script>
+
+  <!-- v3.4.0 — Prompt-Cache Efficiency & Token-Waste Auditor panel script (read-only GET /api/cache-audit; zero innerHTML, zero inline handlers/styles, server-injected CSP nonce) -->
+  <script id="v340CacheAuditPanelScript">
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const section = $('v340CacheAuditSection');
+      if (!section) return;
+
+      const ALLOWED_PROFILES = Object.assign(Object.create(null), {
+        ledger: 'ledger',
+        'multi-provider': 'multi-provider',
+        'cache-bleed': 'cache-bleed',
+        optimized: 'optimized',
+      });
+      const GRADE_META = Object.assign(Object.create(null), {
+        OPTIMAL: { label: 'OPTIMAL', cls: 'g-ok' },
+        HEALTHY: { label: 'HEALTHY', cls: 'g-info' },
+        DRIFTING: { label: 'DRIFTING', cls: 'g-warn' },
+        WASTEFUL: { label: 'WASTEFUL', cls: 'g-fail' },
+      });
+      const PRIO_META = Object.assign(Object.create(null), {
+        LOW: { label: 'LOW', pill: 'ok' },
+        MEDIUM: { label: 'MEDIUM', pill: 'ok' },
+        HIGH: { label: 'HIGH', pill: 'warning' },
+        CRITICAL: { label: 'CRITICAL', pill: 'exceeded' },
+      });
+
+      const state = {
+        profile: 'ledger',
+        targetHitRate: 65,
+      };
+      let seq = 0;
+
+      const parseNum = (v) => {
+        if (v === null || v === undefined || v === '' || typeof v === 'boolean') return NaN;
+        return Number(v);
+      };
+      const clampNum = (v, min, max, fallback = 0) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+      };
+      const fmtInt = (v) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? String(Math.max(0, Math.min(9007199254740991, Math.round(n)))) : '0';
+      };
+      const MAX_USD = 2500000000000000;
+      const fmtUsd = (v) => {
+        const n = clampNum(v, -MAX_USD, MAX_USD, 0);
+        return `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
+      };
+      const fmtPct = (v) => `${clampNum(v, 0, 100, 0).toFixed(1)}%`;
+      const fmtRatio = (v) => `${clampNum(v, 0, 9999.99, 0).toFixed(1)}:1`;
+      const gradeOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(GRADE_META, k) ? GRADE_META[k] : GRADE_META.OPTIMAL;
+      };
+      const prioOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(PRIO_META, k) ? PRIO_META[k] : PRIO_META.LOW;
+      };
+
+      function showError(message) {
+        const box = $('v340CacheError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function auditUrl() {
+        const params = new URLSearchParams({
+          profile: state.profile,
+          targetHitRate: String(state.targetHitRate),
+        });
+        return `/api/cache-audit?${params.toString()}`;
+      }
+
+      function renderAudit(report) {
+        const s = (report && typeof report.summary === 'object' && report.summary) || {};
+        const bd = (report && typeof report.breakdowns === 'object' && report.breakdowns) || {};
+        const gm = gradeOf(s.grade);
+        const score = Math.round(clampNum(s.efficiencyScore, 0, 100, 100));
+        const reconOk = Boolean(s.reconciliationOk);
+        const profKey = String(report && report.profile).toLowerCase();
+        const safeProfile = Object.hasOwn(ALLOWED_PROFILES, profKey) ? ALLOWED_PROFILES[profKey] : state.profile;
+
+        const badge = $('v340CacheGradeBadge');
+        badge.textContent = gm.label;
+        badge.className = `v340-grade-badge ${gm.cls}`;
+
+        const scorePill = $('v340CacheScorePill');
+        scorePill.textContent = `Score: ${score}/100`;
+        scorePill.className = `v080-pill ${score < 40 ? 'exceeded' : score < 65 ? 'warning' : 'ok'}`;
+
+        const hitPill = $('v340CacheHitPill');
+        hitPill.textContent = `Hit Rate: ${fmtPct(s.effectiveCacheHitRatePct)}`;
+        hitPill.className = `v080-pill ${clampNum(s.effectiveCacheHitRatePct, 0, 100, 0) < 25 && Number(fmtInt(s.paidRequests)) > 0 ? 'exceeded' : 'ok'}`;
+
+        const wastePill = $('v340CacheWastePill');
+        wastePill.textContent = `Waste: ${fmtUsd(s.recoverableWasteUsd)} (${fmtPct(s.wasteSharePct)})`;
+        wastePill.className = `v080-pill ${clampNum(s.wasteSharePct, 0, 100, 0) >= 35 ? 'exceeded' : clampNum(s.wasteSharePct, 0, 100, 0) >= 15 ? 'warning' : 'ok'}`;
+
+        const recPill = $('v340CacheReconPill');
+        recPill.textContent = reconOk ? 'Math: Penny Exact' : 'Math: Mismatch';
+        recPill.className = `v080-pill ${reconOk ? 'ok' : 'exceeded'}`;
+
+        $('v340KpiActual').textContent = fmtUsd(s.actualSpendUsd);
+        $('v340KpiActualNote').textContent = `${fmtUsd(s.projectedMonthlyActualUsd)}/mo projected`;
+        $('v340KpiWaste').textContent = fmtUsd(s.recoverableWasteUsd);
+        $('v340KpiWasteNote').textContent = `${fmtPct(s.wasteSharePct)} · ${fmtUsd(s.projectedMonthlyWasteUsd)}/mo`;
+        $('v340KpiSavings').textContent = fmtUsd(s.estimatedCacheSavingsUsd);
+        $('v340KpiSavingsNote').textContent = `${fmtInt(s.cacheReadTokens)} cache-read tokens`;
+        $('v340KpiHitRate').textContent = fmtPct(s.effectiveCacheHitRatePct);
+        $('v340KpiHitRateNote').textContent = `Target ${fmtPct(report && report.targetHitRatePct)}`;
+        $('v340KpiBloat').textContent = fmtInt(s.bloatRequestCount);
+        $('v340KpiBloatNote').textContent = `${fmtPct(s.bloatRatePct)} of ${fmtInt(s.paidRequests)} paid`;
+        $('v340KpiIoRatio').textContent = fmtRatio(s.avgInputToOutputRatio);
+        $('v340KpiIoRatioNote').textContent = `${fmtInt(s.totalRequests)} total reqs`;
+
+        const wsList = Array.isArray(bd.workspaces)
+          ? bd.workspaces.filter((w) => w && typeof w === 'object' && !Array.isArray(w)).slice(0, 25)
+          : [];
+        const tbody = $('v340CacheRows');
+        if (wsList.length) {
+          const trs = wsList.map((w) => {
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-cache-workspace', String(w.workspace || 'default').slice(0, 64));
+
+            const tdWs = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.textContent = String(w.workspace || 'default').slice(0, 96);
+            tdWs.appendChild(strong);
+            tr.appendChild(tdWs);
+
+            const tdReqs = document.createElement('td');
+            tdReqs.className = 'num v340-mono';
+            tdReqs.textContent = fmtInt(w.requests);
+            const bloatSub = document.createElement('span');
+            bloatSub.className = 'v340-sub';
+            bloatSub.textContent = `${fmtInt(w.bloatRequests)} bloat`;
+            tdReqs.appendChild(bloatSub);
+            tr.appendChild(tdReqs);
+
+            const tdHit = document.createElement('td');
+            tdHit.className = 'num v340-mono';
+            tdHit.textContent = fmtPct(w.cacheHitRatePct);
+            tr.appendChild(tdHit);
+
+            const tdIo = document.createElement('td');
+            tdIo.className = 'num v340-mono';
+            tdIo.textContent = fmtRatio(w.avgInputToOutputRatio);
+            tr.appendChild(tdIo);
+
+            const tdAct = document.createElement('td');
+            tdAct.className = 'num v340-mono';
+            tdAct.textContent = fmtUsd(w.actualSpendUsd);
+            tr.appendChild(tdAct);
+
+            const tdSav = document.createElement('td');
+            tdSav.className = 'num v340-mono';
+            tdSav.textContent = fmtUsd(w.estimatedCacheSavingsUsd);
+            tr.appendChild(tdSav);
+
+            const tdWst = document.createElement('td');
+            tdWst.className = 'num v340-mono';
+            const wstStrong = document.createElement('strong');
+            wstStrong.textContent = fmtUsd(w.recoverableWasteUsd);
+            tdWst.appendChild(wstStrong);
+            const shareSub = document.createElement('span');
+            shareSub.className = 'v340-sub';
+            shareSub.textContent = `${fmtPct(w.wasteSharePct)} share`;
+            tdWst.appendChild(shareSub);
+            tr.appendChild(tdWst);
+
+            return tr;
+          });
+          tbody.replaceChildren(...trs);
+        } else {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.setAttribute('colspan', '7');
+          td.textContent = 'No usage recorded in this window. Pick a synthetic profile or log AI usage to run cache audits.';
+          tr.appendChild(td);
+          tbody.replaceChildren(tr);
+        }
+
+        const recsRaw = Array.isArray(report && report.recommendations)
+          ? report.recommendations.filter((m) => m && typeof m === 'object' && !Array.isArray(m)).slice(0, 8)
+          : [];
+        const recUl = $('v340CacheRecs');
+        if (recsRaw.length) {
+          const lis = recsRaw.map((rec) => {
+            const pm = prioOf(rec.priority);
+            const li = document.createElement('li');
+            const pill = document.createElement('span');
+            pill.className = `v080-pill ${pm.pill}`;
+            pill.textContent = pm.label;
+            li.appendChild(pill);
+            li.appendChild(document.createTextNode(' '));
+            const title = document.createElement('strong');
+            title.textContent = String(rec.title || '').slice(0, 160);
+            li.appendChild(title);
+            const est = document.createElement('span');
+            est.className = 'v340-mono';
+            est.textContent = ` (est. ${fmtUsd(rec.estimatedMonthlySavingsUsd)}/mo)`;
+            li.appendChild(est);
+            const sub = document.createElement('span');
+            sub.className = 'v340-sub';
+            sub.textContent = String(rec.action || '').slice(0, 260);
+            li.appendChild(sub);
+            return li;
+          });
+          recUl.replaceChildren(...lis);
+        } else {
+          const li = document.createElement('li');
+          li.textContent = 'No caching optimizations required.';
+          recUl.replaceChildren(li);
+        }
+
+        $('v340CacheMeta').textContent =
+          `Profile ${safeProfile} · ${fmtInt(s.totalRequests)} req(s) · Grade ${gm.label} (score ${score}/100) · Hit rate ${fmtPct(s.effectiveCacheHitRatePct)} · Recoverable waste ${fmtUsd(s.recoverableWasteUsd)} (${fmtUsd(s.projectedMonthlyWasteUsd)}/mo).`;
+      }
+
+      async function loadAudit() {
+        const mine = ++seq;
+        const url = auditUrl();
+        $('v340CacheMeta').textContent = 'Auditing prompt-cache efficiency & token waste...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (!data || typeof data !== 'object') data = {};
+          if (mine !== seq) return;
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          if (data.format !== 'agentrelay-cache-audit') throw new Error('unexpected response');
+          renderAudit(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            showError('');
+            $('v340CacheMeta').textContent = 'Unlock the board to run prompt-cache efficiency audits.';
+            return;
+          }
+          $('v340CacheMeta').textContent = 'Prompt-cache efficiency audit unavailable.';
+          showError(`Could not run cache audit: ${err.message}`);
+        }
+      }
+
+      function applyTargetInput(el) {
+        const clamped = Math.round(clampNum(el.value, 0, 95, 65) * 100) / 100;
+        state.targetHitRate = clamped;
+        el.value = String(clamped);
+      }
+
+      function applyControl(action, el) {
+        const v = String(el.value ?? '').trim();
+        if (action === 'v340-cache-audit-profile') {
+          state.profile = Object.hasOwn(ALLOWED_PROFILES, v) ? ALLOWED_PROFILES[v] : 'ledger';
+          el.value = state.profile;
+        } else if (action === 'v340-cache-audit-target') {
+          applyTargetInput(el);
+        } else {
+          return;
+        }
+        loadAudit();
+      }
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'v340-cache-audit-run') {
+          const tEl = $('v340CacheTarget');
+          if (tEl) applyTargetInput(tEl);
+          loadAudit();
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'v340-cache-audit-profile' || action === 'v340-cache-audit-target') {
+          applyControl(action, el);
+        }
+      });
+
+      loadAudit();
     })();
   </script>
 </body>
