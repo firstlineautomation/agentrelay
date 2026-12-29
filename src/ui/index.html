@@ -3207,7 +3207,7 @@
               </select>
             </label>
             <label class="v080-row" for="v370EbBudget">Monthly Cap $
-              <input id="v370EbBudget" type="number" min="1" max="10000000" step="10" placeholder="auto" data-change-action="v370-eb-budget" />
+              <input id="v370EbBudget" type="number" min="0.01" max="1000000" step="10" placeholder="auto" data-change-action="v370-eb-budget" />
             </label>
             <button type="button" class="btn-link" id="v370EbRunBtn" data-action="v370-eb-run">Generate Board Pack</button>
           </div>
@@ -13168,7 +13168,7 @@
           el.value = '';
           return;
         }
-        const clamped = Math.round(clampNum(raw, 0.01, 10000000, 10) * 100) / 100;
+        const clamped = Math.round(clampNum(raw, 0.01, 1000000, 10) * 100) / 100;
         state.monthlyBudgetUsd = clamped;
         el.value = String(clamped);
       }

@@ -1644,9 +1644,13 @@ async function main() {
     }
 
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
-      const s = String(rawPath || '').trim();
+      const raw = String(rawPath ?? '');
+      if (UNSAFE_PATH_CHARS_RE.test(raw)) {
+        throw new Error(`--${flagName} must be a valid printable file path`);
+      }
+      const s = raw.trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
+      if (!s) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1830,9 +1834,13 @@ async function main() {
     }
 
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
-      const s = String(rawPath || '').trim();
+      const raw = String(rawPath ?? '');
+      if (UNSAFE_PATH_CHARS_RE.test(raw)) {
+        throw new Error(`--${flagName} must be a valid printable file path`);
+      }
+      const s = raw.trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
+      if (!s) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -2017,9 +2025,13 @@ async function main() {
     }
 
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
-      const s = String(rawPath || '').trim();
+      const raw = String(rawPath ?? '');
+      if (UNSAFE_PATH_CHARS_RE.test(raw)) {
+        throw new Error(`--${flagName} must be a valid printable file path`);
+      }
+      const s = raw.trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
+      if (!s) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -2202,9 +2214,13 @@ async function main() {
     }
 
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
-      const s = String(rawPath || '').trim();
+      const raw = String(rawPath ?? '');
+      if (UNSAFE_PATH_CHARS_RE.test(raw)) {
+        throw new Error(`--${flagName} must be a valid printable file path`);
+      }
+      const s = raw.trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
+      if (!s) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {

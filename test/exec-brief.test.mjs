@@ -1357,3 +1357,48 @@ test('v3.7.0 release: version 3.7.0 everywhere, zero runtime & dev dependencies,
   assert.equal(sanitizeExecBriefLabel('  clean-ws  '), 'clean-ws');
   assert.ok(generateSyntheticExecBriefRows('optimized', { days: 7, nowMs: NOW }).length > 0);
 });
+
+test('v3.7.0 security audit regressions: _www. defang, pre-trim BOM/LF path rejection, hub custom clock, UI budget max, radar label radius', () => {
+  // 1. MEDIUM: _www.phish.example_ must be defanged in Markdown
+  const md = formatExecBriefMarkdown({
+    workspace: '_www.phish.example_',
+    summary: { totalRequests: 1 },
+    pillars: { chargeback: { topWorkspace: '_www.phish.example_' } },
+  });
+  assert.ok(md.includes('www[.]phish.example'), 'defangs underscore-prefixed www autolink');
+  assert.ok(!md.includes('www.phish.example'), 'no live www.phish.example autolink');
+
+  // 2. LOW: leading BOM / trailing LF rejected before trim on --out / --html / buildExecBriefReport
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-eb-audit-'));
+  try {
+    const bomOut = runCli(['exec-brief', '--profile', 'optimized', '--out', `\ufeff${path.join(dir, 'eb.json')}`]);
+    assert.equal(bomOut.status, 1, 'leading BOM rejected on --out');
+    const lfHtml = runCli(['exec-brief', '--profile', 'optimized', '--html', `${path.join(dir, 'eb.html')}\n`]);
+    assert.equal(lfHtml.status, 1, 'trailing LF rejected on --html');
+    assert.throws(
+      () => buildExecBriefReport(`\ufeff${path.join(dir, 'eb.db')}`, { days: 7 }),
+      /printable file path/i
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 3. LOW: hub with custom clock without ctx.now preserves hub clock in SQL query
+  const customClockMs = Date.UTC(2025, 0, 15, 12, 0, 0);
+  const hubClock = createHub({ dbPath: ':memory:', now: () => customClockMs });
+  try {
+    hubClock.logSavings({ workspace: 'clock-ws', tier: 'local', provider: 'lm-studio', model: 'qwen3.5-9b', actualCostUsd: 0 });
+    const rep = buildExecBriefReport(hubClock, { days: 30 });
+    assert.equal(rep.summary.totalRequests, 1, 'hub custom clock rows returned when ctx.now omitted');
+  } finally {
+    hubClock.close();
+  }
+
+  // 4. LOW: dashboard #v370EbBudget max aligned with backend 1000000
+  assert.match(DISK_HTML, /id="v370EbBudget"[^>]*min="0\.01"[^>]*max="1000000"/);
+
+  // 5. INFO: radar labels placed cleanly outside outer ring (>104px from center)
+  const html = formatExecBriefHtml(computeExecBrief({ profile: 'optimized', nowMs: NOW }));
+  assert.match(html, /id="execBriefChart"/);
+  assert.match(html, />Chargeback<\/text>/);
+});

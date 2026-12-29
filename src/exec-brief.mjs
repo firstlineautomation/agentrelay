@@ -147,7 +147,8 @@ const toSafeNonNegCentsBig = (n) => {
   const v = finiteNum(n);
   if (v <= 0) return 0n;
   const rounded = Math.round(v);
-  if (!Number.isSafeInteger(rounded) || rounded <= 0) return MAX_SAFE_CENTS_BIG;
+  if (rounded <= 0) return 0n;
+  if (!Number.isSafeInteger(rounded)) return MAX_SAFE_CENTS_BIG;
   return clampBig(BigInt(rounded), 0n, MAX_SAFE_CENTS_BIG);
 };
 
@@ -1594,9 +1595,13 @@ export function buildExecBriefReport(source, options = {}, ctx = {}) {
   }
 
   if (source && typeof source.getLedgerExecBriefRows === 'function') {
-    const sinceIso = new Date(sinceMs).toISOString();
-    const untilIso = new Date(untilMs).toISOString();
-    const snap = source.getLedgerExecBriefRows({ sinceIso, untilIso, limit: EXEC_BRIEF_MAX_ROWS });
+    const snap = source.getLedgerExecBriefRows({
+      days: opts.days,
+      ...(hasInjectedNow || opts.sinceMs !== null || opts.untilMs !== null
+        ? { sinceIso: new Date(sinceMs).toISOString(), untilIso: new Date(untilMs).toISOString() }
+        : {}),
+      limit: EXEC_BRIEF_MAX_ROWS,
+    });
     return computeExecBrief({
       ...options,
       rows: snap.rows,
@@ -1635,6 +1640,9 @@ export function buildExecBriefReport(source, options = {}, ctx = {}) {
   }
 
   if (typeof source === 'string' && source.trim()) {
+    if (EB_CONTROL_CHARS_RE.test(source)) {
+      throw new Error('Database path must be a valid printable file path');
+    }
     const trimmedPath = source.trim();
     const sinceIso = new Date(sinceMs).toISOString();
     const untilIso = new Date(untilMs).toISOString();
@@ -1648,9 +1656,6 @@ export function buildExecBriefReport(source, options = {}, ctx = {}) {
       }
     }
 
-    if (EB_CONTROL_CHARS_RE.test(trimmedPath)) {
-      throw new Error('Database path must be a valid printable file path');
-    }
     if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmedPath)) {
       throw new Error('Database path must not contain path traversal segments (..)');
     }
@@ -1768,7 +1773,7 @@ const defangMdLinksCore = (s, { colon = '[:]', dot = '[.]', at = '[@]' } = {}) =
     .replace(/(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*):\/\//gi, `$1${colon}//`)
     .replace(/(?<![A-Za-z0-9+.-])(mailto|xmpp):(?=[^\s(])/gi, `$1${colon}`)
     .replace(/(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)/g, `$1${at}$2`)
-    .replace(/(?<![A-Za-z0-9_.-])(www)\.(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/gi, `$1${dot}`);
+    .replace(/(?<![A-Za-z0-9.-])(www)\.(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/gi, `$1${dot}`);
 
 const defangMdLinks = (s) => defangMdLinksCore(s);
 const safeMd = (s) =>
@@ -2295,7 +2300,7 @@ function renderExecBriefChartSvg(report) {
   const shortAxisLabels = ['Chargeback', 'Shock', 'Cache', 'SLO', 'Vendor HHI'];
   const axisPoint = (idx, pctVal) => {
     const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / 5;
-    const r = (radius * Math.max(0, Math.min(100, finiteNum(pctVal)))) / 100;
+    const r = (radius * Math.max(0, Math.min(130, finiteNum(pctVal)))) / 100;
     return [cx + Math.cos(angle) * r, cy + Math.sin(angle) * r];
   };
 
