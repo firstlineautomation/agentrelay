@@ -19,6 +19,7 @@ import { buildPostureAudit, parseAuditQuery } from './audit.mjs';
 import { buildRoutingExplanation, parseExplainQuery } from './explain.mjs';
 import { exportBundle, formatBundleJson, parseBundleQuery } from './bundle.mjs';
 import { buildExecutiveDigest, buildSpendDigest, parseDigestQuery, parseExecDigestQuery } from './digest.mjs';
+import { buildOtelExport, parseOtelQuery } from './otel.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
@@ -1023,6 +1024,25 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, digest); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v3.0.0 — Zero-Dependency OpenTelemetry OTLP/JSON FinOps Export (read-only JSON; auth-gated above; strict 5-param allowlist → 400; static 500)
+      if (method === 'GET' && pathname === '/api/otel') {
+        let payload;
+        try {
+          const opts = parseOtelQuery(url.searchParams);
+          payload = buildOtelExport(hub, { ...opts, appVersion: APP_VERSION });
+        } catch (err) {
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal otel error' });
+          }
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, payload); // sendJson adds Cache-Control: no-store
         return;
       }
 

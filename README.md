@@ -22,6 +22,18 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v3.0.0
+
+**Zero-Dependency OpenTelemetry OTLP/JSON GenAI FinOps Telemetry Exporter + Full Suite Release.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **OpenTelemetry OTLP/JSON GenAI FinOps Telemetry Exporter** (`src/otel.mjs`). Pure, zero-dependency, read-only OTLP/JSON v1.3.0 exporter converting SQLite ledger rows (`{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, `1..90` days) or deterministic synthetic profiles (`balanced`, `bulk-heavy`, `deep-review`) into standards-compliant OpenTelemetry payloads with **zero outbound network traffic**:
+  - **OTLP/JSON Traces (`resourceSpans`):** GenAI semantic convention attributes (`gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `agentrelay.tier`, `agentrelay.workspace`, `agentrelay.cost_usd`, `agentrelay.cloud_savings_usd`, `agentrelay.latency_ms`), deterministic SHA-256 32-hex `traceId` & 16-hex `spanId`, bounded at `<= 500` preview spans (`spansTruncated`).
+  - **OTLP/JSON Metrics (`resourceMetrics`):** exact aggregated `Sum` / `Gauge` data points per tier (`agentrelay.requests.total`, `agentrelay.spend.usd`, `agentrelay.savings.usd`, `agentrelay.tokens.total`, `agentrelay.offload.ratio`, `agentrelay.latency.p95_ms`).
+  - **Compliance Self-Audit & Renderers:** verifies `zeroSecretLeaks: true`, `zeroOutboundNetwork: true`, `otlpSchemaVersion: "1.3.0"`, and `estimatedPayloadBytes`; renders `formatOtelText()`, `formatOtelJson()` (`{ resourceSpans, resourceMetrics, meta }`), `formatOtelNdjson()` (1 OTLP span per line for log shippers), `formatOtelMarkdown()`, and **Standalone Airgapped Dark-Mode Executive SVG HTML Report** `formatOtelHtml()` (`#otelTierChart`, exact SHA-256 `<meta>` CSP, zero external URLs).
+  - **CLI:** `agentrelay otel [--days 30] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <name>] [--service-name <name>] [--max-spans 1..500] [--text|--json|--ndjson|--markdown] [--html <path>|--out <path>] [--strict]`. `--strict` exits **2** if `spansExported === 0`; `--html`/`--out` write via `O_NOFOLLOW` + `0o600`; invalid/synthetic runs and `chmod 444` read-only DBs never write to disk.
+  - **REST:** read-only `GET /api/otel?days=30&profile=ledger&maxSpans=200`, behind dashboard auth, loopback Host protection, and strict 5-param query allowlisting (`days`, `profile`, `workspace`, `serviceName`, `maxSpans`).
+- **OpenTelemetry (OTLP/JSON) FinOps Telemetry dashboard card** (`#v300OtelSection`). Dark-mode card with Profile, Lookback, and Max Spans controls, Generate Preview button, `OTLP v1.3.0 · Airgapped` badge, 6 KPI tiles (Spans, Metrics, Offload %, Savings USD, Payload KB, Redaction Status), Per-Tier OTLP Metric Rollup, and Sample OTLP Spans built 100% with safe DOM APIs (zero `innerHTML`).
+
 ## What's new in v2.8.0
 
 **Multi-Workspace Executive Digest & Quota-Pacing Rollup + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.

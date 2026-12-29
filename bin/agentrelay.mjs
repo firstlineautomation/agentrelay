@@ -97,6 +97,16 @@ import { buildExecutiveReport, normalizeReportFormat, renderExecutiveReport } fr
 import { exportConfigSnapshot, restoreConfigSnapshot, verifyConfigSnapshot } from '../src/snapshot.mjs';
 import { diffBundles, exportBundle, formatBundleJson, formatBundleMarkdown, formatDiffJson, formatDiffMarkdown, MAX_BUNDLE_BYTES, parseBundleText } from '../src/bundle.mjs';
 import { buildHtmlReport } from '../src/report-html.mjs';
+import {
+  buildOtelExport,
+  computeOtelExport,
+  formatOtelHtml,
+  formatOtelJson,
+  formatOtelMarkdown,
+  formatOtelNdjson,
+  formatOtelText,
+  normalizeOtelOptions,
+} from '../src/otel.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -236,6 +246,9 @@ Usage:
   agentrelay digest --period daily|weekly|monthly [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--monthly-budget <usd>]
                     [--text | --json | --markdown | --webhook-json] [--html <path> | --out file] [--strict]
                     (v2.8.0 multi-workspace executive digest & quota-pacing rollup + airgapped dark-mode SVG HTML report; --strict exits 2 on ACTION_REQUIRED)
+  agentrelay otel [--days 30] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--service-name <name>] [--max-spans 1..500]
+                  [--text | --json | --ndjson | --markdown] [--html <path> | --out file] [--strict]
+                  (v3.0.0 zero-dependency OpenTelemetry OTLP/JSON FinOps exporter + NDJSON & airgapped SVG HTML report; --strict exits 2 if 0 spans exported)
   agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]
                    (security & routing policy posture audit: 10 checks, 0-100 score, A-F grade; read-only, no network;
                     --strict exits 2 on any FAIL; dashboard auth read from AGENTRELAY_PASSWORD)
@@ -903,6 +916,86 @@ async function main() {
     } else {
       process.stdout.write(output);
     }
+    return;
+  }
+
+  // v3.0.0 — Zero-Dependency OpenTelemetry OTLP/JSON GenAI FinOps Telemetry Exporter.
+  // Dispatched BEFORE createHub() so invalid flags, synthetic profiles, and read-only SQLite files
+  // never create or write to a database file.
+  if (command === 'otel') {
+    const valueFlags = ['days', 'profile', 'workspace', 'service-name', 'max-spans', 'html', 'out', 'db'];
+    const boolFlags = ['text', 'json', 'ndjson', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for otel: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for otel: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['text', 'json', 'ndjson', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --text, --json, --ndjson or --markdown');
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const otelOpts = {
+      days: flags.days,
+      profile: flags.profile,
+      workspace: flags.workspace,
+      serviceName: flags['service-name'],
+      maxSpans: flags['max-spans'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeOtelOptions(otelOpts);
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    let report;
+    if (normalizedOpts.profile !== 'ledger') {
+      report = buildOtelExport(null, otelOpts);
+    } else if (hasExistingDb) {
+      report = buildOtelExport(candidateDbPath, otelOpts);
+    } else {
+      report = computeOtelExport({ ...normalizedOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    const renderStructured = () =>
+      flags.json
+        ? formatOtelJson(report)
+        : flags.ndjson
+          ? formatOtelNdjson(report)
+          : flags.markdown
+            ? formatOtelMarkdown(report)
+            : formatOtelText(report);
+
+    if (typeof flags.html === 'string' && flags.html.trim()) {
+      const htmlPath = path.resolve(flags.html.trim());
+      const htmlDoc = formatOtelHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (formats.length === 0) {
+        console.log(
+          `Wrote ${htmlPath} (OTLP v${report.meta.otlpSchemaVersion}, ${report.meta.spansExported} spans, ${report.meta.metricsExported} metrics, 0 external URLs)`
+        );
+      } else {
+        process.stdout.write(renderStructured());
+      }
+    } else {
+      const output = renderStructured();
+      if (typeof flags.out === 'string' && flags.out.trim()) {
+        const outPath = path.resolve(flags.out.trim());
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (OTLP v${report.meta.otlpSchemaVersion}, ${report.meta.spansExported} spans, ${report.meta.metricsExported} metrics)`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.meta.spansExported === 0) process.exitCode = 2;
     return;
   }
 
