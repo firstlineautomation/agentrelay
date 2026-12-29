@@ -61,6 +61,13 @@ import {
   normalizeBenchOptions,
   parseBenchQuery,
 } from '../src/bench.mjs';
+import {
+  computePolicyAdvice,
+  formatAdvisorHtml,
+  formatAdvisorJson,
+  formatAdvisorMarkdown,
+  formatAdvisorText,
+} from '../src/advisor.mjs';
 import { APP_VERSION, createHub } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
@@ -1660,4 +1667,268 @@ test('v2.6.0 VM sandbox: #v260BenchPanelScript renders empty ledger cases cleanl
   assert.equal(byId.get('v260BenchError').classList.contains('hidden'), true);
   assert.equal(byId.get('v260BenchCaseRows').children.length, 1);
   assert.match(byId.get('v260BenchCaseRows').children[0].children[0].textContent, /No benchmark cases evaluated/);
+});
+
+/* ========================================================================= */
+/* 11. Security Audit Regression Tests (v2.6.0 Findings #1..#6 + Advisor)    */
+/* ========================================================================= */
+
+test('v2.6.0 audit #1: ANSI/control-char split secrets are scrubbed before & after stripping across bench JSON/Text/MD/HTML and advisor', () => {
+  const splitCsi = 'sk-or-v1-\u001b[31maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const splitBel = 'sk-or-\u0007v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const splitOsc = 'sk-or-v1-\u001b]52;c;Ym9vbQ==\u0007cccccccccccccccccccccccccccccccccccccccccccccccc';
+
+  const benchReport = computeRoutingBenchmark({
+    source: 'ledger',
+    rows: [
+      { workspace: `ws_${splitCsi}`, tier: 'cloud', taskType: 'routine', inputTokens: 800, outputTokens: 120, actualCostUsd: 0.05, createdAt: NOW - DAY },
+      { workspace: `ws_${splitBel}`, tier: 'cloud', taskType: 'routine', inputTokens: 800, outputTokens: 120, actualCostUsd: 0.05, createdAt: NOW - 2 * DAY },
+      { workspace: `ws_${splitOsc}`, tier: 'local', taskType: 'routine', inputTokens: 800, outputTokens: 120, actualCostUsd: 0, createdAt: NOW - 3 * DAY },
+    ],
+    days: 30,
+    nowMs: NOW,
+  });
+
+  assert.deepEqual(benchReport.workspaces, ['ws_[REDACTED]']);
+
+  const benchJson = formatBenchJson(benchReport);
+  const benchText = formatBenchText(benchReport);
+  const benchMd = formatBenchMarkdown(benchReport);
+  const benchHtml = formatBenchHtml(benchReport);
+  for (const out of [benchJson, benchText, benchMd, benchHtml]) {
+    assert.doesNotMatch(out, /sk-or-v1-/);
+    assert.doesNotMatch(out, /aaaaaaaaaaaa|bbbbbbbbbbbb|cccccccccccc/);
+    assert.doesNotMatch(out, /\u001b|\u0007|Ym9vbQ==/);
+  }
+  for (const out of [benchJson, benchMd, benchHtml]) {
+    assert.match(out, /ws\\?_\\?\[REDACTED\\?\]/);
+  }
+
+  // Direct renderer calls with raw ANSI/control-char split secrets
+  const directReport = {
+    grade: 'FAIL',
+    source: 'ledger',
+    workspace: `dir_${splitCsi}`,
+    advice: `leak ${splitBel}`,
+    generatedAt: `2026-12-29T18:00:00Z ${splitOsc}`,
+    cases: [
+      {
+        id: 'L1',
+        category: 'routine',
+        title: `prompt ${splitCsi} ${splitBel}`,
+        expectedTier: 'local',
+        predictedTier: 'cloud',
+        matched: false,
+        misrouteCostUsd: 0.05,
+      },
+    ],
+  };
+  for (const out of [formatBenchText(directReport), formatBenchMarkdown(directReport), formatBenchHtml(directReport)]) {
+    assert.doesNotMatch(out, /sk-or-v1-/);
+    assert.doesNotMatch(out, /aaaaaaaaaaaa|bbbbbbbbbbbb|cccccccccccc/);
+    assert.doesNotMatch(out, /\u001b|\u0007|Ym9vbQ==/);
+    assert.match(out, /\\?\[REDACTED\\?\]/);
+  }
+
+  // Same ANSI/control-char split secret immunity verified in src/advisor.mjs
+  const advReport = computePolicyAdvice({
+    rows: [
+      { workspace: `adv_${splitCsi}`, tier: 'cloud', inputTokens: 1200, outputTokens: 140, actualCostUsd: 0.1, createdAt: NOW - DAY },
+      { workspace: `adv_${splitBel}`, tier: 'cloud', inputTokens: 1200, outputTokens: 140, actualCostUsd: 0.1, createdAt: NOW - 2 * DAY },
+      { workspace: `adv_${splitOsc}`, tier: 'local', inputTokens: 800, outputTokens: 120, actualCostUsd: 0, createdAt: NOW - 3 * DAY },
+    ],
+    days: 30,
+    nowMs: NOW,
+  });
+  assert.deepEqual(advReport.workspaces, ['adv_[REDACTED]']);
+  const advJson = formatAdvisorJson(advReport);
+  const advText = formatAdvisorText(advReport);
+  const advMd = formatAdvisorMarkdown(advReport);
+  const advHtml = formatAdvisorHtml(advReport);
+  for (const out of [advJson, advText, advMd, advHtml]) {
+    assert.doesNotMatch(out, /sk-or-v1-/);
+    assert.doesNotMatch(out, /aaaaaaaaaaaa|bbbbbbbbbbbb|cccccccccccc/);
+    assert.doesNotMatch(out, /\u001b|\u0007|Ym9vbQ==/);
+  }
+  assert.match(advJson, /adv_\[REDACTED\]/);
+  const directAdv = {
+    grade: 'TUNABLE',
+    healthScore: 75,
+    workspace: `adv_${splitCsi}`,
+    advice: `leak ${splitBel}`,
+    generatedAt: `2026-12-29T18:00:00Z ${splitOsc}`,
+    policyDiff: [],
+    recommendations: [],
+  };
+  for (const out of [formatAdvisorText(directAdv), formatAdvisorMarkdown(directAdv), formatAdvisorHtml(directAdv)]) {
+    assert.doesNotMatch(out, /sk-or-v1-/);
+    assert.doesNotMatch(out, /aaaaaaaaaaaa|bbbbbbbbbbbb|cccccccccccc/);
+    assert.doesNotMatch(out, /\u001b|\u0007|Ym9vbQ==/);
+    assert.match(out, /\\?\[REDACTED\\?\]/);
+  }
+});
+
+test('v2.6.0 audit #2: normalizeLedgerRow guards null and non-object rows without throwing', () => {
+  const onlyNulls = computeRoutingBenchmark({
+    source: 'ledger',
+    rows: [null, undefined, 42, 'bad-row', false],
+    days: 30,
+    nowMs: NOW,
+  });
+  assert.equal(onlyNulls.summary.totalCases, 0);
+  assert.equal(onlyNulls.grade, 'PASS');
+
+  const mixed = computeRoutingBenchmark({
+    source: 'ledger',
+    rows: [
+      null,
+      { workspace: 'ok-ws', tier: 'local', taskType: 'routine', inputTokens: 500, outputTokens: 120, actualCostUsd: 0, createdAt: NOW - DAY },
+      'not-an-object',
+    ],
+    days: 30,
+    nowMs: NOW,
+  });
+  assert.equal(mixed.summary.totalCases, 1);
+  assert.equal(mixed.summary.correctCount, 1);
+  assert.deepEqual(mixed.workspaces, ['ok-ws']);
+});
+
+test('v2.6.0 audit #3: direct formatBenchHtml() restricts safeGrade to PASS/WARN/FAIL (rejects match/misroute) and strips ANSI/control chars', () => {
+  for (const invalidGrade of ['match', 'misroute', 'MATCH', 'pass', 'constructor', '__proto__']) {
+    const doc = formatBenchHtml({
+      grade: invalidGrade,
+      source: 'golden\u001b[31m',
+      workspace: 'ws\u0007\u001b]52;c;ZXZpbA==\u0007clean',
+      advice: 'ok\u001b[2J',
+      cases: [
+        {
+          id: 'C\u001b[31m1',
+          category: 'routine\u0007',
+          title: 'Safe\u001b[32m title\u001b[0m',
+          expectedTier: 'local',
+          predictedTier: 'local',
+          matched: true,
+          misrouteCostUsd: 0,
+        },
+      ],
+    });
+    assert.ok(doc.includes('<title>AgentRelay Routing Benchmark · PASS</title>'), `grade ${invalidGrade} fell back to PASS in title`);
+    assert.ok(doc.includes('<div><span class="badge b-pass">PASS</span></div>'), `grade ${invalidGrade} fell back to PASS badge`);
+    assert.doesNotMatch(doc, /\u001b|\u0007|ZXZpbA==|\[31m|\[32m|\[2J/);
+    assert.ok(doc.includes('Workspace: wsclean'));
+  }
+});
+
+test('v2.6.0 audit #4: safeCode strips pipe (|) characters so custom case IDs/categories cannot split Markdown table cells', () => {
+  const r = computeRoutingBenchmark({
+    source: 'golden',
+    cases: [
+      {
+        id: 'ID|SPLIT|1',
+        category: 'cat|pipe',
+        title: 'Summarize short ticket | with pipe',
+        inputChars: 1000,
+        outputTokensEst: 120,
+        expectedTier: 'local',
+      },
+    ],
+    nowMs: NOW,
+  });
+  const mdOut = formatBenchMarkdown(r);
+  const caseLine = mdOut.split('\n').find((line) => line.includes('IDSPLIT1'));
+  assert.ok(caseLine, 'case row rendered with pipes stripped from code cells');
+  assert.ok(caseLine.includes('| `IDSPLIT1` | `catpipe` |'), 'pipe chars stripped from id and category code spans');
+  // Count unescaped pipe delimiters: 7 columns -> exactly 8 unescaped `|`
+  const unescapedPipes = caseLine.replace(/\\\|/g, '').match(/\|/g) || [];
+  assert.equal(unescapedPipes.length, 8, 'Markdown table row has exact 7-column structure');
+});
+
+test('v2.6.0 audit #5: #v260BenchPanelScript rejects bare prototype keys in caseIdOf and guards KPI/matrix lookups with Object.hasOwn', async () => {
+  const { document, byId } = createMockDom();
+  const queue = [];
+  const fetchMock = () => new Promise((resolve) => queue.push(resolve));
+
+  vm.runInNewContext(panelScript.body, { document, fetch: fetchMock, URLSearchParams, Object, Array, Number, String, Boolean, Math, Error });
+
+  // Verify bare prototype keys ('constructor', '__proto__', 'prototype') fall back to 'BENCH'
+  queue[0]({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        format: BENCH_FORMAT,
+        source: 'golden',
+        grade: 'PASS',
+        advice: 'ok',
+        policy: { localMaxChars: 12000, overflowMinChars: 15000, localMaxOutputTokens: 250 },
+        summary: { totalCases: 4, correctCount: 4, accuracyPct: 100, misrouteCostLeakageUsd: 0, savingsCapturePct: 100, p50LatencyUs: 10, p95LatencyUs: 20 },
+        perTier: {},
+        confusionMatrix: {},
+        cases: [
+          { id: 'constructor', category: 'routine', title: 'bare constructor', expectedTier: 'local', predictedTier: 'local', matched: true, misrouteCostUsd: 0 },
+          { id: '__proto__', category: 'routine', title: 'bare __proto__', expectedTier: 'local', predictedTier: 'local', matched: true, misrouteCostUsd: 0 },
+          { id: 'prototype', category: 'routine', title: 'bare prototype', expectedTier: 'local', predictedTier: 'local', matched: true, misrouteCostUsd: 0 },
+          { id: 'C01', category: 'routine', title: 'valid id', expectedTier: 'local', predictedTier: 'local', matched: true, misrouteCostUsd: 0 },
+        ],
+      }),
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const caseRows = byId.get('v260BenchCaseRows').children;
+  assert.equal(caseRows.length, 4);
+  assert.equal(caseRows[0].getAttribute('data-bench-case'), 'BENCH', 'bare constructor rejected');
+  assert.equal(caseRows[1].getAttribute('data-bench-case'), 'BENCH', 'bare __proto__ rejected');
+  assert.equal(caseRows[2].getAttribute('data-bench-case'), 'BENCH', 'bare prototype rejected');
+  assert.equal(caseRows[3].getAttribute('data-bench-case'), 'C01', 'valid case ID preserved');
+  assert.equal(byId.get('v260KpiLocalF1').textContent, '0.0%');
+  assert.equal(byId.get('v260KpiOverflowF1').textContent, '0.0%');
+  assert.equal(byId.get('v260KpiCloudF1').textContent, '0.0%');
+  assert.match(panelScript.body, /Object\.hasOwn\(pt,\s*'local'\)/);
+  assert.match(panelScript.body, /Object\.hasOwn\(row,\s*pred\)/);
+});
+
+test('v2.6.0 audit #6: readSettingsFromSqlite ignores null, blank string, and boolean budget/routing_rules values instead of coercing to 0/1', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL
+      );
+    `);
+    db.prepare('INSERT INTO settings (key, value_json) VALUES (?, ?)').run(
+      'budget',
+      JSON.stringify({
+        overflowInputPerM: null,
+        overflowOutputPerM: '',
+        cloudInputPerM: false,
+        cloudOutputPerM: '   ',
+        dailyCapUsd: true,
+        monthlyCapUsd: null,
+      })
+    );
+    db.prepare('INSERT INTO settings (key, value_json) VALUES (?, ?)').run(
+      'routing_rules',
+      JSON.stringify({
+        longContextChars: null,
+        charsPerToken: '',
+        defaultOutputTokens: false,
+        localMaxChars: '  ',
+        localMaxOutputTokens: true,
+      })
+    );
+
+    const fromDb = buildRoutingBenchmark(db, { source: 'golden', localMaxOutputTokens: 165 }, { now: () => NOW });
+    const baseline = computeRoutingBenchmark({ source: 'golden', localMaxOutputTokens: 165, nowMs: NOW });
+
+    assert.equal(fromDb.policy.overflowMinChars, BENCH_DEFAULT_OVERFLOW_MIN_CHARS);
+    assert.equal(fromDb.policy.localMaxChars, BENCH_DEFAULT_LOCAL_MAX_CHARS);
+    assert.equal(fromDb.policy.charsPerToken, baseline.policy.charsPerToken);
+    assert.ok(fromDb.summary.cloudBaselineCostUsd > 0, 'cloud baseline cost preserved (not zeroed by null/blank/false)');
+    assert.ok(fromDb.summary.misrouteCostLeakageUsd > 0, 'misroute leakage preserved (not zeroed by null/blank/false)');
+    assert.equal(fromDb.summary.cloudBaselineCostUsd, baseline.summary.cloudBaselineCostUsd);
+    assert.equal(fromDb.summary.misrouteCostLeakageUsd, baseline.summary.misrouteCostLeakageUsd);
+  } finally {
+    db.close();
+  }
 });

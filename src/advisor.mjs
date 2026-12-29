@@ -27,7 +27,7 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { scrubSecrets } from './audit.mjs';
-import { defangUrls, escHtml } from './report-html.mjs';
+import { escHtml } from './report-html.mjs';
 import { DEFAULT_BUDGET, DEFAULT_ROUTING_RULES } from './router.mjs';
 
 export const ADVISOR_FORMAT = 'agentrelay-policy-advisor';
@@ -80,9 +80,21 @@ const SEVERITY_RANK = Object.assign(Object.create(null), {
 });
 
 // eslint-disable-next-line no-control-regex
+const ANSI_CSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const ANSI_OSC_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+// eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+const stripAnsiAndControl = (s) =>
+  String(s ?? '')
+    .replace(ANSI_OSC_RE, '')
+    .replace(ANSI_CSI_RE, '')
+    .replace(CONTROL_CHARS_GLOBAL_RE, '');
+
+const cleanSecretSafe = (s) => scrubSecrets(stripAnsiAndControl(scrubSecrets(String(s ?? ''))));
 
 const finiteNum = (n) => {
   const v = Number(n);
@@ -246,7 +258,7 @@ export function generateAdvisorSyntheticWorkload(
   const spanMs = Math.max(1, days) * DAY;
   const startMs = nowMs - spanMs;
   const fixedWs = workspace
-    ? scrubSecrets(workspace).replace(CONTROL_CHARS_GLOBAL_RE, '').slice(0, ADVISOR_MAX_WORKSPACE_LENGTH).trim() || null
+    ? cleanSecretSafe(workspace).slice(0, ADVISOR_MAX_WORKSPACE_LENGTH).trim() || null
     : null;
   const rows = [];
 
@@ -428,6 +440,7 @@ function percentile(sortedAsc, p) {
 }
 
 function normalizeEntry(row, pricing, charsPerToken) {
+  if (!row || typeof row !== 'object') return null;
   const ts = typeof row.createdAt === 'number' ? row.createdAt : Date.parse(row.createdAt);
   if (!Number.isFinite(ts)) return null;
   const rawTier = String(row.tier ?? '').trim().toLowerCase();
@@ -435,10 +448,9 @@ function normalizeEntry(row, pricing, charsPerToken) {
   const inputTokens = safeNonNeg(row.inputTokens, MAX_ENTRY_TOKENS);
   const outputTokens = safeNonNeg(row.outputTokens, MAX_ENTRY_TOKENS);
   const totalTokens = Math.min(MAX_ENTRY_TOKENS, inputTokens + outputTokens);
-  // Scrub secrets and strip ANSI/control chars BEFORE truncating to 128-char workspace length limit
+  // Scrub secrets -> strip ANSI/control chars -> re-scrub secrets BEFORE truncating to 128-char workspace length limit
   const ws =
-    scrubSecrets(String(row.workspace ?? 'default').trim())
-      .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    cleanSecretSafe(String(row.workspace ?? 'default').trim())
       .slice(0, ADVISOR_MAX_WORKSPACE_LENGTH)
       .trim() || 'default';
   const actualCostUsd = safeNonNeg(row.actualCostUsd, MAX_ENTRY_COST_USD);
@@ -633,7 +645,7 @@ export function computePolicyAdvice({
   }
 
   const filterWs = opts.workspace
-    ? scrubSecrets(opts.workspace).replace(CONTROL_CHARS_GLOBAL_RE, '').slice(0, ADVISOR_MAX_WORKSPACE_LENGTH).trim() || null
+    ? cleanSecretSafe(opts.workspace).slice(0, ADVISOR_MAX_WORKSPACE_LENGTH).trim() || null
     : null;
 
   const currentPolicy = resolveCurrentPolicy(routingRules, budget, resolvedCap);
@@ -1085,7 +1097,7 @@ export function computePolicyAdvice({
   return {
     format: ADVISOR_FORMAT,
     schemaVersion: ADVISOR_SCHEMA_VERSION,
-    appVersion: scrubSecrets(String(appVersion || '')),
+    appVersion: cleanSecretSafe(String(appVersion || '')),
     generatedAt: new Date(nowMs).toISOString(),
     lookbackDays: opts.days,
     profile: opts.profile,
@@ -1140,14 +1152,18 @@ function readSettingsFromSqlite(db) {
   let budget = { ...DEFAULT_BUDGET };
   let configuredMonthlyCapUsd = DEFAULT_BUDGET.monthlyCapUsd;
   let routingRules = { ...DEFAULT_ROUTING_RULES };
+  const isNumericSetting = (v) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '');
   try {
     const bRow = db.prepare("SELECT value_json FROM settings WHERE key = 'budget'").get();
     if (bRow && typeof bRow.value_json === 'string') {
       const parsed = JSON.parse(bRow.value_json);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const k of ['overflowInputPerM', 'overflowOutputPerM', 'cloudInputPerM', 'cloudOutputPerM', 'dailyCapUsd', 'monthlyCapUsd', 'alertThresholdPct']) {
-          if (Object.hasOwn(parsed, k) && Number.isFinite(Number(parsed[k])) && Number(parsed[k]) >= 0) {
-            budget[k] = Number(parsed[k]);
+          if (Object.hasOwn(parsed, k) && isNumericSetting(parsed[k])) {
+            const num = Number(parsed[k]);
+            if (Number.isFinite(num) && num >= 0) {
+              budget[k] = num;
+            }
           }
         }
         if (Object.hasOwn(parsed, 'autoDowngradeToLocal') && typeof parsed.autoDowngradeToLocal === 'boolean') {
@@ -1166,8 +1182,11 @@ function readSettingsFromSqlite(db) {
       const parsed = JSON.parse(rRow.value_json);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const k of ['longContextChars', 'charsPerToken', 'defaultOutputTokens', 'localMaxChars', 'localMaxOutputTokens', 'cloudReservePct']) {
-          if (Object.hasOwn(parsed, k) && Number.isFinite(Number(parsed[k])) && Number(parsed[k]) >= 0) {
-            routingRules[k] = Number(parsed[k]);
+          if (Object.hasOwn(parsed, k) && isNumericSetting(parsed[k])) {
+            const num = Number(parsed[k]);
+            if (Number.isFinite(num) && num >= 0) {
+              routingRules[k] = num;
+            }
           }
         }
       }
@@ -1322,12 +1341,11 @@ const signedMs = (n) => {
   return `${v > 0 ? '+' : ''}${v} ms`;
 };
 const intStr = (n) => Math.round(finiteNum(n)).toLocaleString('en-US');
-const safeText = (s) => scrubSecrets(String(s ?? '')).replace(CONTROL_CHARS_GLOBAL_RE, '');
+const safeText = (s) => cleanSecretSafe(s);
 const clampHealthScore = (v) => Math.max(0, Math.min(100, Math.round(finiteNum(v))));
 const md = (s) =>
-  scrubSecrets(String(s ?? ''))
+  cleanSecretSafe(s)
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(CONTROL_CHARS_GLOBAL_RE, '')
     .replace(/([\\|`*_[\]<>])/g, '\\$1');
 
 export function formatAdvisorJson(report) {
@@ -1379,7 +1397,7 @@ export function formatAdvisorMarkdown(report) {
   const b = r.baseline || {};
   const p = r.projected || {};
   const score = clampHealthScore(r.healthScore);
-  const safeCode = (s) => safeText(s).replace(/[\r\n\t`]+/g, '');
+  const safeCode = (s) => safeText(s).replace(/[\r\n\t`|]+/g, '');
   const lines = [
     '# AgentRelay Routing Policy Optimization Advisor',
     '',
@@ -1507,11 +1525,12 @@ const ALLOWED_BADGE_CLASSES = Object.assign(Object.create(null), {
   keep: 'keep',
 });
 
+const escAdvisorHtml = (v) => escHtml(cleanSecretSafe(v));
 const badgeCls = (s) => {
   const k = String(s ?? '').toLowerCase();
   return Object.hasOwn(ALLOWED_BADGE_CLASSES, k) ? ALLOWED_BADGE_CLASSES[k] : 'neutral';
 };
-const htmlBadge = (s) => `<span class="badge b-${badgeCls(s)}">${escHtml(s ?? 'OPTIMAL')}</span>`;
+const htmlBadge = (s) => `<span class="badge b-${badgeCls(s)}">${escAdvisorHtml(s ?? 'OPTIMAL')}</span>`;
 
 function fmtCoord(n) {
   return Number.isFinite(n) ? n.toFixed(1) : '0.0';
@@ -1600,16 +1619,16 @@ export function formatAdvisorHtml(report) {
   const safeRequests = Math.max(0, Math.round(finiteNum(b.requests)));
 
   const kpi = (label, value, note = '') =>
-    `<div class="kpi"><div class="kpi-label">${escHtml(label)}</div><div class="kpi-value">${escHtml(value)}</div>${note ? `<div class="kpi-note">${escHtml(note)}</div>` : ''}</div>`;
+    `<div class="kpi"><div class="kpi-label">${escAdvisorHtml(label)}</div><div class="kpi-value">${escAdvisorHtml(value)}</div>${note ? `<div class="kpi-note">${escAdvisorHtml(note)}</div>` : ''}</div>`;
 
   const diffRows = (Array.isArray(r.policyDiff) ? r.policyDiff : [])
     .map(
       (d) =>
-        `<tr><td><strong>${escHtml(d && d.param)}</strong><div class="meta">${escHtml(d && d.label)}</div></td>` +
-        `<td class="num">${escHtml(`${finiteNum(d && d.current)} ${String((d && d.unit) ?? '')}`.trim())}</td>` +
-        `<td class="num">${escHtml(`${finiteNum(d && d.recommended)} ${String((d && d.unit) ?? '')}`.trim())}</td>` +
+        `<tr><td><strong>${escAdvisorHtml(d && d.param)}</strong><div class="meta">${escAdvisorHtml(d && d.label)}</div></td>` +
+        `<td class="num">${escAdvisorHtml(`${finiteNum(d && d.current)} ${String((d && d.unit) ?? '')}`.trim())}</td>` +
+        `<td class="num">${escAdvisorHtml(`${finiteNum(d && d.recommended)} ${String((d && d.unit) ?? '')}`.trim())}</td>` +
         `<td>${htmlBadge(d && d.changed ? 'TUNE' : 'KEEP')}</td>` +
-        `<td>${escHtml(d && d.impactSummary)}</td></tr>`
+        `<td>${escAdvisorHtml(d && d.impactSummary)}</td></tr>`
     )
     .join('\n');
 
@@ -1618,17 +1637,17 @@ export function formatAdvisorHtml(report) {
     ? recsList
         .map(
           (rec, idx) =>
-            `<tr><td class="num">${escHtml(String(idx + 1))}</td>` +
+            `<tr><td class="num">${escAdvisorHtml(String(idx + 1))}</td>` +
             `<td>${htmlBadge(rec && rec.severity)}</td>` +
-            `<td><strong>${escHtml(rec && rec.title)}</strong><div class="meta">${escHtml(rec && rec.summary)}</div></td>` +
-            `<td class="num">${escHtml(usd4(rec && rec.monthlySavingsUsd))}</td>` +
-            `<td class="num">${escHtml(`${round2(rec && rec.cloudQuotaSavedPct)}%`)}</td>` +
-            `<td>${escHtml(rec && rec.action)}</td></tr>`
+            `<td><strong>${escAdvisorHtml(rec && rec.title)}</strong><div class="meta">${escAdvisorHtml(rec && rec.summary)}</div></td>` +
+            `<td class="num">${escAdvisorHtml(usd4(rec && rec.monthlySavingsUsd))}</td>` +
+            `<td class="num">${escAdvisorHtml(`${round2(rec && rec.cloudQuotaSavedPct)}%`)}</td>` +
+            `<td>${escAdvisorHtml(rec && rec.action)}</td></tr>`
         )
         .join('\n')
     : '<tr><td colspan="6">No optimization changes needed — routing policy is already optimal.</td></tr>';
 
-  const safeGenAt = defangUrls(scrubSecrets(String(r.generatedAt || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC')));
+  const safeGenAt = cleanSecretSafe(String(r.generatedAt || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC'));
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -1638,7 +1657,7 @@ export function formatAdvisorHtml(report) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark">
-<title>AgentRelay Routing Policy Advisor · ${escHtml(safeGrade)}</title>
+<title>AgentRelay Routing Policy Advisor · ${escAdvisorHtml(safeGrade)}</title>
 <style>${ADVISOR_HTML_CSS}</style>
 </head>
 <body>
@@ -1646,14 +1665,14 @@ export function formatAdvisorHtml(report) {
 <header>
   <div>
     <h1>AgentRelay Routing Policy Optimization Advisor</h1>
-    <p class="meta">Workspace: ${escHtml(r.workspace || 'all')} · Profile: ${escHtml(r.profile || 'ledger')} (${escHtml(r.workloadSource || 'ledger')}) · Lookback: ${escHtml(String(safeLookbackDays))}d · Requests: ${escHtml(String(safeRequests))} · Generated ${escHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escHtml(r.appVersion)}` : ''}</p>
+    <p class="meta">Workspace: ${escAdvisorHtml(r.workspace || 'all')} · Profile: ${escAdvisorHtml(r.profile || 'ledger')} (${escAdvisorHtml(r.workloadSource || 'ledger')}) · Lookback: ${escAdvisorHtml(String(safeLookbackDays))}d · Requests: ${escAdvisorHtml(String(safeRequests))} · Generated ${escAdvisorHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escAdvisorHtml(r.appVersion)}` : ''}</p>
   </div>
   <div>${htmlBadge(safeGrade)}</div>
 </header>
 
 <section id="summary">
   <h2>Executive Optimization Summary</h2>
-  <p class="meta">${escHtml(r.advice)}</p>
+  <p class="meta">${escAdvisorHtml(r.advice)}</p>
   <div class="kpis">
     ${kpi('Health Score', `${safeHealthScore}/100`, `Grade: ${safeGrade}`)}
     ${kpi('Projected Monthly Savings', `${usd4(p.monthlySavingsUsd)}/mo`, `${round2(p.monthlySavingsPct)}% cost reduction`)}

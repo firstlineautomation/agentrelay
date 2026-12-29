@@ -8486,6 +8486,7 @@
         ledger: 'ledger',
       });
       const CASE_ID_RE = /^[A-Za-z0-9_-]{1,24}$/;
+      const FORBIDDEN_CASE_IDS = ['__proto__', 'constructor', 'prototype'];
       const state = {
         source: 'golden',
         days: '30',
@@ -8522,7 +8523,7 @@
       };
       const caseIdOf = (v) => {
         const s = String(v ?? '').trim();
-        return CASE_ID_RE.test(s) ? s : 'BENCH';
+        return CASE_ID_RE.test(s) && !FORBIDDEN_CASE_IDS.includes(s) ? s : 'BENCH';
       };
 
       function showError(message) {
@@ -8561,17 +8562,20 @@
         latencyPill.textContent = `Engine: p50 ${fmtUs(s.p50LatencyUs)} · p95 ${fmtUs(s.p95LatencyUs)}`;
         latencyPill.className = 'v080-pill ok';
 
+        const localPt = Object.hasOwn(pt, 'local') && pt.local ? pt.local : null;
+        const overflowPt = Object.hasOwn(pt, 'overflow') && pt.overflow ? pt.overflow : null;
+        const cloudPt = Object.hasOwn(pt, 'cloud') && pt.cloud ? pt.cloud : null;
         $('v260KpiAccuracy').textContent = fmtPct(s.accuracyPct);
-        $('v260KpiLocalF1').textContent = fmtPct(pt.local && pt.local.f1Pct);
-        $('v260KpiOverflowF1').textContent = fmtPct(pt.overflow && pt.overflow.f1Pct);
-        $('v260KpiCloudF1').textContent = fmtPct(pt.cloud && pt.cloud.f1Pct);
+        $('v260KpiLocalF1').textContent = fmtPct(localPt && localPt.f1Pct);
+        $('v260KpiOverflowF1').textContent = fmtPct(overflowPt && overflowPt.f1Pct);
+        $('v260KpiCloudF1').textContent = fmtPct(cloudPt && cloudPt.f1Pct);
         $('v260KpiLeakage').textContent = fmtUsd(s.misrouteCostLeakageUsd);
         $('v260KpiCapture').textContent = fmtPct(s.savingsCapturePct);
 
         const matrixBody = $('v260BenchMatrixRows');
         const matrixRows = TIERS.map((exp) => {
-          const row = (cm && Object.hasOwn(cm, exp) ? cm[exp] : null) || {};
-          const m = (pt && Object.hasOwn(pt, exp) ? pt[exp] : null) || {};
+          const row = (cm && Object.hasOwn(cm, exp) && cm[exp] && typeof cm[exp] === 'object' ? cm[exp] : null) || {};
+          const m = (pt && Object.hasOwn(pt, exp) && pt[exp] && typeof pt[exp] === 'object' ? pt[exp] : null) || {};
           const tr = document.createElement('tr');
           tr.setAttribute('data-bench-tier', exp);
 
@@ -8582,7 +8586,8 @@
           tr.appendChild(tdTier);
 
           for (const pred of TIERS) {
-            const count = Number.isFinite(Number(row[pred])) ? Math.max(0, Math.round(Number(row[pred]))) : 0;
+            const rawCount = Object.hasOwn(row, pred) ? row[pred] : 0;
+            const count = Number.isFinite(Number(rawCount)) ? Math.max(0, Math.round(Number(rawCount))) : 0;
             const td = document.createElement('td');
             td.className = 'num v260-mono';
             if (exp === pred && count > 0) td.classList.add('v260-cm-diag');

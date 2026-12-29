@@ -30,7 +30,7 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { scrubSecrets } from './audit.mjs';
-import { defangUrls, escHtml } from './report-html.mjs';
+import { escHtml } from './report-html.mjs';
 import {
   DEFAULT_BUDGET,
   DEFAULT_ROUTING_RULES,
@@ -144,9 +144,11 @@ const stripAnsiAndControl = (s) =>
     .replace(ANSI_CSI_RE, '')
     .replace(CONTROL_CHARS_GLOBAL_RE, '');
 
+const cleanSecretSafe = (s) => scrubSecrets(stripAnsiAndControl(scrubSecrets(String(s ?? ''))));
+
 const sanitizeLabel = (s, maxLen = BENCH_MAX_WORKSPACE_LENGTH, fallback = 'default') => {
-  // Scrub secrets and strip ANSI/control chars BEFORE truncation
-  const cleaned = stripAnsiAndControl(scrubSecrets(String(s ?? '').trim()))
+  // Scrub secrets -> strip ANSI/control chars -> re-scrub secrets BEFORE truncation
+  const cleaned = cleanSecretSafe(String(s ?? '').trim())
     .slice(0, maxLen)
     .trim();
   return cleaned || fallback;
@@ -749,6 +751,7 @@ function computePerTierMetrics(matrix) {
 }
 
 function normalizeLedgerRow(row, pricing, charsPerToken) {
+  if (!row || typeof row !== 'object') return null;
   const ts = typeof row.createdAt === 'number' ? row.createdAt : Date.parse(row.createdAt);
   if (!Number.isFinite(ts)) return null;
   const rawTier = String(row.tier ?? '').trim().toLowerCase();
@@ -1077,14 +1080,18 @@ export function computeRoutingBenchmark({
 function readSettingsFromSqlite(db) {
   let budget = { ...DEFAULT_BUDGET };
   let routingRules = { ...DEFAULT_ROUTING_RULES };
+  const isNumericSetting = (v) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '');
   try {
     const bRow = db.prepare("SELECT value_json FROM settings WHERE key = 'budget'").get();
     if (bRow && typeof bRow.value_json === 'string') {
       const parsed = JSON.parse(bRow.value_json);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const k of ['overflowInputPerM', 'overflowOutputPerM', 'cloudInputPerM', 'cloudOutputPerM', 'dailyCapUsd', 'monthlyCapUsd']) {
-          if (Object.hasOwn(parsed, k) && Number.isFinite(Number(parsed[k])) && Number(parsed[k]) >= 0) {
-            budget[k] = Number(parsed[k]);
+          if (Object.hasOwn(parsed, k) && isNumericSetting(parsed[k])) {
+            const num = Number(parsed[k]);
+            if (Number.isFinite(num) && num >= 0) {
+              budget[k] = num;
+            }
           }
         }
       }
@@ -1098,8 +1105,11 @@ function readSettingsFromSqlite(db) {
       const parsed = JSON.parse(rRow.value_json);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const k of ['longContextChars', 'charsPerToken', 'defaultOutputTokens', 'localMaxChars', 'localMaxOutputTokens']) {
-          if (Object.hasOwn(parsed, k) && Number.isFinite(Number(parsed[k])) && Number(parsed[k]) >= 0) {
-            routingRules[k] = Number(parsed[k]);
+          if (Object.hasOwn(parsed, k) && isNumericSetting(parsed[k])) {
+            const num = Number(parsed[k]);
+            if (Number.isFinite(num) && num >= 0) {
+              routingRules[k] = num;
+            }
           }
         }
       }
@@ -1266,12 +1276,12 @@ const usd = (n, dp = 4) => {
 };
 const pctStr = (n) => `${round2(n).toFixed(1)}%`;
 const usStr = (n) => `${round2(n).toFixed(1)} µs`;
-const safeText = (s) => stripAnsiAndControl(scrubSecrets(String(s ?? '')));
+const safeText = (s) => cleanSecretSafe(s);
 const md = (s) =>
-  stripAnsiAndControl(scrubSecrets(String(s ?? '')))
+  cleanSecretSafe(s)
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/([\\|`*_[\]<>])/g, '\\$1');
-const safeCode = (s) => safeText(s).replace(/[\r\n\t`]+/g, '');
+const safeCode = (s) => safeText(s).replace(/[\r\n\t`|]+/g, '');
 
 export function formatBenchJson(report) {
   return `${JSON.stringify(report, null, 2)}\n`;
@@ -1453,6 +1463,12 @@ footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 2
 export const BENCH_HTML_STYLE_HASH = `sha256-${crypto.createHash('sha256').update(BENCH_HTML_CSS, 'utf8').digest('base64')}`;
 export const BENCH_HTML_CSP = `default-src 'none'; style-src '${BENCH_HTML_STYLE_HASH}'; img-src 'none'; font-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
 
+const ALLOWED_HTML_GRADES = Object.assign(Object.create(null), {
+  PASS: 'PASS',
+  WARN: 'WARN',
+  FAIL: 'FAIL',
+});
+
 const ALLOWED_HTML_BADGES = Object.assign(Object.create(null), {
   pass: 'pass',
   warn: 'warn',
@@ -1461,11 +1477,12 @@ const ALLOWED_HTML_BADGES = Object.assign(Object.create(null), {
   misroute: 'misroute',
 });
 
+const escBenchHtml = (v) => escHtml(cleanSecretSafe(v));
 const badgeCls = (s) => {
   const k = String(s ?? '').toLowerCase();
   return Object.hasOwn(ALLOWED_HTML_BADGES, k) ? ALLOWED_HTML_BADGES[k] : 'neutral';
 };
-const htmlBadge = (s) => `<span class="badge b-${badgeCls(s)}">${escHtml(s ?? 'PASS')}</span>`;
+const htmlBadge = (s) => `<span class="badge b-${badgeCls(s)}">${escBenchHtml(s ?? 'PASS')}</span>`;
 
 function fmtCoord(n) {
   return Number.isFinite(n) ? n.toFixed(1) : '0.0';
@@ -1525,7 +1542,7 @@ function renderPerTierF1Svg(report) {
     });
     const labelX = padL + gIdx * groupW + groupW / 2;
     bars.push(
-      `<text class="svg-label" x="${fmtCoord(labelX)}" y="${fmtCoord(H - 10)}" text-anchor="middle">${escHtml(TIER_DISPLAY[tier])}</text>`
+      `<text class="svg-label" x="${fmtCoord(labelX)}" y="${fmtCoord(H - 10)}" text-anchor="middle">${escBenchHtml(TIER_DISPLAY[tier])}</text>`
     );
   });
 
@@ -1554,13 +1571,13 @@ function renderConfusionMatrixSvg(report) {
 
   BENCH_TIERS.forEach((col, cIdx) => {
     const cx = padL + cIdx * (cellW + gap) + cellW / 2;
-    parts.push(`<text class="svg-label" x="${fmtCoord(cx)}" y="30" text-anchor="middle">${escHtml(col)}</text>`);
+    parts.push(`<text class="svg-label" x="${fmtCoord(cx)}" y="30" text-anchor="middle">${escBenchHtml(col)}</text>`);
   });
 
   BENCH_TIERS.forEach((exp, rIdx) => {
     const y = padT + rIdx * (cellH + gap);
     parts.push(
-      `<text class="svg-label" x="${fmtCoord(padL - 8)}" y="${fmtCoord(y + cellH / 2 + 4)}" text-anchor="end">${escHtml(exp)}</text>`
+      `<text class="svg-label" x="${fmtCoord(padL - 8)}" y="${fmtCoord(y + cellH / 2 + 4)}" text-anchor="end">${escBenchHtml(exp)}</text>`
     );
     const row = cm[exp] || {};
     BENCH_TIERS.forEach((pred, cIdx) => {
@@ -1576,7 +1593,7 @@ function renderConfusionMatrixSvg(report) {
           : 'cm-cell-err-lo';
       parts.push(
         `<rect class="${cls}" x="${fmtCoord(x)}" y="${fmtCoord(y)}" width="${fmtCoord(cellW)}" height="${fmtCoord(cellH)}" rx="6"/>` +
-          `<text class="svg-val" x="${fmtCoord(x + cellW / 2)}" y="${fmtCoord(y + cellH / 2 + 4)}" text-anchor="middle">${escHtml(String(count))}</text>`
+          `<text class="svg-val" x="${fmtCoord(x + cellW / 2)}" y="${fmtCoord(y + cellH / 2 + 4)}" text-anchor="middle">${escBenchHtml(String(count))}</text>`
       );
     });
   });
@@ -1596,24 +1613,25 @@ export function formatBenchHtml(report) {
   const s = r.summary || {};
   const pol = r.policy || {};
   const pt = r.perTier || {};
-  const safeGrade = Object.hasOwn(ALLOWED_HTML_BADGES, String(r.grade || '').toLowerCase()) ? String(r.grade) : 'PASS';
+  const rawGrade = String(r.grade ?? '');
+  const safeGrade = Object.hasOwn(ALLOWED_HTML_GRADES, rawGrade) ? ALLOWED_HTML_GRADES[rawGrade] : 'PASS';
   const safeLookbackDays = Math.max(0, Math.round(finiteNum(r.lookbackDays)));
   const safeTotalCases = Math.max(0, Math.round(finiteNum(s.totalCases)));
   const safeCorrect = Math.max(0, Math.round(finiteNum(s.correctCount)));
   const safeMisrouted = Math.max(0, Math.round(finiteNum(s.misroutedCount)));
 
   const kpi = (label, value, note = '') =>
-    `<div class="kpi"><div class="kpi-label">${escHtml(label)}</div><div class="kpi-value">${escHtml(value)}</div>${note ? `<div class="kpi-note">${escHtml(note)}</div>` : ''}</div>`;
+    `<div class="kpi"><div class="kpi-label">${escBenchHtml(label)}</div><div class="kpi-value">${escBenchHtml(value)}</div>${note ? `<div class="kpi-note">${escBenchHtml(note)}</div>` : ''}</div>`;
 
   const tierRows = BENCH_TIERS.map((t) => {
     const m = pt[t] || {};
     return (
-      `<tr><td><strong>${escHtml(TIER_DISPLAY[t])}</strong></td>` +
-      `<td class="num">${escHtml(String(Math.max(0, Math.round(finiteNum(m.support)))))}</td>` +
-      `<td class="num">${escHtml(String(Math.max(0, Math.round(finiteNum(m.predicted)))))}</td>` +
-      `<td class="num">${escHtml(pctStr(clampPct(m.precisionPct)))}</td>` +
-      `<td class="num">${escHtml(pctStr(clampPct(m.recallPct)))}</td>` +
-      `<td class="num">${escHtml(pctStr(clampPct(m.f1Pct)))}</td></tr>`
+      `<tr><td><strong>${escBenchHtml(TIER_DISPLAY[t])}</strong></td>` +
+      `<td class="num">${escBenchHtml(String(Math.max(0, Math.round(finiteNum(m.support)))))}</td>` +
+      `<td class="num">${escBenchHtml(String(Math.max(0, Math.round(finiteNum(m.predicted)))))}</td>` +
+      `<td class="num">${escBenchHtml(pctStr(clampPct(m.precisionPct)))}</td>` +
+      `<td class="num">${escBenchHtml(pctStr(clampPct(m.recallPct)))}</td>` +
+      `<td class="num">${escBenchHtml(pctStr(clampPct(m.f1Pct)))}</td></tr>`
     );
   }).join('\n');
 
@@ -1623,18 +1641,18 @@ export function formatBenchHtml(report) {
         .slice(0, MAX_CASE_PREVIEW_ROWS)
         .map(
           (c) =>
-            `<tr><td><strong>${escHtml(c && c.id ? c.id : 'BENCH')}</strong></td>` +
-            `<td>${escHtml(c && c.category ? c.category : 'unknown')}</td>` +
-            `<td>${escHtml(c && c.title ? c.title : '')}</td>` +
-            `<td>${escHtml(c && c.expectedTier ? c.expectedTier : 'unknown')}</td>` +
-            `<td>${escHtml(c && c.predictedTier ? c.predictedTier : 'unknown')}</td>` +
+            `<tr><td><strong>${escBenchHtml(c && c.id ? c.id : 'BENCH')}</strong></td>` +
+            `<td>${escBenchHtml(c && c.category ? c.category : 'unknown')}</td>` +
+            `<td>${escBenchHtml(c && c.title ? c.title : '')}</td>` +
+            `<td>${escBenchHtml(c && c.expectedTier ? c.expectedTier : 'unknown')}</td>` +
+            `<td>${escBenchHtml(c && c.predictedTier ? c.predictedTier : 'unknown')}</td>` +
             `<td>${htmlBadge(c && c.matched ? 'MATCH' : 'MISROUTE')}</td>` +
-            `<td class="num">${escHtml(usd(safeNonNeg(c && c.misrouteCostUsd, MAX_ENTRY_COST_USD)))}</td></tr>`
+            `<td class="num">${escBenchHtml(usd(safeNonNeg(c && c.misrouteCostUsd, MAX_ENTRY_COST_USD)))}</td></tr>`
         )
         .join('\n')
     : '<tr><td colspan="7">No benchmark cases evaluated in this window.</td></tr>';
 
-  const safeGenAt = defangUrls(scrubSecrets(String(r.generatedAt || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC')));
+  const safeGenAt = cleanSecretSafe(String(r.generatedAt || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC'));
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -1644,7 +1662,7 @@ export function formatBenchHtml(report) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark">
-<title>AgentRelay Routing Benchmark · ${escHtml(safeGrade)}</title>
+<title>AgentRelay Routing Benchmark · ${escBenchHtml(safeGrade)}</title>
 <style>${BENCH_HTML_CSS}</style>
 </head>
 <body>
@@ -1652,14 +1670,14 @@ export function formatBenchHtml(report) {
 <header>
   <div>
     <h1>AgentRelay Routing Policy Benchmark &amp; Misroute-Cost Report</h1>
-    <p class="meta">Source: ${escHtml(r.source || 'golden')} · Workspace: ${escHtml(r.workspace || 'all')} · Lookback: ${escHtml(String(safeLookbackDays))}d · Cases: ${escHtml(String(safeTotalCases))} (${escHtml(String(safeCorrect))} exact, ${escHtml(String(safeMisrouted))} misrouted) · Generated ${escHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escHtml(r.appVersion)}` : ''}</p>
+    <p class="meta">Source: ${escBenchHtml(r.source || 'golden')} · Workspace: ${escBenchHtml(r.workspace || 'all')} · Lookback: ${escBenchHtml(String(safeLookbackDays))}d · Cases: ${escBenchHtml(String(safeTotalCases))} (${escBenchHtml(String(safeCorrect))} exact, ${escBenchHtml(String(safeMisrouted))} misrouted) · Generated ${escBenchHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escBenchHtml(r.appVersion)}` : ''}</p>
   </div>
   <div>${htmlBadge(safeGrade)}</div>
 </header>
 
 <section id="summary">
   <h2>Executive Benchmark Summary</h2>
-  <p class="meta">${escHtml(r.advice)} Thresholds: localMaxChars=${escHtml(String(Math.round(finiteNum(pol.localMaxChars))))}, overflowMinChars=${escHtml(String(Math.round(finiteNum(pol.overflowMinChars))))}, localMaxOutputTokens=${escHtml(String(Math.round(finiteNum(pol.localMaxOutputTokens))))}.</p>
+  <p class="meta">${escBenchHtml(r.advice)} Thresholds: localMaxChars=${escBenchHtml(String(Math.round(finiteNum(pol.localMaxChars))))}, overflowMinChars=${escBenchHtml(String(Math.round(finiteNum(pol.overflowMinChars))))}, localMaxOutputTokens=${escBenchHtml(String(Math.round(finiteNum(pol.localMaxOutputTokens))))}.</p>
   <div class="kpis">
     ${kpi('Routing Accuracy', pctStr(clampPct(s.accuracyPct)), `${safeCorrect}/${safeTotalCases} exact`)}
     ${kpi('Tier 1 Local F1', pctStr(clampPct(pt.local && pt.local.f1Pct)), `P ${pctStr(clampPct(pt.local && pt.local.precisionPct))} / R ${pctStr(clampPct(pt.local && pt.local.recallPct))}`)}
