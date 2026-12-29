@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { saveDesktopLauncher } from '../src/autoconnect.mjs';
@@ -12,7 +13,7 @@ import { initProjectRules } from '../src/init.mjs';
 import { startMcpServer } from '../src/mcp.mjs';
 import { DEFAULT_OVERFLOW_BASE_URL, runRoutineCompletion } from '../src/providers.mjs';
 import { startServer } from '../src/server.mjs';
-import { formatSimulationText } from '../src/simulator.mjs';
+import { formatSimulationText, simulateRouting } from '../src/simulator.mjs';
 import { configureAlertWebhook, getAlertStatus } from '../src/alerts.mjs';
 import { alertsMeetFailOn, buildAlertCenter, formatAlertsCsv, formatAlertsJson, formatAlertsMarkdown, normalizeFailOn } from '../src/alert-center.mjs';
 import {
@@ -33,9 +34,12 @@ import {
 import {
   buildChaosSimulation,
   compareSimulationScenarios,
+  computeChaosSimulation,
+  computeScenarioComparison,
   formatChaosSimulationJson,
   formatChaosSimulationMarkdown,
   formatChaosSimulationText,
+  normalizeSimulationOptions,
 } from '../src/simulate.mjs';
 import {
   buildHubWebhookPreview,
@@ -72,6 +76,16 @@ function openBrowserUrl(targetUrl) {
   } catch {
     // Headless environment or missing opener; ignore safely
   }
+}
+
+function resolveDbPathNoCreate(overridePath) {
+  if (overridePath) {
+    return overridePath === ':memory:' ? ':memory:' : path.resolve(overridePath);
+  }
+  if (process.env.AGENTRELAY_DB) {
+    return process.env.AGENTRELAY_DB === ':memory:' ? ':memory:' : path.resolve(process.env.AGENTRELAY_DB);
+  }
+  return path.join(os.homedir(), '.agentrelay', 'relay.db');
 }
 
 function writeFileSecureNoFollow(targetPath, content) {
@@ -351,6 +365,119 @@ async function main() {
     } finally {
       doctorHub?.close();
     }
+    return;
+  }
+
+  // v2.4.0 — Routing Policy Chaos & Fallback Simulator (with backwards-compatible v1.0.0 single-task mode).
+  // Dispatched BEFORE createHub() so invalid flags, synthetic profiles, and read-only SQLite files
+  // never create or write to a database file.
+  if (command === 'simulate') {
+    const legacyOnlyFlags = ['type', 'chars', 'output-tokens', 'title', 'local-down', 'local-healthy'];
+    const isLegacyMode = legacyOnlyFlags.some((k) => flags[k] !== undefined);
+    if (isLegacyMode) {
+      const legacyValueFlags = ['type', 'chars', 'output-tokens', 'title', 'workspace', 'db'];
+      const legacyBoolFlags = ['local-down', 'json'];
+      const legacyAllowed = new Set([...legacyValueFlags, ...legacyBoolFlags, 'local-healthy']);
+      const unknownLegacy = Object.keys(flags).filter((f) => !legacyAllowed.has(f));
+      if (unknownLegacy.length) {
+        throw new Error(`Unknown flag(s) for simulate: ${unknownLegacy.map((f) => `--${f}`).join(', ')}`);
+      }
+      if (positional.length) throw new Error(`Unexpected argument(s) for simulate: ${positional.join(' ')}`);
+      for (const name of legacyValueFlags) {
+        if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+      }
+      for (const name of legacyBoolFlags) {
+        if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+      }
+      if (flags.db !== undefined && !String(flags.db).trim()) throw new Error('--db must be given a file path');
+      const input = {};
+      if (typeof flags.workspace === 'string') input.workspace = flags.workspace;
+      if (typeof flags.type === 'string') input.taskType = flags.type;
+      if (flags.chars !== undefined) input.inputChars = flags.chars === '' ? '' : Number(flags.chars);
+      if (flags['output-tokens'] !== undefined) {
+        input.estimatedOutputTokens = flags['output-tokens'] === '' ? '' : Number(flags['output-tokens']);
+      }
+      if (typeof flags.title === 'string') input.title = flags.title;
+      if (flags['local-down']) input.localHealthy = false;
+      else if (flags['local-healthy'] !== undefined) {
+        input.localHealthy = flags['local-healthy'] === true ? true : String(flags['local-healthy']);
+      }
+      const candidateDbPath = resolveDbPathNoCreate(dbPath);
+      let sim;
+      if (candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath)) {
+        const legacyHub = createHub({ dbPath: candidateDbPath });
+        try {
+          sim = legacyHub.simulateRouting(input);
+        } finally {
+          legacyHub.close();
+        }
+      } else {
+        sim = simulateRouting({ scenario: input });
+      }
+      process.stdout.write(flags.json ? `${JSON.stringify(sim, null, 2)}\n` : formatSimulationText(sim));
+      return;
+    }
+
+    const valueFlags = ['days', 'scenario', 'fallback-tier', 'monthly-budget', 'sla-ms', 'profile', 'workspace', 'out', 'db'];
+    const boolFlags = ['all-scenarios', 'text', 'json', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for simulate: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for simulate: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+    if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
+    if (flags.out !== undefined && !String(flags.out).trim()) throw new Error('--out must be given a file path');
+    if (flags.db !== undefined && !String(flags.db).trim()) throw new Error('--db must be given a file path');
+
+    const simOpts = {
+      days: flags.days,
+      scenario: flags.scenario,
+      allScenarios: Boolean(flags['all-scenarios']),
+      fallbackTier: flags['fallback-tier'],
+      monthlyBudgetUsd: flags['monthly-budget'],
+      slaMs: flags['sla-ms'],
+      profile: flags.profile,
+      workspace: flags.workspace,
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeSimulationOptions(simOpts);
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    let report;
+    if (hasExistingDb) {
+      report = flags['all-scenarios']
+        ? compareSimulationScenarios(candidateDbPath, simOpts)
+        : buildChaosSimulation(candidateDbPath, simOpts);
+    } else if (normalizedOpts.profile !== 'ledger') {
+      report = flags['all-scenarios']
+        ? compareSimulationScenarios(null, simOpts)
+        : buildChaosSimulation(null, simOpts);
+    } else {
+      report = flags['all-scenarios']
+        ? computeScenarioComparison({ ...normalizedOpts, rows: [], appVersion: APP_VERSION })
+        : computeChaosSimulation({ ...normalizedOpts, rows: [], appVersion: APP_VERSION });
+    }
+    const output = flags.json
+      ? formatChaosSimulationJson(report)
+      : flags.markdown
+        ? formatChaosSimulationMarkdown(report)
+        : formatChaosSimulationText(report);
+    if (typeof flags.out === 'string' && flags.out.trim()) {
+      const outPath = path.resolve(flags.out.trim());
+      writeFileSecureNoFollow(outPath, output);
+      const label = flags['all-scenarios'] ? `5 scenarios, worst ${report.worstScenario}` : report.scenario;
+      console.log(`Wrote ${outPath} (Simulate ${report.grade}, ${label})`);
+    } else {
+      process.stdout.write(output);
+    }
+    if (flags.strict && report.grade === 'EXPOSED') process.exitCode = 2;
     return;
   }
 
@@ -1127,78 +1254,6 @@ async function main() {
           }
           for (const a of out.alerts) console.log(`  ! ${a}`);
         }
-        break;
-      }
-
-      // v2.4.0 — Routing Policy Chaos & Fallback Simulator (with backwards-compatible v1.0.0 single-task mode when --type/--chars/--title/--local-down passed)
-      case 'simulate': {
-        const legacyOnlyFlags = ['type', 'chars', 'output-tokens', 'title', 'local-down', 'local-healthy'];
-        const isLegacyMode = legacyOnlyFlags.some((k) => flags[k] !== undefined);
-        if (isLegacyMode) {
-          const legacyAllowed = new Set([...legacyOnlyFlags, 'workspace', 'json', 'db']);
-          const unknownLegacy = Object.keys(flags).filter((f) => !legacyAllowed.has(f));
-          if (unknownLegacy.length) {
-            throw new Error(`Unknown flag(s) for simulate: ${unknownLegacy.map((f) => `--${f}`).join(', ')}`);
-          }
-          if (positional.length) throw new Error(`Unexpected argument(s) for simulate: ${positional.join(' ')}`);
-          const input = {};
-          if (typeof flags.workspace === 'string') input.workspace = flags.workspace;
-          if (typeof flags.type === 'string') input.taskType = flags.type;
-          if (flags.chars !== undefined) input.inputChars = flags.chars === true ? '' : Number(flags.chars);
-          if (flags['output-tokens'] !== undefined) input.estimatedOutputTokens = Number(flags['output-tokens']);
-          if (typeof flags.title === 'string') input.title = flags.title;
-          if (flags['local-down']) input.localHealthy = false;
-          else if (flags['local-healthy'] !== undefined) input.localHealthy = flags['local-healthy'] === true ? true : String(flags['local-healthy']);
-          const sim = hub.simulateRouting(input);
-          process.stdout.write(flags.json ? `${JSON.stringify(sim, null, 2)}\n` : formatSimulationText(sim));
-          break;
-        }
-
-        const valueFlags = ['days', 'scenario', 'fallback-tier', 'monthly-budget', 'sla-ms', 'profile', 'workspace', 'out', 'db'];
-        const boolFlags = ['all-scenarios', 'text', 'json', 'markdown', 'strict'];
-        const allowed = new Set([...valueFlags, ...boolFlags]);
-        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
-        if (unknown.length) throw new Error(`Unknown flag(s) for simulate: ${unknown.map((f) => `--${f}`).join(', ')}`);
-        if (positional.length) throw new Error(`Unexpected argument(s) for simulate: ${positional.join(' ')}`);
-        for (const name of valueFlags) {
-          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
-        }
-        for (const name of boolFlags) {
-          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
-        }
-        const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
-        if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
-        if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
-        if (flags.out !== undefined && !String(flags.out).trim()) throw new Error('--out must be given a file path');
-
-        const simOpts = {
-          days: flags.days,
-          scenario: flags.scenario,
-          allScenarios: Boolean(flags['all-scenarios']),
-          fallbackTier: flags['fallback-tier'],
-          monthlyBudgetUsd: flags['monthly-budget'],
-          slaMs: flags['sla-ms'],
-          profile: flags.profile,
-          workspace: flags.workspace,
-          appVersion: APP_VERSION,
-        };
-        const report = flags['all-scenarios']
-          ? compareSimulationScenarios(hub, simOpts)
-          : buildChaosSimulation(hub, simOpts);
-        const output = flags.json
-          ? formatChaosSimulationJson(report)
-          : flags.markdown
-            ? formatChaosSimulationMarkdown(report)
-            : formatChaosSimulationText(report);
-        if (typeof flags.out === 'string' && flags.out.trim()) {
-          const outPath = path.resolve(flags.out.trim());
-          writeFileSecureNoFollow(outPath, output);
-          const label = flags['all-scenarios'] ? `5 scenarios, worst ${report.worstScenario}` : report.scenario;
-          console.log(`Wrote ${outPath} (Simulate ${report.grade}, ${label})`);
-        } else {
-          process.stdout.write(output);
-        }
-        if (flags.strict && report.grade === 'EXPOSED') process.exitCode = 2;
         break;
       }
 

@@ -7852,9 +7852,9 @@
             tr.appendChild(tdGrade);
 
             const tiers = (item && item.tiers) || {};
-            const lPct = Math.round(Number(tiers.local && tiers.local.pct) || 0);
-            const oPct = Math.round(Number(tiers.overflow && tiers.overflow.pct) || 0);
-            const cPct = Math.round(Number(tiers.cloud && tiers.cloud.pct) || 0);
+            const lPct = fmtInt(tiers.local && tiers.local.pct);
+            const oPct = fmtInt(tiers.overflow && tiers.overflow.pct);
+            const cPct = fmtInt(tiers.cloud && tiers.cloud.pct);
 
             const cells = [
               fmtUsd(item && item.totalCostUsd),

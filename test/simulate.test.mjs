@@ -1291,3 +1291,200 @@ test('v2.4.0 CLI: --out writes Markdown & Text reports with 0o600 permissions an
     }
   });
 });
+
+/* ========================================================================= */
+/* 12. Security Audit Polish Regressions (F-01..F-05)                        */
+/* ========================================================================= */
+
+test('v2.4.0 F-01: computeScenarioComparison prepares entries in a single pass and matches individual scenario runs', () => {
+  let workspaceReads = 0;
+  const rows = [
+    { tier: 'local', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0, estimatedCloudCostUsd: 0.006, latencyMs: 1200, createdAt: NOW - 4 * HOUR },
+    { tier: 'overflow', inputTokens: 6000, outputTokens: 900, actualCostUsd: 0.002, estimatedCloudCostUsd: 0.0315, latencyMs: 2100, createdAt: NOW - 3 * HOUR },
+    { tier: 'cloud', inputTokens: 3000, outputTokens: 1000, actualCostUsd: 0.024, estimatedCloudCostUsd: 0.024, latencyMs: 2500, createdAt: NOW - 1 * HOUR },
+  ].map((base) => {
+    const row = { ...base };
+    Object.defineProperty(row, 'workspace', {
+      enumerable: true,
+      get() {
+        workspaceReads += 1;
+        return 'ops';
+      },
+    });
+    return row;
+  });
+
+  const input = { rows, days: 30, fallbackTier: 'cloud', slaMs: 12_000, monthlyBudgetUsd: 5, nowMs: NOW, appVersion: APP_VERSION };
+  const matrix = computeScenarioComparison(input);
+  assert.equal(workspaceReads, rows.length, 'entries normalized exactly once across all 5 scenarios (not 5x)');
+
+  for (const sc of SIMULATE_SCENARIOS) {
+    const single = computeChaosSimulation({ ...input, scenario: sc });
+    const row = matrix.scenarios.find((s) => s.scenario === sc);
+    assert.ok(row, `matrix contains ${sc}`);
+    assert.equal(row.grade, single.grade);
+    assert.deepEqual(row.gradeReasons, single.gradeReasons);
+    assert.equal(row.totalCostUsd, single.simulated.totalCostUsd);
+    assert.equal(row.deltaCostUsd, single.delta.costUsd);
+    assert.equal(row.deltaCostPct, single.delta.costPct);
+    assert.equal(row.p50LatencyMs, single.simulated.p50LatencyMs);
+    assert.equal(row.p95LatencyMs, single.simulated.p95LatencyMs);
+    assert.equal(row.slaBreachCount, single.simulated.slaBreachCount);
+    assert.equal(row.reroutedRequests, single.simulated.reroutedRequests);
+    assert.deepEqual(row.tiers, single.simulated.tiers);
+  }
+});
+
+test('v2.4.0 F-02: CLI simulate works on chmod 444 read-only SQLite DB (preserving budget default) and never creates DB on invalid/synthetic runs', () => {
+  // 1. Non-existent DB path: invalid flags, synthetic runs, and empty ledger runs must NEVER create a DB file
+  withTempDb((_dir, missingDb) => {
+    assert.equal(fs.existsSync(missingDb), false);
+
+    const protoRes = runCli('simulate', ['--db', missingDb, '--__proto__=pollute']);
+    assert.equal(protoRes.status, 1);
+    assert.equal(fs.existsSync(missingDb), false, 'invalid --__proto__ does not create DB file');
+
+    const badFlagRes = runCli('simulate', ['--db', missingDb, '--unknown-flag']);
+    assert.equal(badFlagRes.status, 1);
+    assert.equal(fs.existsSync(missingDb), false, 'unknown flag does not create DB file');
+
+    const synRes = runCli('simulate', ['--db', missingDb, '--profile', 'balanced', '--all-scenarios', '--json']);
+    assert.equal(synRes.status, 0, synRes.stderr);
+    assert.equal(JSON.parse(synRes.stdout).format, SIMULATE_MATRIX_FORMAT);
+    assert.equal(fs.existsSync(missingDb), false, 'synthetic profile run does not create DB file');
+
+    const emptyLedgerRes = runCli('simulate', ['--db', missingDb, '--json']);
+    assert.equal(emptyLedgerRes.status, 0, emptyLedgerRes.stderr);
+    assert.equal(JSON.parse(emptyLedgerRes.stdout).baseline.requests, 0);
+    assert.equal(fs.existsSync(missingDb), false, 'missing ledger DB returns empty simulation without creating DB file');
+  });
+
+  // 2. Existing chmod 444 read-only SQLite DB: CLI succeeds and retains configured monthlyCapUsd fallback
+  withTempDb((_dir, dbPath) => {
+    const hub = createHub({ dbPath });
+    hub.setBudget({ monthlyCapUsd: 35 });
+    hub.logSavings({ workspace: 'ro', tier: 'local', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0, estimatedCloudCostUsd: 0.006, latencyMs: 1100 });
+    hub.logSavings({ workspace: 'ro', tier: 'overflow', inputTokens: 5000, outputTokens: 800, actualCostUsd: 0.002, estimatedCloudCostUsd: 0.027, latencyMs: 2000 });
+    hub.close();
+
+    if (process.platform !== 'win32') {
+      fs.chmodSync(dbPath, 0o444);
+    }
+    try {
+      const ledgerRes = runCli('simulate', ['--db', dbPath, '--all-scenarios', '--json']);
+      assert.equal(ledgerRes.status, 0, ledgerRes.stderr);
+      const ledgerMatrix = JSON.parse(ledgerRes.stdout);
+      assert.equal(ledgerMatrix.baseline.requests, 2);
+      assert.equal(ledgerMatrix.config.monthlyBudgetUsd, 35, 'configured monthlyCapUsd read from read-only DB');
+
+      const synthWithDb = runCli('simulate', ['--db', dbPath, '--profile', 'balanced', '--scenario', 'budget-cap-enforced', '--json']);
+      assert.equal(synthWithDb.status, 0, synthWithDb.stderr);
+      const synthReport = JSON.parse(synthWithDb.stdout);
+      assert.equal(synthReport.config.monthlyBudgetUsd, 35, 'synthetic run inherits readable DB budget default');
+      assert.equal(synthReport.config.budgetCapSource, 'configured');
+    } finally {
+      if (process.platform !== 'win32') {
+        fs.chmodSync(dbPath, 0o644);
+      }
+    }
+  });
+});
+
+test('v2.4.0 F-03: #v240SimulatePanelScript guards tier split percentages with fmtInt so Infinity/NaN never render', async () => {
+  const dom = createMockDom();
+  const payload = {
+    format: SIMULATE_MATRIX_FORMAT,
+    grade: 'RESILIENT',
+    worstScenario: 'baseline',
+    profile: 'balanced',
+    workspace: 'all',
+    config: { fallbackTier: 'overflow', slaMs: 15000 },
+    selected: {
+      scenario: 'baseline',
+      grade: 'RESILIENT',
+      advice: 'ok',
+      baseline: { requests: 1, totalCostUsd: 0 },
+      simulated: { totalCostUsd: 0, p95LatencyMs: 500, slaBreachCount: 0, slaBreachPct: 0, reroutedRequests: 0, reroutedPct: 0 },
+      delta: { costUsd: 0, costPct: 0 },
+    },
+    scenarios: [
+      {
+        scenario: 'baseline',
+        grade: 'RESILIENT',
+        totalCostUsd: 0,
+        deltaCostUsd: 0,
+        p50LatencyMs: 500,
+        p95LatencyMs: 500,
+        slaBreachCount: 0,
+        slaBreachPct: 0,
+        reroutedRequests: 0,
+        reroutedPct: 0,
+        tiers: { local: { pct: 'Infinity' }, overflow: { pct: '-Infinity' }, cloud: { pct: 'NaN' } },
+      },
+    ],
+  };
+  const ctx = vm.createContext({
+    document: dom.document,
+    URLSearchParams,
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(payload) }),
+  });
+  new vm.Script(panelScript.body).runInContext(ctx);
+  await new Promise((r) => setTimeout(r, 20));
+  const rowCells = dom.els('v240SimMatrixRows').children[0].children;
+  const tierSplitText = rowCells.at(-1).textContent;
+  assert.equal(tierSplitText, '0% / 0% / 0%', 'non-finite tier pct strings clamped to 0% via fmtInt');
+  assert.doesNotMatch(tierSplitText, /Infinity|NaN/);
+});
+
+test('v2.4.0 F-04: legacy v1.0.0 simulate --type validates value/bool flags without creating DB while keeping --local-healthy string-bool compat', () => {
+  withTempDb((_dir, missingDb) => {
+    for (const badArgs of [
+      ['--db', missingDb, '--type'],
+      ['--db', missingDb, '--type', 'bulk', '--chars'],
+      ['--db', missingDb, '--type', 'bulk', '--output-tokens'],
+      ['--db', missingDb, '--type', 'bulk', '--title'],
+      ['--db', missingDb, '--type', 'bulk', '--workspace'],
+      ['--type', 'bulk', '--db'],
+      ['--db', missingDb, '--type', 'bulk', '--local-down=yes'],
+      ['--db', missingDb, '--type', 'bulk', '--json=1'],
+      ['--db', missingDb, '--type', 'bulk', '--local-healthy=maybe'],
+    ]) {
+      const r = runCli('simulate', badArgs);
+      assert.equal(r.status, 1, `expected exit 1 for ${badArgs.join(' ')}`);
+    }
+    assert.equal(fs.existsSync(missingDb), false, 'invalid legacy simulate flags never create DB file');
+
+    // --local-healthy string boolean compatibility preserved (and still creates no DB file when missing)
+    const bare = runCli('simulate', ['--db', missingDb, '--type', 'bulk', '--local-healthy', '--json']);
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.equal(JSON.parse(bare.stdout).scenario.localHealthy, true);
+
+    const strFalse = runCli('simulate', ['--db', missingDb, '--type', 'bulk', '--local-healthy', 'false', '--json']);
+    assert.equal(strFalse.status, 0, strFalse.stderr);
+    assert.equal(JSON.parse(strFalse.stdout).scenario.localHealthy, false);
+    assert.equal(JSON.parse(strFalse.stdout).tierNumber, 2);
+
+    const strTrue = runCli('simulate', ['--db', missingDb, '--type', 'bulk', '--local-healthy=true', '--json']);
+    assert.equal(strTrue.status, 0, strTrue.stderr);
+    assert.equal(JSON.parse(strTrue.stdout).scenario.localHealthy, true);
+    assert.equal(fs.existsSync(missingDb), false, 'legacy simulate on missing DB creates no DB file');
+  });
+});
+
+test('v2.4.0 F-05: summarizeRun clamping consistency keeps totalCostUsd equal to exact sum of clamped tier costs', () => {
+  // 1,200 rows at 1e303 (clamped to MAX_ENTRY_COST_USD = 1e9 each => 1.2e12, above the old 1000x tier cap)
+  const rows = Array.from({ length: 1200 }, (_, i) => ({
+    workspace: 'cap-consistency',
+    tier: i % 2 === 0 ? 'cloud' : 'overflow',
+    inputTokens: 1000,
+    outputTokens: 200,
+    actualCostUsd: 1e303,
+    estimatedCloudCostUsd: 1e303,
+    latencyMs: 1000,
+    createdAt: NOW - DAY + i * 1000,
+  }));
+  const r = computeChaosSimulation({ rows, scenario: 'baseline', nowMs: NOW });
+  const tierSum = r.baseline.tiers.local.costUsd + r.baseline.tiers.overflow.costUsd + r.baseline.tiers.cloud.costUsd;
+  assert.equal(r.baseline.totalCostUsd, tierSum, 'totalCostUsd equals exact sum of clamped tier costs');
+  assert.equal(r.baseline.totalCostUsd, 1.2e12);
+});

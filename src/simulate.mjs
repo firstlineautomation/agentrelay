@@ -24,6 +24,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { scrubSecrets } from './audit.mjs';
+import { DEFAULT_BUDGET } from './router.mjs';
 
 export const SIMULATE_FORMAT = 'agentrelay-chaos-simulation';
 export const SIMULATE_MATRIX_FORMAT = 'agentrelay-chaos-matrix';
@@ -66,7 +67,9 @@ const TIERS = Object.freeze(['local', 'overflow', 'cloud']);
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const MAX_ENTRY_COST_USD = 1e9;
+const MAX_TOTAL_COST_USD = MAX_ENTRY_COST_USD * SIMULATE_MAX_ROWS;
 const MAX_ENTRY_TOKENS = 1e12;
+const MAX_TOTAL_TOKENS = MAX_ENTRY_TOKENS * SIMULATE_MAX_ROWS;
 const MAX_ENTRY_LATENCY_MS = 3_600_000;
 
 const DEFAULT_PRICING = Object.freeze({
@@ -482,7 +485,6 @@ function summarizeRun(outcomes, slaMs) {
   const costs = Object.assign(Object.create(null), { local: 0, overflow: 0, cloud: 0 });
   const latencies = [];
   let totalTokens = 0;
-  let totalCostUsd = 0;
   let latencySum = 0;
   let slaBreachCount = 0;
   let reroutedRequests = 0;
@@ -491,9 +493,8 @@ function summarizeRun(outcomes, slaMs) {
   for (const item of outcomes) {
     const t = Object.hasOwn(counts, item.tier) ? item.tier : 'cloud';
     counts[t] += 1;
-    costs[t] = Math.min(MAX_ENTRY_COST_USD * 1000, costs[t] + item.costUsd);
-    totalTokens = Math.min(MAX_ENTRY_TOKENS * 1000, totalTokens + item.totalTokens);
-    totalCostUsd += item.costUsd;
+    costs[t] = Math.min(MAX_TOTAL_COST_USD, costs[t] + safeNonNeg(item.costUsd, MAX_ENTRY_COST_USD));
+    totalTokens = Math.min(MAX_TOTAL_TOKENS, totalTokens + safeNonNeg(item.totalTokens, MAX_ENTRY_TOKENS));
     latencySum += item.latencyMs;
     latencies.push(item.latencyMs);
     if (item.latencyMs > slaMs) slaBreachCount += 1;
@@ -511,11 +512,12 @@ function summarizeRun(outcomes, slaMs) {
       costUsd: round6(costs[t]),
     };
   }
+  const totalCostUsd = round6(costs.local + costs.overflow + costs.cloud);
 
   return {
     requests,
     totalTokens: Math.round(finiteNum(totalTokens)),
-    totalCostUsd: round6(totalCostUsd),
+    totalCostUsd,
     p50LatencyMs: percentile(latencies, 50),
     p95LatencyMs: percentile(latencies, 95),
     avgLatencyMs: requests > 0 ? round2(latencySum / requests) : 0,
@@ -734,15 +736,24 @@ function replayEntriesForScenario(entries, { scenario, fallbackTier, pricing, ov
   return outcomes;
 }
 
-/**
- * Pure, deterministic single-scenario chaos simulation over normalized ledger or synthetic rows.
- */
-export function computeChaosSimulation({
+function cloneSummary(s) {
+  return {
+    ...s,
+    tiers: {
+      local: { ...s.tiers.local },
+      overflow: { ...s.tiers.overflow },
+      cloud: { ...s.tiers.cloud },
+    },
+  };
+}
+
+function prepareSimulationContext({
   rows = [],
   days = SIMULATE_DEFAULT_DAYS,
   scenario = SIMULATE_DEFAULT_SCENARIO,
   fallbackTier = SIMULATE_DEFAULT_FALLBACK_TIER,
-  monthlyBudgetUsd = null,
+  monthlyBudgetUsd = undefined,
+  monthlyBudget = undefined,
   configuredMonthlyCapUsd = null,
   slaMs = SIMULATE_DEFAULT_SLA_MS,
   profile = SIMULATE_DEFAULT_PROFILE,
@@ -756,7 +767,7 @@ export function computeChaosSimulation({
     days,
     scenario,
     fallbackTier,
-    monthlyBudgetUsd,
+    monthlyBudgetUsd: monthlyBudgetUsd !== undefined ? monthlyBudgetUsd : monthlyBudget,
     slaMs,
     profile,
     workspace,
@@ -824,21 +835,46 @@ export function computeChaosSimulation({
     budgetCapSource = 'configured';
   }
 
+  return {
+    opts,
+    rates,
+    overflowRatio,
+    workloadSource,
+    entries,
+    baseline,
+    resolvedCap,
+    budgetCapSource,
+    appVersion: scrubSecrets(String(appVersion || '')),
+    generatedAt: new Date(nowMs).toISOString(),
+    workspace: opts.workspace ? scrubSecrets(opts.workspace) : 'all',
+    workspaces: [...workspaceSet].sort(cmpStr),
+    truncated: workloadSource === 'ledger' ? Boolean(truncated) : false,
+  };
+}
+
+function evaluateScenarioFromContext(ctx, scenarioName) {
+  const { opts, rates, overflowRatio, entries, baseline, resolvedCap, budgetCapSource } = ctx;
+
   let effectiveBudgetCapUsd = resolvedCap;
   let scenarioCapSource = budgetCapSource;
-  if (opts.scenario === 'budget-cap-enforced' && effectiveBudgetCapUsd === null) {
+  if (scenarioName === 'budget-cap-enforced' && effectiveBudgetCapUsd === null) {
     effectiveBudgetCapUsd = baseline.totalCostUsd > 0 ? round6(baseline.totalCostUsd * 0.5) : 10;
     scenarioCapSource = 'stress-50pct';
   }
 
-  const simulatedOutcomes = replayEntriesForScenario(entries, {
-    scenario: opts.scenario,
-    fallbackTier: opts.fallbackTier,
-    pricing: rates,
-    overflowRatio,
-    effectiveBudgetCapUsd,
-  });
-  const simulated = summarizeRun(simulatedOutcomes, opts.slaMs);
+  const simulated =
+    scenarioName === 'baseline'
+      ? cloneSummary(baseline)
+      : summarizeRun(
+          replayEntriesForScenario(entries, {
+            scenario: scenarioName,
+            fallbackTier: opts.fallbackTier,
+            pricing: rates,
+            overflowRatio,
+            effectiveBudgetCapUsd,
+          }),
+          opts.slaMs
+        );
 
   const deltaCostUsd = round6(simulated.totalCostUsd - baseline.totalCostUsd);
   const deltaCostPct =
@@ -866,20 +902,20 @@ export function computeChaosSimulation({
     effectiveBudgetCapUsd: resolvedCap,
   });
 
-  const meta = SCENARIO_META[opts.scenario];
+  const meta = SCENARIO_META[scenarioName];
 
   return {
     format: SIMULATE_FORMAT,
     schemaVersion: SIMULATE_SCHEMA_VERSION,
-    appVersion: scrubSecrets(String(appVersion || '')),
-    generatedAt: new Date(nowMs).toISOString(),
+    appVersion: ctx.appVersion,
+    generatedAt: ctx.generatedAt,
     lookbackDays: opts.days,
-    workspace: opts.workspace ? scrubSecrets(opts.workspace) : 'all',
-    workspaces: [...workspaceSet].sort(cmpStr),
+    workspace: ctx.workspace,
+    workspaces: ctx.workspaces,
     profile: opts.profile,
-    workloadSource,
-    truncated: workloadSource === 'ledger' ? Boolean(truncated) : false,
-    scenario: opts.scenario,
+    workloadSource: ctx.workloadSource,
+    truncated: ctx.truncated,
+    scenario: scenarioName,
     scenarioLabel: meta.label,
     scenarioDescription: meta.description,
     config: {
@@ -892,23 +928,26 @@ export function computeChaosSimulation({
     grade,
     gradeReasons: reasons,
     advice: GRADE_ADVICE[grade],
-    baseline,
+    baseline: cloneSummary(baseline),
     simulated,
     delta,
   };
 }
 
 /**
+ * Pure, deterministic single-scenario chaos simulation over normalized ledger or synthetic rows.
+ */
+export function computeChaosSimulation(input = {}) {
+  const ctx = prepareSimulationContext(input);
+  return evaluateScenarioFromContext(ctx, ctx.opts.scenario);
+}
+
+/**
  * Pure, deterministic comparison across ALL 5 scenarios in one pass -> Resilience Matrix.
  */
 export function computeScenarioComparison(input = {}) {
-  const opts = normalizeSimulationOptions(input);
-  const runs = SIMULATE_SCENARIOS.map((sc) =>
-    computeChaosSimulation({
-      ...input,
-      scenario: sc,
-    })
-  );
+  const ctx = prepareSimulationContext(input);
+  const runs = SIMULATE_SCENARIOS.map((sc) => evaluateScenarioFromContext(ctx, sc));
 
   const gradeCounts = { RESILIENT: 0, DEGRADED: 0, EXPOSED: 0 };
   let worstGrade = 'RESILIENT';
@@ -924,31 +963,30 @@ export function computeScenarioComparison(input = {}) {
     }
   }
 
-  const selected = runs.find((r) => r.scenario === opts.scenario) || runs[0];
-  const ref = runs[0];
+  const selected = runs.find((r) => r.scenario === ctx.opts.scenario) || runs[0];
 
   return {
     format: SIMULATE_MATRIX_FORMAT,
     schemaVersion: SIMULATE_SCHEMA_VERSION,
-    appVersion: ref.appVersion,
-    generatedAt: ref.generatedAt,
-    lookbackDays: ref.lookbackDays,
-    workspace: ref.workspace,
-    workspaces: ref.workspaces,
-    profile: ref.profile,
-    workloadSource: ref.workloadSource,
-    truncated: ref.truncated,
+    appVersion: ctx.appVersion,
+    generatedAt: ctx.generatedAt,
+    lookbackDays: ctx.opts.days,
+    workspace: ctx.workspace,
+    workspaces: ctx.workspaces,
+    profile: ctx.opts.profile,
+    workloadSource: ctx.workloadSource,
+    truncated: ctx.truncated,
     selectedScenario: selected.scenario,
     config: {
-      fallbackTier: opts.fallbackTier,
-      slaMs: opts.slaMs,
-      monthlyBudgetUsd: ref.config.monthlyBudgetUsd,
+      fallbackTier: ctx.opts.fallbackTier,
+      slaMs: ctx.opts.slaMs,
+      monthlyBudgetUsd: ctx.resolvedCap,
     },
     grade: worstGrade,
     worstScenario,
     gradeCounts,
     advice: GRADE_ADVICE[worstGrade],
-    baseline: ref.baseline,
+    baseline: cloneSummary(ctx.baseline),
     selected,
     scenarios: runs.map((r) => ({
       scenario: r.scenario,
@@ -973,11 +1011,40 @@ export function computeScenarioComparison(input = {}) {
 /* Read-only SQLite / Hub source loaders (PRAGMA query_only = ON)            */
 /* ------------------------------------------------------------------------- */
 
-function readRowsFromSqlite(db, sinceIso, untilIso) {
+function readBudgetFromSqlite(db) {
+  try {
+    const row = db.prepare("SELECT value_json FROM settings WHERE key = 'budget'").get();
+    if (!row) {
+      return { pricing: DEFAULT_BUDGET, configuredMonthlyCapUsd: DEFAULT_BUDGET.monthlyCapUsd };
+    }
+    const parsed = typeof row.value_json === 'string' ? JSON.parse(row.value_json) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { pricing: DEFAULT_BUDGET, configuredMonthlyCapUsd: DEFAULT_BUDGET.monthlyCapUsd };
+    }
+    const merged = { ...DEFAULT_BUDGET };
+    for (const k of ['overflowInputPerM', 'overflowOutputPerM', 'cloudInputPerM', 'cloudOutputPerM']) {
+      if (Object.hasOwn(parsed, k) && Number.isFinite(Number(parsed[k])) && Number(parsed[k]) >= 0) {
+        merged[k] = Number(parsed[k]);
+      }
+    }
+    const rawCap = Object.hasOwn(parsed, 'monthlyCapUsd') ? Number(parsed.monthlyCapUsd) : DEFAULT_BUDGET.monthlyCapUsd;
+    const configuredMonthlyCapUsd = Number.isFinite(rawCap) && rawCap > 0 ? rawCap : null;
+    return { pricing: merged, configuredMonthlyCapUsd };
+  } catch {
+    // Minimal SQLite DB without settings table or corrupt JSON -> fall back to simulator defaults
+    return { pricing: null, configuredMonthlyCapUsd: null };
+  }
+}
+
+function readFromSqlite(db, sinceIso, untilIso, { readRows = true } = {}) {
   const prevRow = db.prepare('PRAGMA query_only').get();
   const prevQueryOnly = Number(prevRow?.query_only ?? 0);
   db.exec('PRAGMA query_only = ON;');
   try {
+    const budget = readBudgetFromSqlite(db);
+    if (!readRows) {
+      return { rows: [], truncated: false, ...budget };
+    }
     const raw = db
       .prepare(
         `SELECT workspace, tier, input_tokens_est, output_tokens_est, actual_cost_usd,
@@ -1002,7 +1069,7 @@ function readRowsFromSqlite(db, sinceIso, untilIso) {
         latencyMs: r.latency_ms === null || r.latency_ms === undefined ? null : Number(r.latency_ms),
         createdAt: r.created_at,
       }));
-    return { rows, truncated };
+    return { rows, truncated, ...budget };
   } finally {
     if (!prevQueryOnly) {
       try {
@@ -1023,14 +1090,24 @@ function loadSourceData(source, opts, now) {
   };
 
   if (opts.profile !== 'ledger') {
-    const { pricing, configuredMonthlyCapUsd } = pricingFromHub(source);
-    return {
-      rows: [],
-      nowMs: now(),
-      truncated: false,
-      pricing,
-      configuredMonthlyCapUsd,
-    };
+    if (source && typeof source.getBudget === 'function') {
+      const { pricing, configuredMonthlyCapUsd } = pricingFromHub(source);
+      return { rows: [], nowMs: now(), truncated: false, pricing, configuredMonthlyCapUsd };
+    }
+    if (source && typeof source.prepare === 'function') {
+      const { pricing, configuredMonthlyCapUsd } = readFromSqlite(source, '', '', { readRows: false });
+      return { rows: [], nowMs: now(), truncated: false, pricing, configuredMonthlyCapUsd };
+    }
+    if (typeof source === 'string' && source.trim()) {
+      const db = new DatabaseSync(source.trim(), { readOnly: true });
+      try {
+        const { pricing, configuredMonthlyCapUsd } = readFromSqlite(db, '', '', { readRows: false });
+        return { rows: [], nowMs: now(), truncated: false, pricing, configuredMonthlyCapUsd };
+      } finally {
+        db.close();
+      }
+    }
+    return { rows: [], nowMs: now(), truncated: false, pricing: null, configuredMonthlyCapUsd: null };
   }
 
   if (source && typeof source.getLedgerCompareRows === 'function') {
@@ -1049,8 +1126,8 @@ function loadSourceData(source, opts, now) {
     const nowMs = now();
     const sinceIso = new Date(nowMs - opts.days * DAY).toISOString();
     const untilIso = new Date(nowMs).toISOString();
-    const { rows, truncated } = readRowsFromSqlite(source, sinceIso, untilIso);
-    return { rows, nowMs, truncated, pricing: null, configuredMonthlyCapUsd: null };
+    const { rows, truncated, pricing, configuredMonthlyCapUsd } = readFromSqlite(source, sinceIso, untilIso);
+    return { rows, nowMs, truncated, pricing, configuredMonthlyCapUsd };
   }
 
   if (typeof source === 'string' && source.trim()) {
@@ -1059,8 +1136,8 @@ function loadSourceData(source, opts, now) {
     const untilIso = new Date(nowMs).toISOString();
     const db = new DatabaseSync(source.trim(), { readOnly: true });
     try {
-      const { rows, truncated } = readRowsFromSqlite(db, sinceIso, untilIso);
-      return { rows, nowMs, truncated, pricing: null, configuredMonthlyCapUsd: null };
+      const { rows, truncated, pricing, configuredMonthlyCapUsd } = readFromSqlite(db, sinceIso, untilIso);
+      return { rows, nowMs, truncated, pricing, configuredMonthlyCapUsd };
     } finally {
       db.close();
     }
