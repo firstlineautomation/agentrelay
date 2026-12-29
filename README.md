@@ -22,6 +22,17 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.4.0
+
+**Routing Policy Chaos & Fallback Simulator + 5-Scenario Resilience Matrix.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **Routing Policy Chaos & Fallback Simulator** (`src/simulate.mjs`). Replays real historical ledger rows (read-only SQLite `PRAGMA query_only = ON`, bounded `<= 250,000` rows, `1..90` days) or deterministic synthetic workload profiles (`balanced`, `bulk-heavy`, `deep-review`) under 5 fault scenarios:
+  - `baseline`, `local-down` (Tier 1 unreachable → `overflow` or `cloud`), `local-cold-start` (VRAM cold-start wake-up + retry latency), `overflow-quota-hit` (Tier 2 exhausted → `cloud`), and `budget-cap-enforced` (monthly USD cap hard-stop → strict local-only downgrade).
+  - Computes side-by-side **Baseline vs Simulated** tier distribution, total USD spend, delta USD & %, p50/p95 latency ms, SLA breach count (`--sla-ms`, default `15000`), and resilience grade (`RESILIENT` / `DEGRADED` / `EXPOSED`).
+  - **CLI:** `agentrelay simulate [--days 30] [--scenario local-down|local-cold-start|overflow-quota-hit|budget-cap-enforced|baseline] [--all-scenarios] [--fallback-tier overflow|cloud] [--monthly-budget <usd>] [--sla-ms <ms>] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--text|--json|--markdown] [--out <path>] [--strict]`. `--strict` exits with code **2** when graded `EXPOSED`; `--out` writes via `O_NOFOLLOW` + `0o600`.
+  - **REST:** read-only `GET /api/simulate?scenario=local-down&fallbackTier=overflow&slaMs=15000&allScenarios=1`, behind dashboard auth, loopback Host protection, and strict query allowlisting.
+- **Routing Chaos & Fallback Resilience dashboard card** (`#v240SimulateSection`). Scenario, fallback-tier, SLA threshold, and workload profile selectors, Run Simulation button, `RESILIENT`/`DEGRADED`/`EXPOSED` badge, 6-tile KPI strip, and 5-scenario resilience matrix table built exclusively with safe DOM APIs (`document.createElement` + `textContent` + `replaceChildren()`).
+
 ## What's new in v2.3.0
 
 **Budget Burn & Quota Forecast Simulator + Airgapped Dark-Mode Executive SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, and zero `style=` attributes.

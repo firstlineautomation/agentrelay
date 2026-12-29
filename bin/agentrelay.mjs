@@ -31,6 +31,13 @@ import {
   formatForecastText,
 } from '../src/forecast.mjs';
 import {
+  buildChaosSimulation,
+  compareSimulationScenarios,
+  formatChaosSimulationJson,
+  formatChaosSimulationMarkdown,
+  formatChaosSimulationText,
+} from '../src/simulate.mjs';
+import {
   buildHubWebhookPreview,
   formatWebhookPreviewJson,
   formatWebhookPreviewMarkdown,
@@ -197,9 +204,12 @@ Usage:
                     (read-only health & security diagnostics; exit code 2 on any failed check)
   agentrelay workspace [list | report | set | reset] [--workspace <w>] [--prefer-local true|false]
                     [--require-zdr true|false] [--cap <usd|none>] [--notes <text>] [--json]
-  agentrelay simulate [--workspace W] [--type bulk|review|coding|long_context|auto] [--chars N]
-                    [--output-tokens N] [--title <text>] [--local-down] [--json]
-                    (dry-run routing explanation: tier, model, ZDR, workspace & budget rules; writes nothing)
+  agentrelay simulate [--days 30] [--scenario local-down|local-cold-start|overflow-quota-hit|budget-cap-enforced|baseline]
+                    [--all-scenarios] [--fallback-tier overflow|cloud] [--monthly-budget <usd>] [--sla-ms <ms>]
+                    [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--text | --json | --markdown] [--out file] [--strict]
+                    (routing chaos & fallback resilience simulator: baseline vs simulated spend/latency/SLA, 5-scenario matrix; --strict exits 2 on EXPOSED)
+  agentrelay simulate --type bulk|review|coding|long_context|auto [--workspace W] [--chars N] [--output-tokens N] [--title <text>] [--local-down] [--json]
+                    (single-request dry-run routing explanation; writes nothing)
   agentrelay snapshot export [--out file.json]       (secret-free, SHA-256 checksummed config snapshot)
   agentrelay snapshot verify <file.json> [--json]    (digest, secrets & SSRF checks; exit 2 if invalid)
   agentrelay snapshot restore <file.json> [--dry-run] [--json]
@@ -1120,18 +1130,75 @@ async function main() {
         break;
       }
 
-      // v1.0.0 — Routing Policy Simulator (read-only dry run)
+      // v2.4.0 — Routing Policy Chaos & Fallback Simulator (with backwards-compatible v1.0.0 single-task mode when --type/--chars/--title/--local-down passed)
       case 'simulate': {
-        const input = {};
-        if (typeof flags.workspace === 'string') input.workspace = flags.workspace;
-        if (typeof flags.type === 'string') input.taskType = flags.type;
-        if (flags.chars !== undefined) input.inputChars = flags.chars === true ? '' : Number(flags.chars);
-        if (flags['output-tokens'] !== undefined) input.estimatedOutputTokens = Number(flags['output-tokens']);
-        if (typeof flags.title === 'string') input.title = flags.title;
-        if (flags['local-down']) input.localHealthy = false;
-        else if (flags['local-healthy'] !== undefined) input.localHealthy = flags['local-healthy'] === true ? true : String(flags['local-healthy']);
-        const sim = hub.simulateRouting(input);
-        process.stdout.write(flags.json ? `${JSON.stringify(sim, null, 2)}\n` : formatSimulationText(sim));
+        const legacyOnlyFlags = ['type', 'chars', 'output-tokens', 'title', 'local-down', 'local-healthy'];
+        const isLegacyMode = legacyOnlyFlags.some((k) => flags[k] !== undefined);
+        if (isLegacyMode) {
+          const legacyAllowed = new Set([...legacyOnlyFlags, 'workspace', 'json', 'db']);
+          const unknownLegacy = Object.keys(flags).filter((f) => !legacyAllowed.has(f));
+          if (unknownLegacy.length) {
+            throw new Error(`Unknown flag(s) for simulate: ${unknownLegacy.map((f) => `--${f}`).join(', ')}`);
+          }
+          if (positional.length) throw new Error(`Unexpected argument(s) for simulate: ${positional.join(' ')}`);
+          const input = {};
+          if (typeof flags.workspace === 'string') input.workspace = flags.workspace;
+          if (typeof flags.type === 'string') input.taskType = flags.type;
+          if (flags.chars !== undefined) input.inputChars = flags.chars === true ? '' : Number(flags.chars);
+          if (flags['output-tokens'] !== undefined) input.estimatedOutputTokens = Number(flags['output-tokens']);
+          if (typeof flags.title === 'string') input.title = flags.title;
+          if (flags['local-down']) input.localHealthy = false;
+          else if (flags['local-healthy'] !== undefined) input.localHealthy = flags['local-healthy'] === true ? true : String(flags['local-healthy']);
+          const sim = hub.simulateRouting(input);
+          process.stdout.write(flags.json ? `${JSON.stringify(sim, null, 2)}\n` : formatSimulationText(sim));
+          break;
+        }
+
+        const valueFlags = ['days', 'scenario', 'fallback-tier', 'monthly-budget', 'sla-ms', 'profile', 'workspace', 'out', 'db'];
+        const boolFlags = ['all-scenarios', 'text', 'json', 'markdown', 'strict'];
+        const allowed = new Set([...valueFlags, ...boolFlags]);
+        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+        if (unknown.length) throw new Error(`Unknown flag(s) for simulate: ${unknown.map((f) => `--${f}`).join(', ')}`);
+        if (positional.length) throw new Error(`Unexpected argument(s) for simulate: ${positional.join(' ')}`);
+        for (const name of valueFlags) {
+          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
+        }
+        for (const name of boolFlags) {
+          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+        }
+        const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+        if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+        if (flags.workspace !== undefined && !String(flags.workspace).trim()) throw new Error('--workspace must not be blank');
+        if (flags.out !== undefined && !String(flags.out).trim()) throw new Error('--out must be given a file path');
+
+        const simOpts = {
+          days: flags.days,
+          scenario: flags.scenario,
+          allScenarios: Boolean(flags['all-scenarios']),
+          fallbackTier: flags['fallback-tier'],
+          monthlyBudgetUsd: flags['monthly-budget'],
+          slaMs: flags['sla-ms'],
+          profile: flags.profile,
+          workspace: flags.workspace,
+          appVersion: APP_VERSION,
+        };
+        const report = flags['all-scenarios']
+          ? compareSimulationScenarios(hub, simOpts)
+          : buildChaosSimulation(hub, simOpts);
+        const output = flags.json
+          ? formatChaosSimulationJson(report)
+          : flags.markdown
+            ? formatChaosSimulationMarkdown(report)
+            : formatChaosSimulationText(report);
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          writeFileSecureNoFollow(outPath, output);
+          const label = flags['all-scenarios'] ? `5 scenarios, worst ${report.worstScenario}` : report.scenario;
+          console.log(`Wrote ${outPath} (Simulate ${report.grade}, ${label})`);
+        } else {
+          process.stdout.write(output);
+        }
+        if (flags.strict && report.grade === 'EXPOSED') process.exitCode = 2;
         break;
       }
 

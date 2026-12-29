@@ -1336,18 +1336,17 @@ test('v2.3.0 forecast: REST /api/forecast uses hub configured monthlyCapUsd when
   );
 });
 
-test('v2.3.0 release: version 2.3.0 everywhere, zero runtime & dev dependencies, README + CHANGELOG updated', () => {
+test('v2.3.0 release: version >= 2.3.0 everywhere, zero runtime & dev dependencies, README + CHANGELOG updated', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const [major, minor] = pkg.version.split('.').map(Number);
   assert.ok(major > 2 || (major === 2 && minor >= 3), `version ${pkg.version} is at least 2.3.0`);
-  assert.equal(pkg.version, '2.3.0');
-  assert.equal(APP_VERSION, '2.3.0');
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.devDependencies ?? {}, {});
   const hub = createHub({ dbPath: ':memory:' });
   try {
     const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    assert.equal(init.result.serverInfo.version, '2.3.0');
+    assert.equal(init.result.serverInfo.version, pkg.version);
   } finally {
     hub.close();
   }

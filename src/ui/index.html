@@ -2252,6 +2252,99 @@
         </div>
       </section>
 
+      <!-- v2.4.0: Routing Chaos & Fallback Resilience card (read-only GET /api/simulate; zero inline handlers / styles / forms / CDNs) -->
+      <style>
+        .v240-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v240-controls select { padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
+        .v240-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; }
+        .v240-grade { display: inline-block; padding: 0.2rem 0.8rem; border-radius: 999px; font-weight: 800; letter-spacing: 0.05em; border: 1px solid var(--border); font-family: var(--font-mono); }
+        .v240-grade.resilient { background: var(--green-soft); color: var(--green); border-color: var(--green-bar); }
+        .v240-grade.degraded { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-bar); }
+        .v240-grade.exposed { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+        .v240-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v240-mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+        .v240-active-row { background: var(--surface-2, rgba(99, 102, 241, 0.08)); }
+      </style>
+      <section class="sheet" id="v240SimulateSection" aria-labelledby="v240SimulateHeading">
+        <div class="sheet-bar">
+          <h2 id="v240SimulateHeading">Routing Chaos &amp; Fallback Resilience</h2>
+          <div class="inline-actions v240-controls">
+            <label class="v080-row" for="v240SimScenario">Scenario
+              <select id="v240SimScenario" data-change-action="v240-sim-scenario">
+                <option value="baseline">Baseline (healthy)</option>
+                <option value="local-down" selected>Local Tier 1 down</option>
+                <option value="local-cold-start">Local cold-start</option>
+                <option value="overflow-quota-hit">Overflow quota hit</option>
+                <option value="budget-cap-enforced">Budget cap enforced</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v240SimFallback">Fallback tier
+              <select id="v240SimFallback" data-change-action="v240-sim-fallback">
+                <option value="overflow" selected>Tier 2 overflow</option>
+                <option value="cloud">Tier 3 cloud</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v240SimSlaMs">SLA threshold
+              <select id="v240SimSlaMs" data-change-action="v240-sim-sla">
+                <option value="5000">5,000 ms</option>
+                <option value="10000">10,000 ms</option>
+                <option value="15000" selected>15,000 ms</option>
+                <option value="30000">30,000 ms</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v240SimProfile">Workload
+              <select id="v240SimProfile" data-change-action="v240-sim-profile">
+                <option value="ledger" selected>Real ledger</option>
+                <option value="balanced">Balanced (synthetic)</option>
+                <option value="bulk-heavy">Bulk-heavy (synthetic)</option>
+                <option value="deep-review">Deep-review (synthetic)</option>
+              </select>
+            </label>
+            <button type="button" class="btn-link" id="v240SimRunBtn" data-action="v240-sim-run">Run Simulation</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Replay your historical ledger (read-only) or synthetic workload profiles across 5 fault scenarios to measure fallback cost spikes, cold-start latency, SLA breaches, and budget-cap resilience. Run from CLI with <code>agentrelay simulate --all-scenarios --strict</code>.
+        </div>
+        <div class="v080-error hidden" id="v240SimError" role="alert"></div>
+        <div class="v240-summary">
+          <span class="v240-grade resilient" id="v240SimGrade" aria-live="polite">&ndash;</span>
+          <span class="v240-pills">
+            <span class="v080-pill ok" id="v240SimMatrixPill">Matrix: &ndash;</span>
+            <span class="v080-pill ok" id="v240SimWorkloadPill">Workload: &ndash;</span>
+          </span>
+        </div>
+        <p class="v080-meta" id="v240SimMeta" aria-live="polite">Loading chaos simulation...</p>
+        <div class="v140-kpis" id="v240SimKpis">
+          <div class="v140-kpi"><span class="v140-kpi-label">Baseline Spend</span><span class="v140-kpi-value" id="v240KpiBaselineSpend">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Simulated Spend</span><span class="v140-kpi-value" id="v240KpiSimSpend">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Spend Delta</span><span class="v140-kpi-value" id="v240KpiDelta">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Sim p95 Latency</span><span class="v140-kpi-value" id="v240KpiP95">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">SLA Breaches</span><span class="v140-kpi-value" id="v240KpiSlaBreaches">&ndash;</span></div>
+          <div class="v140-kpi"><span class="v140-kpi-label">Rerouted Calls</span><span class="v140-kpi-value" id="v240KpiRerouted">&ndash;</span></div>
+        </div>
+        <div class="v070-table-wrap">
+          <table class="v070-table v140-table" id="v240SimMatrixTable">
+            <caption class="v090-sr-only">5-scenario routing chaos resilience matrix comparing spend, latency, SLA breaches, rerouting, and tier mix</caption>
+            <thead>
+              <tr>
+                <th scope="col">Scenario</th>
+                <th scope="col">Grade</th>
+                <th scope="col" class="num">Sim Spend</th>
+                <th scope="col" class="num">Delta USD</th>
+                <th scope="col" class="num">p50 / p95 ms</th>
+                <th scope="col" class="num">SLA Breaches</th>
+                <th scope="col" class="num">Rerouted</th>
+                <th scope="col" class="num">Tier Mix (L/O/C)</th>
+              </tr>
+            </thead>
+            <tbody id="v240SimMatrixRows">
+              <tr><td colspan="8">Loading resilience matrix...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- 1. Leftover usage strip (click any AI to inspect its running tasks & set Plenty / Some / Almost out) -->
       <section class="sheet">
         <div class="sheet-bar">
@@ -7628,6 +7721,250 @@
       });
 
       loadForecast();
+    })();
+  </script>
+  <script id="v240SimulatePanelScript">
+    (() => {
+      const section = document.getElementById('v240SimulateSection');
+      if (!section) return;
+      const $ = (id) => document.getElementById(id);
+      const ALLOWED_SCENARIOS = ['baseline', 'local-down', 'local-cold-start', 'overflow-quota-hit', 'budget-cap-enforced'];
+      const ALLOWED_FALLBACKS = ['overflow', 'cloud'];
+      const ALLOWED_SLAS = ['5000', '10000', '15000', '30000'];
+      const ALLOWED_PROFILES = ['ledger', 'balanced', 'bulk-heavy', 'deep-review'];
+      const GRADES = Object.assign(Object.create(null), {
+        RESILIENT: 'resilient',
+        DEGRADED: 'degraded',
+        EXPOSED: 'exposed',
+      });
+      const PILL_BY_GRADE = Object.assign(Object.create(null), {
+        RESILIENT: 'ok',
+        DEGRADED: 'warning',
+        EXPOSED: 'exceeded',
+      });
+      const SCENARIO_LABELS = Object.assign(Object.create(null), {
+        baseline: 'Baseline (healthy)',
+        'local-down': 'Local Tier 1 down',
+        'local-cold-start': 'Local cold-start',
+        'overflow-quota-hit': 'Overflow quota hit',
+        'budget-cap-enforced': 'Budget cap enforced',
+      });
+      const state = {
+        scenario: 'local-down',
+        fallbackTier: 'overflow',
+        slaMs: '15000',
+        profile: 'ledger',
+      };
+      let seq = 0;
+
+      const fmtUsd = (v) => (Number.isFinite(Number(v)) ? `$${Number(v).toFixed(4)}` : '$0.0000');
+      const fmtDeltaUsd = (v) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return '+$0.0000';
+        return `${n >= 0 ? '+' : '-'}$${Math.abs(n).toFixed(4)}`;
+      };
+      const fmtMs = (v) => (Number.isFinite(Number(v)) ? `${Math.round(Number(v))} ms` : '0 ms');
+      const fmtInt = (v) => (Number.isFinite(Number(v)) ? String(Math.round(Number(v))) : '0');
+      const gradeOf = (v) => {
+        const k = String(v);
+        return Object.hasOwn(GRADES, k) ? k : 'RESILIENT';
+      };
+      const scenarioOf = (v) => {
+        const k = String(v);
+        return Object.hasOwn(SCENARIO_LABELS, k) ? k : 'baseline';
+      };
+
+      function showError(message) {
+        const box = $('v240SimError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function simulateUrl() {
+        const params = new URLSearchParams({
+          scenario: state.scenario,
+          fallbackTier: state.fallbackTier,
+          slaMs: state.slaMs,
+          profile: state.profile,
+          allScenarios: '1',
+        });
+        return `/api/simulate?${params.toString()}`;
+      }
+
+      function renderSimulation(d) {
+        const sel = (d && d.selected) || {};
+        const selGrade = gradeOf(sel.grade);
+        const matrixGrade = gradeOf(d && d.grade);
+        const selScenario = scenarioOf(sel.scenario || state.scenario);
+        const worstScenario = scenarioOf(d && d.worstScenario);
+
+        const badge = $('v240SimGrade');
+        badge.textContent = selGrade;
+        badge.className = `v240-grade ${GRADES[selGrade]}`;
+        badge.setAttribute('title', String(sel.advice || ''));
+
+        const matrixPill = $('v240SimMatrixPill');
+        matrixPill.textContent = `Matrix: ${matrixGrade} (worst: ${SCENARIO_LABELS[worstScenario]})`;
+        matrixPill.className = `v080-pill ${PILL_BY_GRADE[matrixGrade]}`;
+
+        const b = sel.baseline || {};
+        const s = sel.simulated || {};
+        const delta = sel.delta || {};
+        const reqs = fmtInt(b.requests);
+        const profileLabel = ALLOWED_PROFILES.includes(String(d && d.profile)) ? String(d.profile) : 'ledger';
+        const workloadPill = $('v240SimWorkloadPill');
+        workloadPill.textContent = `Workload: ${profileLabel} (${reqs} req)`;
+        workloadPill.className = 'v080-pill ok';
+
+        $('v240KpiBaselineSpend').textContent = fmtUsd(b.totalCostUsd);
+        $('v240KpiSimSpend').textContent = fmtUsd(s.totalCostUsd);
+        const pctStr =
+          delta.costPct === null || delta.costPct === undefined || !Number.isFinite(Number(delta.costPct))
+            ? ''
+            : ` (${Number(delta.costPct) >= 0 ? '+' : ''}${Number(delta.costPct).toFixed(1)}%)`;
+        $('v240KpiDelta').textContent = `${fmtDeltaUsd(delta.costUsd)}${pctStr}`;
+        $('v240KpiP95').textContent = fmtMs(s.p95LatencyMs);
+        $('v240KpiSlaBreaches').textContent = `${fmtInt(s.slaBreachCount)} (${Number.isFinite(Number(s.slaBreachPct)) ? Number(s.slaBreachPct).toFixed(1) : '0.0'}%)`;
+        $('v240KpiRerouted').textContent = `${fmtInt(s.reroutedRequests)} (${Number.isFinite(Number(s.reroutedPct)) ? Number(s.reroutedPct).toFixed(1) : '0.0'}%)`;
+
+        const tbody = $('v240SimMatrixRows');
+        const list = Array.isArray(d && d.scenarios) ? d.scenarios : [];
+        if (list.length) {
+          const rows = list.map((item) => {
+            const sc = scenarioOf(item && item.scenario);
+            const gr = gradeOf(item && item.grade);
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-simulate-scenario', sc);
+            tr.setAttribute('data-simulate-grade', gr);
+            if (sc === selScenario) tr.className = 'v240-active-row';
+
+            const tdName = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.textContent = SCENARIO_LABELS[sc];
+            tdName.appendChild(strong);
+            tr.appendChild(tdName);
+
+            const tdGrade = document.createElement('td');
+            const pill = document.createElement('span');
+            pill.className = `v080-pill ${PILL_BY_GRADE[gr]}`;
+            pill.textContent = gr;
+            tdGrade.appendChild(pill);
+            tr.appendChild(tdGrade);
+
+            const tiers = (item && item.tiers) || {};
+            const lPct = Math.round(Number(tiers.local && tiers.local.pct) || 0);
+            const oPct = Math.round(Number(tiers.overflow && tiers.overflow.pct) || 0);
+            const cPct = Math.round(Number(tiers.cloud && tiers.cloud.pct) || 0);
+
+            const cells = [
+              fmtUsd(item && item.totalCostUsd),
+              fmtDeltaUsd(item && item.deltaCostUsd),
+              `${fmtInt(item && item.p50LatencyMs)} / ${fmtInt(item && item.p95LatencyMs)}`,
+              `${fmtInt(item && item.slaBreachCount)} (${Number.isFinite(Number(item && item.slaBreachPct)) ? Number(item.slaBreachPct).toFixed(1) : '0.0'}%)`,
+              `${fmtInt(item && item.reroutedRequests)} (${Number.isFinite(Number(item && item.reroutedPct)) ? Number(item.reroutedPct).toFixed(1) : '0.0'}%)`,
+              `${lPct}% / ${oPct}% / ${cPct}%`,
+            ];
+            for (const text of cells) {
+              const td = document.createElement('td');
+              td.className = 'num v240-mono';
+              td.textContent = text;
+              tr.appendChild(td);
+            }
+            return tr;
+          });
+          tbody.replaceChildren(...rows);
+        } else {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.setAttribute('colspan', '8');
+          td.textContent = 'No simulation scenarios returned.';
+          tr.appendChild(td);
+          tbody.replaceChildren(tr);
+        }
+
+        const fb = ALLOWED_FALLBACKS.includes(String(d && d.config && d.config.fallbackTier))
+          ? String(d.config.fallbackTier)
+          : state.fallbackTier;
+        const sla = fmtMs(d && d.config && d.config.slaMs);
+        $('v240SimMeta').textContent =
+          `${String(sel.advice || '')} Scenario ${SCENARIO_LABELS[selScenario]} · fallback -> ${fb} · SLA ${sla} · workspace ${String((d && d.workspace) || 'all')}.`;
+      }
+
+      async function loadSimulation() {
+        const mine = ++seq;
+        const url = simulateUrl();
+        $('v240SimMeta').textContent = 'Running routing chaos simulation...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (mine !== seq) return;
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          if (data.format !== 'agentrelay-chaos-matrix') throw new Error('unexpected response');
+          renderSimulation(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            $('v240SimMeta').textContent = 'Unlock the board to run routing chaos simulations.';
+            return;
+          }
+          $('v240SimMeta').textContent = 'Routing chaos simulation unavailable.';
+          showError(`Could not run chaos simulation: ${err.message}`);
+        }
+      }
+
+      function applyControl(action, el) {
+        const v = String(el.value ?? '').trim();
+        if (action === 'v240-sim-scenario') {
+          state.scenario = ALLOWED_SCENARIOS.includes(v) ? v : 'local-down';
+          el.value = state.scenario;
+        } else if (action === 'v240-sim-fallback') {
+          state.fallbackTier = ALLOWED_FALLBACKS.includes(v) ? v : 'overflow';
+          el.value = state.fallbackTier;
+        } else if (action === 'v240-sim-sla') {
+          state.slaMs = ALLOWED_SLAS.includes(v) ? v : '15000';
+          el.value = state.slaMs;
+        } else if (action === 'v240-sim-profile') {
+          state.profile = ALLOWED_PROFILES.includes(v) ? v : 'ledger';
+          el.value = state.profile;
+        } else {
+          return;
+        }
+        loadSimulation();
+      }
+
+      document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'v240-sim-run') loadSimulation();
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target.closest('[data-change-action]');
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (
+          action === 'v240-sim-scenario' ||
+          action === 'v240-sim-fallback' ||
+          action === 'v240-sim-sla' ||
+          action === 'v240-sim-profile'
+        ) {
+          applyControl(action, el);
+        }
+      });
+
+      loadSimulation();
     })();
   </script>
 </body>

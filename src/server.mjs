@@ -22,6 +22,7 @@ import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
+import { buildChaosSimulation, compareSimulationScenarios, parseSimulateQuery } from './simulate.mjs';
 import { buildHubWebhookPreview, parseWebhookPreviewQuery } from './webhook-preview.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -914,6 +915,23 @@ export async function startServer({
           report = buildBudgetForecast(hub, { ...parseForecastQuery(url.searchParams), appVersion: APP_VERSION });
         } catch (err) {
           sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid forecast request' });
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.4.0 — Routing policy chaos & fallback simulator (read-only JSON; auth-gated above; strict query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/simulate') {
+        let report;
+        try {
+          const opts = parseSimulateQuery(url.searchParams);
+          report = opts.allScenarios
+            ? compareSimulationScenarios(hub, { ...opts, appVersion: APP_VERSION })
+            : buildChaosSimulation(hub, { ...opts, appVersion: APP_VERSION });
+        } catch (err) {
+          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid simulate request' });
           return;
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');

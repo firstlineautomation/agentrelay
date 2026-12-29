@@ -2,6 +2,26 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.4.0] — 2026-12-29 — Routing Policy Chaos & Fallback Simulator, 5-Scenario Resilience Matrix, `GET /api/simulate`, and Routing Chaos & Fallback Resilience dashboard card
+
+### Added
+- **Routing Policy Chaos & Fallback Simulator** (`src/simulate.mjs`). Pure, zero-dependency, read-only chaos engine (`computeChaosSimulation()`, `buildChaosSimulation()`, `compareSimulationScenarios()`) that replays either the user's real historical ledger rows (read-only SQLite `PRAGMA query_only = ON`, bounded `<= 250,000` rows, lookback `1..90` days) OR deterministic synthetic workload profiles (`balanced`, `bulk-heavy`, `deep-review`) under 5 configurable fault scenarios:
+  - `baseline` (all tiers healthy)
+  - `local-down` (Tier 1 `lm-studio-local` unreachable → routes to Tier 2 `overflow` or Tier 3 `cloud` per `--fallback-tier`)
+  - `local-cold-start` (Tier 1 VRAM cold-start wake-up + retry overhead on first burst and post-idle gaps)
+  - `overflow-quota-hit` (Tier 2 OpenRouter credits exhausted → spills to Tier 3 `cloud`)
+  - `budget-cap-enforced` (monthly USD cap hard-stop triggers strict local-only downgrade mode)
+  - Computes side-by-side **Baseline vs Simulated** metrics: tier distribution (`local`/`overflow`/`cloud` counts, %, USD spend), total USD spend, delta USD & %, p50/p95 latency ms, SLA breach count & % (exceeding configurable `--sla-ms`, default `15000`), and resilience grade (`RESILIENT` / `DEGRADED` / `EXPOSED`).
+  - `compareSimulationScenarios()` runs all 5 scenarios in one pass and outputs a deterministic **Resilience Matrix** (`--all-scenarios`), with `--text`, `--json`, and `--markdown` renderers.
+  - Hardened with finite numeric bounds (`<= 1e9` USD / `<= 1e12` tokens), secret scrubbing before truncation, null-prototype lookup maps, and `Object.hasOwn(...)`.
+- CLI `agentrelay simulate [--days 30] [--scenario local-down|local-cold-start|overflow-quota-hit|budget-cap-enforced|baseline] [--all-scenarios] [--fallback-tier overflow|cloud] [--monthly-budget <usd>] [--sla-ms <ms>] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <name>] [--text|--json|--markdown] [--out <path>] [--strict]`. Enforces strict flag validation (`flags = Object.create(null)`), rejects blank `--out`, writes files safely via `writeFileSecureNoFollow()` (`O_NOFOLLOW` + `0o600`), exits `2` on `--strict` + `EXPOSED`, and preserves full backwards compatibility for v1.0.0 single-task `agentrelay simulate --type ...`.
+- REST `GET /api/simulate` (read-only JSON behind `isAuthorized(req)` and loopback Host guard, strict query allowlist returning `400` on unknown / duplicate / out-of-bounds params without echoing untrusted input, `nosniff`, `no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `CSP: default-src 'none'; frame-ancestors 'none'`).
+- **Routing Chaos & Fallback Resilience dashboard card** (`#v240SimulateSection`, script `#v240SimulatePanelScript`). Features scenario, fallback-tier, SLA threshold, and workload profile selectors, Run Simulation button, Resilience Grade badge (`RESILIENT`/`DEGRADED`/`EXPOSED`), KPI summary strip, and 5-scenario resilience matrix table built 100% with safe DOM nodes (`document.createElement` + `textContent` + `replaceChildren()`, zero `innerHTML`, zero `<form>`, zero `style=`, zero `on*=`, zero external CDNs).
+- `test/simulate.test.mjs` covering all 5 fault scenarios, synthetic profiles, `PRAGMA query_only = ON` read-only SQLite enforcement, `compareSimulationScenarios()` Resilience Matrix, security hardening (finite bounds, prototype keys, unknown query params, symlink `O_NOFOLLOW` + `0o600`, secret scrubbing before truncation, zero `innerHTML`), CLI, REST, `vm` sandbox, and real headless `google-chrome` dashboard verification.
+
+### Changed
+- Version bumped to **2.4.0** (`package.json`, `APP_VERSION`, MCP `serverInfo.version`). Zero runtime & dev dependencies preserved.
+
 ## [2.3.0] — 2026-12-29 — Budget Burn & Quota Forecast Simulator, Airgapped Dark-Mode Executive SVG HTML Report, Budget Forecast dashboard card
 
 ### Added
