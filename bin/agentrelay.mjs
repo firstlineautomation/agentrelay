@@ -168,6 +168,16 @@ import {
   formatVendorRiskText,
   normalizeVendorRiskOptions,
 } from '../src/vendor-risk.mjs';
+import {
+  buildExecBriefReport,
+  computeExecBrief,
+  formatExecBriefCsv,
+  formatExecBriefHtml,
+  formatExecBriefJson,
+  formatExecBriefMarkdown,
+  formatExecBriefText,
+  normalizeExecBriefOptions,
+} from '../src/exec-brief.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -515,6 +525,10 @@ Usage:
                          [--max-provider-share 10..100] [--max-hhi 1000..10000]
                          [--format text|json|md|csv|html | --text|--json|--csv|--markdown] [--html <path> | --out <path>] [--strict] [--db <path>]
                          (AI FinOps provider-concentration HHI & vendor lock-in risk auditor + formula-safe CSV + airgapped SVG HTML report; --strict exits 2 on CRITICAL_LOCKIN)
+  agentrelay exec-brief [--days 30 | --window 30d] [--since <iso>] [--until <iso>] [--workspace <w>]
+                        [--profile ledger|multi-provider|enterprise-risk|optimized] [--monthly-budget <usd>]
+                        [--format text|json|md|csv|html | --text|--json|--csv|--markdown] [--html <path> | --out <path>] [--strict] [--db <path>]
+                        (unified C-Suite AI FinOps Executive Board Pack synthesizing all 5 FinOps pillars + deduplicated savings + Top-5 action plan + airgapped SVG HTML report; --strict exits 2 on EXECUTIVE_ATTENTION)
   agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
@@ -2118,6 +2132,190 @@ async function main() {
       }
     }
     if (flags.strict && report.summary.grade === 'CRITICAL_LOCKIN') {
+      process.exitCode = 2;
+    }
+    return;
+  }
+
+  // v3.7.0 — Unified C-Suite AI FinOps Executive Board Pack (synthesizes all 5 FinOps engines).
+  // Dispatched BEFORE createHub() so invalid flags, duplicate flags, synthetic profiles, missing
+  // explicit --db / AGENTRELAY_DB, corrupt DBs, and chmod 444 read-only SQLite files never create or write a DB.
+  if (command === 'exec-brief') {
+    const valueFlags = [
+      'days',
+      'window',
+      'since',
+      'until',
+      'workspace',
+      'profile',
+      'monthly-budget',
+      'format',
+      'html',
+      'out',
+      'db',
+    ];
+    const boolFlags = ['text', 'json', 'csv', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) {
+      throw new Error(
+        `Unknown flag(s) for exec-brief (${unknown.length} unrecognized option(s); run "agentrelay --help" for usage)`
+      );
+    }
+    if (positional.length) {
+      throw new Error(
+        `Unexpected positional argument(s) for exec-brief (${positional.length} argument(s); run "agentrelay --help" for usage)`
+      );
+    }
+    if (duplicateFlags.size > 0) {
+      const dupAllowed = [...duplicateFlags].filter((f) => allowed.has(f));
+      if (dupAllowed.length > 0) {
+        throw new Error(
+          `Duplicate flag(s) for exec-brief: ${dupAllowed.map((f) => `--${f}`).join(', ')} may only be given once`
+        );
+      }
+      throw new Error('Duplicate flag(s) are not allowed for exec-brief');
+    }
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+
+    const shortFormats = ['text', 'json', 'csv', 'markdown'].filter((f) => flags[f]);
+    if (shortFormats.length > 1) throw new Error('Choose only one of --text, --json, --csv or --markdown');
+    if (flags.format !== undefined && shortFormats.length > 0) {
+      throw new Error('Specify either --format <fmt> or one of --text/--json/--csv/--markdown, not both');
+    }
+    let resolvedFormat = shortFormats[0] || 'text';
+    if (flags.format !== undefined) {
+      const fNorm = String(flags.format).trim().toLowerCase();
+      if (fNorm === 'md' || fNorm === 'markdown') resolvedFormat = 'markdown';
+      else if (fNorm === 'text' || fNorm === 'json' || fNorm === 'csv' || fNorm === 'html') resolvedFormat = fNorm;
+      else throw new Error('format must be one of: text, json, md, markdown, csv, html');
+    }
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
+      const s = String(rawPath || '').trim();
+      if (allowMemory && s === ':memory:') return ':memory:';
+      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
+        throw new Error(`--${flagName} must be a valid printable file path`);
+      }
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
+        throw new Error(`--${flagName} must not contain path traversal segments (..)`);
+      }
+      const resolved = path.resolve(s);
+      assertNoSymlinkParent(resolved, `--${flagName}`);
+      return resolved;
+    };
+
+    const htmlPath = flags.html !== undefined ? assertSafeOutputPath(flags.html, 'html') : null;
+    const outPath = flags.out !== undefined ? assertSafeOutputPath(flags.out, 'out') : null;
+    const validatedDbFlag =
+      flags.db !== undefined ? assertSafeOutputPath(flags.db, 'db', { allowMemory: true }) : undefined;
+
+    const ebOpts = {
+      days: flags.days,
+      window: flags.window,
+      since: flags.since,
+      until: flags.until,
+      workspace: flags.workspace,
+      profile: flags.profile,
+      monthlyBudgetUsd: flags['monthly-budget'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeExecBriefOptions(ebOpts);
+    const explicitDbFlag = validatedDbFlag !== undefined;
+    const envDbRaw = process.env.AGENTRELAY_DB;
+    const validatedEnvDb =
+      !explicitDbFlag && normalizedOpts.profile === 'ledger' && envDbRaw !== undefined && String(envDbRaw) !== ''
+        ? assertSafeOutputPath(envDbRaw, 'db', { allowMemory: true })
+        : undefined;
+    const candidateDbPath = explicitDbFlag
+      ? validatedDbFlag
+      : validatedEnvDb !== undefined
+        ? validatedEnvDb
+        : resolveDbPathNoCreate(undefined);
+    let hasExistingDb = false;
+    if (normalizedOpts.profile === 'ledger' && candidateDbPath && candidateDbPath !== ':memory:') {
+      const openFlags =
+        fs.constants.O_RDONLY |
+        (fs.constants.O_NOFOLLOW || 0) |
+        (fs.constants.O_NONBLOCK || 0);
+      let fd = -1;
+      try {
+        fd = fs.openSync(candidateDbPath, openFlags);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          if (explicitDbFlag || validatedEnvDb !== undefined) {
+            throw new Error('Database file not found');
+          }
+        } else if (err && err.code === 'ELOOP') {
+          throw new Error('Refusing to open symlink as database file');
+        } else {
+          throw new Error(`Unable to open database file (${err?.code || 'ERR'})`);
+        }
+      }
+      if (fd >= 0) {
+        try {
+          if (!fs.fstatSync(fd).isFile()) {
+            throw new Error('Refusing to open non-regular file as database');
+          }
+          hasExistingDb = true;
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+    }
+
+    let report;
+    if (normalizedOpts.profile !== 'ledger') {
+      report = buildExecBriefReport(null, ebOpts);
+    } else if (hasExistingDb) {
+      report = buildExecBriefReport(candidateDbPath, ebOpts);
+    } else {
+      report = computeExecBrief({ ...ebOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    const renderFormat = (fmt) =>
+      fmt === 'json'
+        ? formatExecBriefJson(report)
+        : fmt === 'csv'
+          ? formatExecBriefCsv(report)
+          : fmt === 'markdown'
+            ? formatExecBriefMarkdown(report)
+            : fmt === 'html'
+              ? formatExecBriefHtml(report)
+              : formatExecBriefText(report);
+
+    if (htmlPath) {
+      const htmlDoc = formatExecBriefHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (shortFormats.length === 0 && flags.format === undefined) {
+        console.log(
+          `Wrote ${htmlPath} (${report.summary.totalRequests} req(s), posture ${report.summary.executivePosture}, maturity ${report.summary.compositeMaturityScore}/100, monthly savings $${report.summary.deduplicatedMonthlyReclaimableUsd.toFixed(2)}/mo, 0 external URLs)`
+        );
+      } else {
+        process.stdout.write(renderFormat(resolvedFormat));
+      }
+    } else {
+      const output = renderFormat(resolvedFormat);
+      if (outPath) {
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (${report.summary.totalRequests} req(s), posture ${report.summary.executivePosture}, maturity ${report.summary.compositeMaturityScore}/100, monthly savings $${report.summary.deduplicatedMonthlyReclaimableUsd.toFixed(2)}/mo)`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.summary.executivePosture === 'EXECUTIVE_ATTENTION') {
       process.exitCode = 2;
     }
     return;

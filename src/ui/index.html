@@ -3161,6 +3161,105 @@
         </div>
       </section>
 
+      <!-- v3.7.0: Unified C-Suite AI FinOps Executive Board Pack card (read-only GET /api/exec-brief; zero inline handlers / styles / forms / CDNs / innerHTML) -->
+      <style>
+        #v370ExecBriefSection { background: #0f172a; color: #f1f5f9; border-color: #23304a; }
+        #v370ExecBriefSection .sheet-bar { border-bottom-color: #23304a; }
+        #v370ExecBriefSection .sheet-helper { background: #162033; color: #94a3b8; border-bottom-color: #23304a; }
+        #v370ExecBriefSection .sheet-helper code { color: #e2e8f0; }
+        #v370ExecBriefSection .btn-link { color: #38bdf8; text-decoration-color: rgba(56, 189, 248, 0.45); }
+        #v370ExecBriefSection .btn-link:hover { color: #7dd3fc; }
+        #v370ExecBriefSection .v080-meta { color: #94a3b8; }
+        #v370ExecBriefSection .v140-kpi { background: #162033; border-color: #23304a; }
+        #v370ExecBriefSection .v140-kpi-label { color: #94a3b8; }
+        #v370ExecBriefSection .v140-kpi-value { color: #f1f5f9; }
+        #v370ExecBriefSection .v070-table th { color: #94a3b8; border-bottom-color: #23304a; background: #162033; }
+        #v370ExecBriefSection .v070-table td { color: #f1f5f9; border-bottom-color: #23304a; }
+        .v370-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        .v370-controls label { color: #cbd5e1; }
+        .v370-controls select, .v370-controls input { padding: 0.3rem 0.5rem; border: 1px solid #334155; border-radius: 4px; background: #162033; color: #f1f5f9; font-family: var(--font-mono); }
+        .v370-controls input[type="number"] { width: 6.25rem; }
+        .v370-summary { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 1.25rem 0; }
+        .v370-posture-badge { display: inline-block; padding: 0.2rem 0.85rem; border-radius: 999px; font-weight: 800; letter-spacing: 0.05em; border: 1px solid currentColor; font-family: var(--font-mono); }
+        .v370-posture-badge.p-ok { color: #34d399; background: rgba(52, 211, 153, 0.16); border-color: #34d399; }
+        .v370-posture-badge.p-info { color: #38bdf8; background: rgba(56, 189, 248, 0.14); border-color: #38bdf8; }
+        .v370-posture-badge.p-warn { color: #fbbf24; background: rgba(251, 191, 36, 0.16); border-color: #fbbf24; }
+        .v370-posture-badge.p-fail { color: #f87171; background: rgba(248, 113, 113, 0.16); border-color: #f87171; }
+        .v370-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+        .v370-body-pad { padding: 0 1.25rem 1.25rem; }
+        .v370-mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+        .v370-kpi-note { display: block; font-size: 0.75rem; color: #94a3b8; font-family: var(--font-mono); margin-top: 0.15rem; }
+        .v370-subhead { margin: 1rem 0 0.4rem; font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; }
+        .v370-sub { display: block; font-size: 0.75rem; color: #94a3b8; margin-top: 0.15rem; }
+        .v370-action-list { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.45rem; }
+        .v370-action-list li { background: #162033; border: 1px solid #23304a; border-radius: 6px; padding: 0.55rem 0.75rem; font-size: var(--text-sm); }
+      </style>
+      <section class="sheet" id="v370ExecBriefSection" aria-labelledby="v370ExecBriefHeading">
+        <div class="sheet-bar">
+          <h2 id="v370ExecBriefHeading">C-Suite AI FinOps Executive Board Pack</h2>
+          <div class="inline-actions v370-controls">
+            <label class="v080-row" for="v370EbProfile">Profile
+              <select id="v370EbProfile" data-change-action="v370-eb-profile">
+                <option value="ledger" selected>Live Ledger</option>
+                <option value="multi-provider">Multi-Provider</option>
+                <option value="enterprise-risk">Enterprise Risk</option>
+                <option value="optimized">Optimized</option>
+              </select>
+            </label>
+            <label class="v080-row" for="v370EbBudget">Monthly Cap $
+              <input id="v370EbBudget" type="number" min="1" max="10000000" step="10" placeholder="auto" data-change-action="v370-eb-budget" />
+            </label>
+            <button type="button" class="btn-link" id="v370EbRunBtn" data-action="v370-eb-run">Generate Board Pack</button>
+          </div>
+        </div>
+        <div class="sheet-helper">
+          Unified 5-pillar C-Suite AI FinOps Executive Board Pack synthesizing Chargeback, Pricing-Shock Resilience, Prompt-Cache Efficiency, SLO &amp; Pareto Frontier, and Vendor Lock-In (HHI) from one read-only snapshot with conservatively deduplicated BigInt savings &amp; Top-5 Action Plan. Export via <code>agentrelay exec-brief --format md</code> or airgapped SVG pack via <code>--html board-pack.html</code>.
+        </div>
+        <div class="v080-error hidden" id="v370EbError" role="alert"></div>
+        <div class="v370-summary">
+          <span class="v370-posture-badge p-ok" id="v370EbPostureBadge" aria-live="polite">CHECKING</span>
+          <span class="v370-pills">
+            <span class="v080-pill ok" id="v370EbScorePill">Maturity: &ndash;</span>
+            <span class="v080-pill ok" id="v370EbSavingsPill">Reclaimable: &ndash;</span>
+            <span class="v080-pill ok" id="v370EbCritPill">Critical Pillars: &ndash;</span>
+            <span class="v080-pill ok" id="v370EbReconPill">Math: &ndash;</span>
+          </span>
+        </div>
+        <div class="v370-body-pad">
+          <p class="v080-meta" id="v370EbMeta" aria-live="polite">Synthesizing 5-pillar C-Suite AI FinOps Executive Board Pack...</p>
+          <div class="v140-kpis" id="v370EbKpis">
+            <div class="v140-kpi"><span class="v140-kpi-label">Composite Maturity</span><span class="v140-kpi-value" id="v370KpiMaturity">&ndash;</span><span class="v370-kpi-note" id="v370KpiMaturityNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Monthly Run-Rate</span><span class="v140-kpi-value" id="v370KpiRunRate">&ndash;</span><span class="v370-kpi-note" id="v370KpiRunRateNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Deduplicated Savings</span><span class="v140-kpi-value" id="v370KpiSavings">&ndash;</span><span class="v370-kpi-note" id="v370KpiSavingsNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Worst-Case Shock</span><span class="v140-kpi-value" id="v370KpiShock">&ndash;</span><span class="v370-kpi-note" id="v370KpiShockNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Cache Hit / SLO p95</span><span class="v140-kpi-value" id="v370KpiCacheSlo">&ndash;</span><span class="v370-kpi-note" id="v370KpiCacheSloNote">&ndash;</span></div>
+            <div class="v140-kpi"><span class="v140-kpi-label">Vendor HHI / ZDR</span><span class="v140-kpi-value" id="v370KpiVendor">&ndash;</span><span class="v370-kpi-note" id="v370KpiVendorNote">&ndash;</span></div>
+          </div>
+          <h3 class="v370-subhead">5-Pillar AI FinOps Scorecard</h3>
+          <div class="v070-table-wrap">
+            <table class="v070-table v140-table" id="v370EbTable">
+              <caption class="v090-sr-only">5-pillar AI FinOps scorecard showing Chargeback, Pricing-Shock Resilience, Prompt-Cache Efficiency, SLO and Pareto Frontier, and Vendor Lock-In HHI</caption>
+              <thead>
+                <tr>
+                  <th scope="col">FinOps Pillar</th>
+                  <th scope="col">Grade / Status</th>
+                  <th scope="col" class="num">Score</th>
+                  <th scope="col">Headline Metric</th>
+                  <th scope="col">Executive Detail</th>
+                </tr>
+              </thead>
+              <tbody id="v370EbRows">
+                <tr><td colspan="5">Synthesizing 5-pillar executive board pack...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3 class="v370-subhead">Top-5 Prioritized Executive Action Plan</h3>
+          <ol class="v370-action-list" id="v370EbActions">
+            <li>Waiting for executive board pack synthesis...</li>
+          </ol>
+        </div>
+      </section>
+
       <!-- v3.6.0: Deterministic AI FinOps Provider-Concentration (HHI) & Vendor Lock-In Risk Auditor card (read-only GET /api/vendor-risk; zero inline handlers / styles / forms / CDNs / innerHTML) -->
       <style>
         #v360VendorRiskSection { background: #0f172a; color: #f1f5f9; border-color: #23304a; }
@@ -12705,6 +12804,408 @@
       });
 
       loadVendorRisk();
+    })();
+  </script>
+
+  <!-- v3.7.0 — Unified C-Suite AI FinOps Executive Board Pack panel script (read-only GET /api/exec-brief; zero innerHTML, zero inline handlers/styles, server-injected CSP nonce) -->
+  <script id="v370ExecBriefPanelScript">
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const section = $('v370ExecBriefSection');
+      if (!section) return;
+
+      const ALLOWED_PROFILES = Object.assign(Object.create(null), {
+        ledger: 'ledger',
+        'multi-provider': 'multi-provider',
+        'enterprise-risk': 'enterprise-risk',
+        optimized: 'optimized',
+      });
+      const POSTURE_META = Object.assign(Object.create(null), {
+        BOARD_READY: { label: 'BOARD_READY', cls: 'p-ok' },
+        ACTION_RECOMMENDED: { label: 'ACTION_RECOMMENDED', cls: 'p-warn' },
+        EXECUTIVE_ATTENTION: { label: 'EXECUTIVE_ATTENTION', cls: 'p-fail' },
+      });
+      const GRADE_PILL = Object.assign(Object.create(null), {
+        OPTIMAL: 'ok',
+        HEALTHY: 'ok',
+        RESILIENT: 'ok',
+        DIVERSIFIED: 'ok',
+        MODERATE: 'ok',
+        WATCH: 'warning',
+        ELEVATED: 'warning',
+        DRIFTING: 'warning',
+        AT_RISK: 'warning',
+        CONCENTRATED: 'warning',
+        OVER_EXPOSED: 'exceeded',
+        VULNERABLE: 'exceeded',
+        WASTEFUL: 'exceeded',
+        BREACHED: 'exceeded',
+        CRITICAL_LOCKIN: 'exceeded',
+      });
+      const PRIO_META = Object.assign(Object.create(null), {
+        LOW: { label: 'LOW', pill: 'ok' },
+        MEDIUM: { label: 'MEDIUM', pill: 'ok' },
+        HIGH: { label: 'HIGH', pill: 'warning' },
+        CRITICAL: { label: 'CRITICAL', pill: 'exceeded' },
+      });
+
+      const state = {
+        profile: 'ledger',
+        monthlyBudgetUsd: '',
+      };
+      let seq = 0;
+
+      const parseNum = (v) => {
+        if (v === null || v === undefined || v === '' || typeof v === 'boolean') return NaN;
+        return Number(v);
+      };
+      const clampNum = (v, min, max, fallback = 0) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+      };
+      const fmtInt = (v) => {
+        const n = parseNum(v);
+        return Number.isFinite(n) ? String(Math.max(0, Math.min(9007199254740991, Math.round(n)))) : '0';
+      };
+      const MAX_USD = 2500000000000000;
+      const fmtUsd = (v) => {
+        const n = clampNum(v, -MAX_USD, MAX_USD, 0);
+        return `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
+      };
+      const fmtPct = (v, dp = 1) => `${clampNum(v, 0, 100, 0).toFixed(dp)}%`;
+      const fmtPctWide = (v, dp = 1) => `${clampNum(v, 0, 9999, 0).toFixed(dp)}%`;
+      const fmtHhi = (v) => String(Math.round(clampNum(v, 0, 10000, 0)));
+      const fmtMs = (v) => `${Math.round(clampNum(v, 0, 600000, 0))}ms`;
+
+      const postureOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(POSTURE_META, k) ? POSTURE_META[k] : POSTURE_META.BOARD_READY;
+      };
+      const gradePillOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(GRADE_PILL, k) ? GRADE_PILL[k] : 'ok';
+      };
+      const prioOf = (v) => {
+        const k = String(v ?? '').toUpperCase();
+        return Object.hasOwn(PRIO_META, k) ? PRIO_META[k] : PRIO_META.LOW;
+      };
+
+      function showError(message) {
+        const box = $('v370EbError');
+        box.textContent = message || '';
+        box.classList.toggle('hidden', !message);
+      }
+
+      function execBriefUrl() {
+        const params = new URLSearchParams({ profile: state.profile });
+        if (state.monthlyBudgetUsd !== '') {
+          params.set('monthlyBudgetUsd', String(state.monthlyBudgetUsd));
+        }
+        return `/api/exec-brief?${params.toString()}`;
+      }
+
+      function renderExecBrief(report) {
+        const s = (report && typeof report.summary === 'object' && report.summary) || {};
+        const p = (report && typeof report.pillars === 'object' && report.pillars) || {};
+        const cb = (p.chargeback && typeof p.chargeback === 'object' && p.chargeback) || {};
+        const ps = (p.pricingShock && typeof p.pricingShock === 'object' && p.pricingShock) || {};
+        const ca = (p.cacheAudit && typeof p.cacheAudit === 'object' && p.cacheAudit) || {};
+        const sl = (p.slo && typeof p.slo === 'object' && p.slo) || {};
+        const vr = (p.vendorRisk && typeof p.vendorRisk === 'object' && p.vendorRisk) || {};
+
+        const pm = postureOf(s.executivePosture);
+        const score = Math.round(clampNum(s.compositeMaturityScore, 0, 100, 0));
+        const critCount = Math.round(clampNum(s.criticalPillars, 0, 5, 0));
+        const reconOk = Boolean(s.reconciliationOk);
+        const profKey = String(report && report.profile).toLowerCase();
+        const safeProfile = Object.hasOwn(ALLOWED_PROFILES, profKey) ? ALLOWED_PROFILES[profKey] : state.profile;
+
+        const badge = $('v370EbPostureBadge');
+        badge.textContent = pm.label;
+        badge.className = `v370-posture-badge ${pm.cls}`;
+
+        const scorePill = $('v370EbScorePill');
+        scorePill.textContent = `Maturity: ${score}/100`;
+        scorePill.className = `v080-pill ${score < 55 ? 'exceeded' : score < 80 ? 'warning' : 'ok'}`;
+
+        const savPill = $('v370EbSavingsPill');
+        savPill.textContent = `Reclaimable: ${fmtUsd(s.deduplicatedMonthlyReclaimableUsd)}/mo`;
+        savPill.className = `v080-pill ${clampNum(s.monthlyReclaimableSharePct, 0, 100, 0) >= 35 ? 'warning' : 'ok'}`;
+
+        const critPill = $('v370EbCritPill');
+        critPill.textContent = `Critical Pillars: ${critCount}/5`;
+        critPill.className = `v080-pill ${critCount >= 2 ? 'exceeded' : critCount === 1 ? 'warning' : 'ok'}`;
+
+        const recPill = $('v370EbReconPill');
+        recPill.textContent = reconOk ? 'Math: Penny Exact' : 'Math: Mismatch';
+        recPill.className = `v080-pill ${reconOk ? 'ok' : 'exceeded'}`;
+
+        $('v370KpiMaturity').textContent = `${score}/100`;
+        $('v370KpiMaturityNote').textContent = `${fmtInt(s.healthyPillars)} ok · ${fmtInt(s.warningPillars)} warn · ${critCount} crit`;
+        $('v370KpiRunRate').textContent = `${fmtUsd(s.projectedMonthlySpendUsd)}/mo`;
+        $('v370KpiRunRateNote').textContent = `${fmtPctWide(s.budgetUtilizationPct, 1)} of ${fmtUsd(s.monthlyBudgetUsd)} cap`;
+        $('v370KpiSavings').textContent = `${fmtUsd(s.deduplicatedMonthlyReclaimableUsd)}/mo`;
+        $('v370KpiSavingsNote').textContent = `${fmtUsd(s.annualizedReclaimableUsd)}/yr · opt ${fmtUsd(s.projectedMonthlyOptimizedUsd)}/mo`;
+        $('v370KpiShock').textContent = `+${fmtUsd(ps.worstCaseMonthlyDeltaUsd)}/mo`;
+        $('v370KpiShockNote').textContent = `${String(ps.resilienceGrade || 'RESILIENT').slice(0, 20)} · risk ${Math.round(clampNum(ps.riskScore, 0, 100, 0))}/100`;
+        $('v370KpiCacheSlo').textContent = `${fmtPct(ca.effectiveCacheHitRatePct, 0)} / ${fmtMs(sl.p95LatencyMs)}`;
+        $('v370KpiCacheSloNote').textContent = `SLO ${fmtPct(sl.successRatePct, 1)} ok · ${fmtInt(sl.dominatedModelCount)} dom`;
+        $('v370KpiVendor').textContent = `${fmtHhi(vr.providerSpendHhi)} / ${fmtPct(vr.zdrCoveragePct, 0)}`;
+        $('v370KpiVendorNote').textContent = `${String(vr.lockInGrade || 'DIVERSIFIED').slice(0, 20)} · local ${fmtPct(vr.localIndependencePct, 0)}`;
+
+        const rowsData = [
+          {
+            id: 'chargeback',
+            name: 'Chargeback & Spend',
+            grade: String(cb.grade || 'OPTIMAL').slice(0, 24),
+            score: Math.round(clampNum(cb.score, 0, 100, 0)),
+            headline: `${fmtUsd(cb.totalSpendUsd)} (${fmtUsd(cb.projectedMonthlySpendUsd)}/mo)`,
+            detail: `Top WS "${String(cb.topWorkspace || 'none').slice(0, 32)}" (${fmtPct(cb.topWorkspaceSharePct, 1)}) · Offload ${fmtPct(cb.offloadRatePct, 1)}`,
+          },
+          {
+            id: 'pricing-shock',
+            name: 'Pricing-Shock Resilience',
+            grade: String(ps.resilienceGrade || ps.grade || 'RESILIENT').slice(0, 24),
+            score: Math.round(clampNum(ps.score, 0, 100, 0)),
+            headline: `+${fmtUsd(ps.worstCaseMonthlyDeltaUsd)}/mo worst shock`,
+            detail: `${String(ps.worstCaseLabel || 'None').slice(0, 48)} · Risk ${Math.round(clampNum(ps.riskScore, 0, 100, 0))}/100 · ${fmtInt(ps.breachingScenarioCount)} breach(es)`,
+          },
+          {
+            id: 'cache-audit',
+            name: 'Prompt-Cache Efficiency',
+            grade: String(ca.efficiencyGrade || ca.grade || 'OPTIMAL').slice(0, 24),
+            score: Math.round(clampNum(ca.efficiencyScore ?? ca.score, 0, 100, 0)),
+            headline: `${fmtPct(ca.effectiveCacheHitRatePct, 1)} hit · ${fmtUsd(ca.projectedMonthlyWasteUsd)}/mo waste`,
+            detail: `Target ${fmtPct(ca.targetHitRatePct, 0)} · ${fmtInt(ca.bloatRequestCount)} bloated reqs`,
+          },
+          {
+            id: 'slo',
+            name: 'SLO & Pareto Frontier',
+            grade: String(sl.sloStatus || sl.grade || 'HEALTHY').slice(0, 24),
+            score: Math.round(clampNum(sl.sloScore ?? sl.score, 0, 100, 0)),
+            headline: `p95 ${fmtMs(sl.p95LatencyMs)} · ${fmtPct(sl.successRatePct, 1)} ok`,
+            detail: `Frontier reclaim ${fmtUsd(sl.projectedMonthlyReclaimableUsd)}/mo · ${fmtInt(sl.dominatedModelCount)} dominated`,
+          },
+          {
+            id: 'vendor-risk',
+            name: 'Vendor Lock-In & HHI',
+            grade: String(vr.lockInGrade || vr.grade || 'DIVERSIFIED').slice(0, 24),
+            score: Math.round(clampNum(vr.score, 0, 100, 0)),
+            headline: `HHI ${fmtHhi(vr.providerSpendHhi)} · Top ${String(vr.topProvider || 'none').slice(0, 24)}`,
+            detail: `Local ${fmtPct(vr.localIndependencePct, 1)} · ZDR ${fmtPct(vr.zdrCoveragePct, 1)} · Risk ${Math.round(clampNum(vr.lockInRiskScore, 0, 100, 0))}/100`,
+          },
+        ];
+
+        const tbody = $('v370EbRows');
+        const trs = rowsData.map((row) => {
+          const tr = document.createElement('tr');
+          tr.setAttribute('data-eb-pillar', row.id);
+
+          const tdName = document.createElement('td');
+          const strong = document.createElement('strong');
+          strong.textContent = row.name;
+          tdName.appendChild(strong);
+          tr.appendChild(tdName);
+
+          const tdGrade = document.createElement('td');
+          const pill = document.createElement('span');
+          pill.className = `v080-pill ${gradePillOf(row.grade)}`;
+          pill.textContent = row.grade;
+          tdGrade.appendChild(pill);
+          tr.appendChild(tdGrade);
+
+          const tdScore = document.createElement('td');
+          tdScore.className = 'num v370-mono';
+          const scStrong = document.createElement('strong');
+          scStrong.textContent = `${row.score}/100`;
+          tdScore.appendChild(scStrong);
+          tr.appendChild(tdScore);
+
+          const tdHead = document.createElement('td');
+          tdHead.className = 'v370-mono';
+          tdHead.textContent = row.headline;
+          tr.appendChild(tdHead);
+
+          const tdDet = document.createElement('td');
+          tdDet.textContent = row.detail;
+          tr.appendChild(tdDet);
+
+          return tr;
+        });
+        tbody.replaceChildren(...trs);
+
+        const actionsRaw = Array.isArray(report && report.actionPlan)
+          ? report.actionPlan.filter((a) => a && typeof a === 'object' && !Array.isArray(a)).slice(0, 5)
+          : [];
+        const actOl = $('v370EbActions');
+        if (actionsRaw.length) {
+          const lis = actionsRaw.map((a, idx) => {
+            const pmItem = prioOf(a.priority);
+            const li = document.createElement('li');
+            const pill = document.createElement('span');
+            pill.className = `v080-pill ${pmItem.pill}`;
+            pill.textContent = `#${fmtInt(a.rank || idx + 1)} ${pmItem.label}`;
+            li.appendChild(pill);
+            li.appendChild(document.createTextNode(' '));
+            const pillarTag = document.createElement('span');
+            pillarTag.className = 'v080-pill ok';
+            pillarTag.textContent = String(a.pillar || 'governance').slice(0, 20);
+            li.appendChild(pillarTag);
+            li.appendChild(document.createTextNode(' '));
+            const title = document.createElement('strong');
+            title.textContent = String(a.title || '').slice(0, 180);
+            li.appendChild(title);
+            const sub = document.createElement('span');
+            sub.className = 'v370-sub';
+            const impactCents = Math.round(clampNum(a.estimatedMonthlyImpactCents, 0, 9007199254740991, 0));
+            const impactTxt = impactCents > 0 ? ` · Est. ${fmtUsd(a.estimatedMonthlyImpactUsd)}/mo` : '';
+            sub.textContent = `Owner: ${String(a.owner || 'FinOps').slice(0, 40)}${impactTxt} — ${String(a.action || '').slice(0, 260)}`;
+            li.appendChild(sub);
+            return li;
+          });
+          actOl.replaceChildren(...lis);
+        } else {
+          const li = document.createElement('li');
+          li.textContent = 'No immediate FinOps remediation actions required.';
+          actOl.replaceChildren(li);
+        }
+
+        $('v370EbMeta').textContent =
+          `Profile ${safeProfile} · ${fmtInt(s.totalRequests)} req(s) · Posture ${pm.label} (Maturity ${score}/100) · Run-Rate ${fmtUsd(s.projectedMonthlySpendUsd)}/mo · Deduplicated Savings ${fmtUsd(s.deduplicatedMonthlyReclaimableUsd)}/mo (${fmtUsd(s.annualizedReclaimableUsd)}/yr).`;
+      }
+
+      function clearLockedState() {
+        const badge = $('v370EbPostureBadge');
+        if (badge) {
+          badge.textContent = 'LOCKED';
+          badge.className = 'v370-posture-badge p-info';
+        }
+        const scorePill = $('v370EbScorePill');
+        if (scorePill) {
+          scorePill.textContent = 'Maturity: —';
+          scorePill.className = 'v080-pill ok';
+        }
+        const savPill = $('v370EbSavingsPill');
+        if (savPill) {
+          savPill.textContent = 'Reclaimable: —';
+          savPill.className = 'v080-pill ok';
+        }
+        const critPill = $('v370EbCritPill');
+        if (critPill) {
+          critPill.textContent = 'Critical Pillars: —';
+          critPill.className = 'v080-pill ok';
+        }
+        const recPill = $('v370EbReconPill');
+        if (recPill) {
+          recPill.textContent = 'Math: —';
+          recPill.className = 'v080-pill ok';
+        }
+        for (const id of [
+          'v370KpiMaturity',
+          'v370KpiMaturityNote',
+          'v370KpiRunRate',
+          'v370KpiRunRateNote',
+          'v370KpiSavings',
+          'v370KpiSavingsNote',
+          'v370KpiShock',
+          'v370KpiShockNote',
+          'v370KpiCacheSlo',
+          'v370KpiCacheSloNote',
+          'v370KpiVendor',
+          'v370KpiVendorNote',
+        ]) {
+          const el = $(id);
+          if (el) el.textContent = '—';
+        }
+        const tbody = $('v370EbRows');
+        if (tbody) tbody.replaceChildren();
+        const actOl = $('v370EbActions');
+        if (actOl) actOl.replaceChildren();
+        delete section.dataset.loaded;
+      }
+
+      async function loadExecBrief() {
+        const mine = ++seq;
+        const url = execBriefUrl();
+        $('v370EbMeta').textContent = 'Synthesizing 5-pillar C-Suite AI FinOps Executive Board Pack...';
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          const text = await res.text();
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = {};
+          }
+          if (!data || typeof data !== 'object') data = {};
+          if (mine !== seq) return;
+          if (!res.ok) {
+            const err = new Error(data.error || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+          }
+          if (data.format !== 'agentrelay-exec-brief') throw new Error('unexpected response');
+          renderExecBrief(data);
+          section.dataset.loaded = url;
+          showError('');
+        } catch (err) {
+          if (mine !== seq) return;
+          if (err.status === 401) {
+            clearLockedState();
+            showError('');
+            $('v370EbMeta').textContent = 'Unlock the board to generate the C-Suite AI FinOps Executive Board Pack.';
+            return;
+          }
+          $('v370EbMeta').textContent = 'C-Suite AI FinOps Executive Board Pack unavailable.';
+          showError(`Could not generate executive board pack: ${err.message}`);
+        }
+      }
+
+      function applyBudgetInput(el) {
+        const raw = String(el.value ?? '').trim();
+        if (!raw) {
+          state.monthlyBudgetUsd = '';
+          el.value = '';
+          return;
+        }
+        const clamped = Math.round(clampNum(raw, 0.01, 10000000, 10) * 100) / 100;
+        state.monthlyBudgetUsd = clamped;
+        el.value = String(clamped);
+      }
+
+      function applyControl(action, el) {
+        const v = String(el.value ?? '').trim();
+        if (action === 'v370-eb-profile') {
+          state.profile = Object.hasOwn(ALLOWED_PROFILES, v) ? ALLOWED_PROFILES[v] : 'ledger';
+          el.value = state.profile;
+        } else if (action === 'v370-eb-budget') {
+          applyBudgetInput(el);
+        } else {
+          return;
+        }
+        loadExecBrief();
+      }
+
+      document.addEventListener('click', (event) => {
+        const el = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-action]') : null;
+        if (!el || !section.contains(el)) return;
+        if (el.dataset.action === 'v370-eb-run') {
+          const bEl = $('v370EbBudget');
+          if (bEl) applyBudgetInput(bEl);
+          loadExecBrief();
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const el = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-change-action]') : null;
+        if (!el || !section.contains(el)) return;
+        const action = el.dataset.changeAction;
+        if (action === 'v370-eb-profile' || action === 'v370-eb-budget') {
+          applyControl(action, el);
+        }
+      });
+
+      loadExecBrief();
     })();
   </script>
 </body>
