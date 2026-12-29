@@ -33,6 +33,7 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { scrubSecrets } from './audit.mjs';
+import { sanitizeUrl } from './hub.mjs';
 import { defangUrls, escHtml } from './report-html.mjs';
 import { DEFAULT_BUDGET } from './router.mjs';
 
@@ -143,8 +144,63 @@ const stripAnsiAndNonWsControl = (s) =>
 
 const stripAnsiAndControl = (s) => stripAnsiAndNonWsControl(s).replace(CONTROL_CHARS_GLOBAL_RE, '');
 
+const EMBEDDED_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const MALFORMED_URL_USERINFO_RE = /^([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/i;
+
+/**
+ * Redacts credentials (`user:pass@` and secret query params via `sanitizeUrl`) inside all
+ * embedded URL tokens across any scheme (`http(s)://`, `postgres://`, `redis://`, `mongodb+srv://`, `wss://`, etc.).
+ * Leaves clean credential-free URLs byte-for-byte unchanged.
+ */
+export function scrubUrlCredentials(str, counter = { count: 0 }) {
+  return String(str ?? '').replace(EMBEDDED_URL_RE, (token) => {
+    let parsedOk = false;
+    try {
+      new URL(token);
+      parsedOk = true;
+    } catch {
+      parsedOk = false;
+    }
+    if (parsedOk) {
+      const c1 = { count: 0 };
+      const cleaned = sanitizeUrl(token, c1);
+      if (c1.count > 0) {
+        counter.count += c1.count;
+        return cleaned;
+      }
+      return token;
+    }
+    const m = token.match(/^(.*?)([,.;:)]+)$/);
+    if (m && m[1]) {
+      let coreParsedOk = false;
+      try {
+        new URL(m[1]);
+        coreParsedOk = true;
+      } catch {
+        coreParsedOk = false;
+      }
+      if (coreParsedOk) {
+        const c2 = { count: 0 };
+        const cleaned = sanitizeUrl(m[1], c2);
+        if (c2.count > 0) {
+          counter.count += c2.count;
+          return cleaned + m[2];
+        }
+        return token;
+      }
+    }
+    if (MALFORMED_URL_USERINFO_RE.test(token)) {
+      counter.count += 1;
+      return token.replace(MALFORMED_URL_USERINFO_RE, '$1');
+    }
+    return token;
+  });
+}
+
 export const cleanSecretSafe = (s) =>
-  scrubSecrets(stripAnsiAndControl(scrubSecrets(stripAnsiAndNonWsControl(s))));
+  scrubUrlCredentials(
+    scrubSecrets(stripAnsiAndControl(scrubUrlCredentials(scrubSecrets(stripAnsiAndNonWsControl(s)))))
+  );
 
 const sanitizeLabel = (s, maxLen = ANOMALIES_MAX_WORKSPACE_LENGTH, fallback = 'default') => {
   // Scrub secrets -> strip ANSI/control chars -> re-scrub secrets BEFORE truncation

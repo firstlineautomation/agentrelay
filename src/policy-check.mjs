@@ -29,11 +29,12 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { cleanSecretSafe } from './anomalies.mjs';
+import { cleanSecretSafe, scrubUrlCredentials } from './anomalies.mjs';
 import { detectSecretKind, isLoopbackHost } from './audit.mjs';
-import { isSecretKey, sanitizeUrl } from './hub.mjs';
+import { isSecretKey } from './hub.mjs';
 import { DEFAULT_PRIVACY_POLICY } from './providers.mjs';
 import { defangUrls, escHtml } from './report-html.mjs';
 import { DEFAULT_BUDGET, DEFAULT_ROUTING_RULES } from './router.mjs';
@@ -108,11 +109,39 @@ const isBlank = (v) => v === undefined || v === null || v === '';
 const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+const DECIMAL_NUM_RE = /^\s*-?\d+(?:\.\d+)?\s*$/;
+// eslint-disable-next-line no-control-regex
+const RAW_HOST_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const HOST_BAD_DELIM_RE = /[\s/?#@]/;
+const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const MAX_RENDERED_RULES = 50;
+
 const finiteOrNull = (v) => {
-  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && DECIMAL_NUM_RE.test(v)) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 };
+
+/**
+ * Strictly validates that `raw` is a bare hostname or IP literal (IPv4 / IPv6 / bracketed IPv6),
+ * rejecting URLs, embedded credentials, ports, paths, spaces, and control/ANSI/NUL characters.
+ */
+export function isValidPolicyHost(raw) {
+  if (typeof raw !== 'string') return false;
+  if (RAW_HOST_CTRL_RE.test(raw)) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 253) return false;
+  if (HOST_BAD_DELIM_RE.test(trimmed) || trimmed.includes('://')) return false;
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return net.isIPv6(trimmed.slice(1, -1));
+  }
+  if (net.isIP(trimmed) !== 0) return true;
+  if (trimmed.includes(':')) return false;
+  return HOSTNAME_RE.test(trimmed);
+}
 
 const finiteNum = (v) => {
   const n = Number(v);
@@ -143,10 +172,12 @@ function stripAnsiAndCtrl(s) {
  * Re-scrubs after stripping control/delimiter characters so deletion can never assemble a secret.
  */
 export function sanitizePolicyText(value, maxLen = MAX_LABEL_LEN, fallback = '') {
-  const cleaned = cleanSecretSafe(
-    cleanSecretSafe(String(value ?? '').trim())
-      .replace(/[\r\n\t]+/g, ' ')
-      .trim()
+  const cleaned = scrubUrlCredentials(
+    cleanSecretSafe(
+      scrubUrlCredentials(cleanSecretSafe(String(value ?? '').trim()))
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+    )
   )
     .slice(0, maxLen)
     .trim();
@@ -251,11 +282,11 @@ export function assertNoPrototypePollution(value, depth = 0, counter = { nodes: 
   if (depth > POLICY_CHECK_MAX_DEPTH) {
     throw badRequest(`policy config exceeds maximum nesting depth of ${POLICY_CHECK_MAX_DEPTH}`);
   }
-  if (value === null || value === undefined || typeof value !== 'object') return;
   counter.nodes += 1;
   if (counter.nodes > POLICY_CHECK_MAX_SCAN_NODES) {
     throw badRequest(`policy config exceeds maximum node limit of ${POLICY_CHECK_MAX_SCAN_NODES}`);
   }
+  if (value === null || value === undefined || typeof value !== 'object') return;
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
       assertNoPrototypePollution(value[i], depth + 1, counter);
@@ -317,7 +348,7 @@ export function loadPolicyConfigFile(filePath) {
     throw badRequest('config path must be a valid file path');
   }
   const resolved = path.resolve(filePath.trim());
-  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd;
   try {
     fd = fs.openSync(resolved, openFlags);
@@ -473,28 +504,29 @@ function detectSecretInRawString(raw) {
   const directKind = detectSecretKind(raw) || detectSecretKind(stripped);
   if (directKind) return directKind;
 
+  // Check embedded credential-bearing URLs across all schemes (postgres://, redis://, mongodb+srv://, wss://, http(s)://, etc.)
+  const urlCounter = { count: 0 };
+  scrubUrlCredentials(stripped, urlCounter);
+  if (urlCounter.count > 0) return 'credential-url';
+
   // Compare cleanSecretSafe(raw) against stripped (ANSI/control removed, no redaction):
   // If cleanSecretSafe altered any substring, a secret pattern was matched & redacted.
   const scrubbed = cleanSecretSafe(raw);
   if (scrubbed !== stripped) return 'embedded-secret';
 
-  // Also check credential-bearing HTTP(S) URLs (user:pass@host or ?api_key=...)
-  if (/^https?:\/\//i.test(stripped.trim())) {
-    const counter = { count: 0 };
-    sanitizeUrl(stripped.trim(), counter);
-    if (counter.count > 0) return 'credential-url';
-  }
   return null;
 }
 
 /**
  * Recursively scan every string value and object key in `rawInput` for embedded secrets.
- * Returns sanitized `{ path, kind }[]` — NEVER returns any raw secret characters.
+ * Returns sanitized `{ totalDetected, findings, scanLimitExceeded }` — NEVER returns any raw secret characters.
+ * Fails closed (`scanLimitExceeded: true` + recorded finding) if depth or node budget is exceeded.
  */
 export function scanPolicyForSecrets(rawInput) {
   const findings = [];
   const seen = new Set();
   const counter = { nodes: 0 };
+  let scanLimitExceeded = false;
 
   const record = (rawPath, kind) => {
     const safePath = sanitizePolicyText(rawPath || '$', MAX_LABEL_LEN, '$');
@@ -507,51 +539,56 @@ export function scanPolicyForSecrets(rawInput) {
     }
   };
 
-  const walk = (node, loc, depth) => {
-    if (depth > POLICY_CHECK_MAX_DEPTH) return;
+  const walk = (node, loc, depth, inSecretField = false) => {
+    if (depth > POLICY_CHECK_MAX_DEPTH) {
+      scanLimitExceeded = true;
+      record(loc || '$', 'scan-limit-exceeded');
+      return;
+    }
     counter.nodes += 1;
-    if (counter.nodes > POLICY_CHECK_MAX_SCAN_NODES) return;
+    if (counter.nodes > POLICY_CHECK_MAX_SCAN_NODES) {
+      scanLimitExceeded = true;
+      record(loc || '$', 'scan-limit-exceeded');
+      return;
+    }
 
     if (typeof node === 'string') {
       const kind = detectSecretInRawString(node);
-      if (kind) record(loc, kind);
+      if (kind) {
+        record(loc, kind);
+      } else if (inSecretField && node.trim() && node.trim() !== '[REDACTED]') {
+        record(loc, 'secret-field-value');
+      }
       return;
     }
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
-        walk(node[i], `${loc}[${i}]`, depth + 1);
+        if (scanLimitExceeded) return;
+        walk(node[i], `${loc}[${i}]`, depth + 1, inSecretField);
       }
       return;
     }
     for (const k of Object.getOwnPropertyNames(node)) {
+      if (scanLimitExceeded) return;
       if (FORBIDDEN_PROTO_KEYS.has(k)) continue;
       const val = node[k];
-      const safeKeySegment = sanitizePolicyText(k, 64, '[key]');
-      const nextLoc = loc ? `${loc}.${safeKeySegment}` : safeKeySegment;
       const keySecretKind = detectSecretInRawString(k);
+      const safeKeySegment = keySecretKind ? '[REDACTED_KEY]' : sanitizePolicyText(k, 64, '[key]');
+      const nextLoc = loc ? `${loc}.${safeKeySegment}` : safeKeySegment;
       if (keySecretKind) {
         record(`${nextLoc} (key)`, keySecretKind);
       }
-      // Flag explicit secret-named fields holding a non-empty non-redacted string value
-      if (
-        !/(^|\.)agentOverrides$/.test(loc) &&
-        isSecretKey(k) &&
-        typeof val === 'string' &&
-        val.trim() &&
-        val.trim() !== '[REDACTED]'
-      ) {
-        const valKind = detectSecretInRawString(val) || 'secret-field-value';
-        record(nextLoc, valKind);
-        continue;
-      }
-      walk(val, nextLoc, depth + 1);
+      // Flag explicit secret-named fields holding non-empty non-redacted strings (including nested arrays/objects)
+      const isPrivacyOverrideMap = /(^|\.)privacy\.agentOverrides$/.test(loc);
+      const childInSecretField = inSecretField || (!isPrivacyOverrideMap && isSecretKey(k));
+      walk(val, nextLoc, depth + 1, childInSecretField);
     }
   };
 
-  walk(rawInput, '', 0);
+  walk(rawInput, '', 0, false);
   findings.sort((a, b) => cmpStr(a.path, b.path) || cmpStr(a.kind, b.kind));
-  return { totalDetected: seen.size, findings };
+  return { totalDetected: seen.size, findings, scanLimitExceeded };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -572,10 +609,7 @@ function pickField(sources, keys) {
 
 function parseStrictBool(val, fallback) {
   if (val === undefined) return fallback;
-  if (typeof val === 'boolean') return val;
-  if (val === 0 || val === '0' || val === 'false') return false;
-  if (val === 1 || val === '1' || val === 'true') return true;
-  return false;
+  return typeof val === 'boolean' ? val : false;
 }
 
 function extractEffectivePolicy(rawInput, runtimeDefaults = {}) {
@@ -599,40 +633,41 @@ function extractEffectivePolicy(rawInput, runtimeDefaults = {}) {
   const sla = isPlainObj(inner.sla) ? inner.sla : {};
   const anomalies = isPlainObj(inner.anomalies) ? inner.anomalies : {};
 
-  const localEnabledRaw = pickField([inner, routing], ['localEnabled', 'localTierEnabled', 'enableLocal']);
+  // Always prefer canonical nested sections over top-level flat keys so flat decoys cannot shadow unsafe nested sections.
+  const localEnabledRaw = pickField([routing, inner], ['localEnabled', 'localTierEnabled', 'enableLocal']);
   const localEnabled = parseStrictBool(localEnabledRaw, true);
 
   const localMaxOutRaw = pickField(
-    [inner, routing],
+    [routing, inner],
     ['localMaxOutputTokens', 'local_max_output_tokens', 'maxLocalOutputTokens']
   );
   const localMaxOutputTokens =
     localMaxOutRaw === undefined ? 250 : finiteOrNull(localMaxOutRaw);
 
-  const localMaxCharsRaw = pickField([inner, routing], ['localMaxChars', 'local_max_chars']);
+  const localMaxCharsRaw = pickField([routing, inner], ['localMaxChars', 'local_max_chars']);
   const localMaxChars = localMaxCharsRaw === undefined ? 8000 : finiteOrNull(localMaxCharsRaw);
 
   const overflowMinCharsRaw = pickField(
-    [inner, routing],
+    [routing, inner],
     ['overflowMinChars', 'overflow_min_chars', 'longContextChars']
   );
   const overflowMinChars =
     overflowMinCharsRaw === undefined ? DEFAULT_ROUTING_RULES.longContextChars : finiteOrNull(overflowMinCharsRaw);
 
-  const monthlyCapRaw = pickField([inner, budget], ['monthlyCapUsd', 'monthly_cap_usd', 'monthlyBudgetUsd']);
+  const monthlyCapRaw = pickField([budget, inner], ['monthlyCapUsd', 'monthly_cap_usd', 'monthlyBudgetUsd']);
   const monthlyCapUsd = monthlyCapRaw === undefined ? null : finiteOrNull(monthlyCapRaw);
 
-  const dailyCapRaw = pickField([inner, budget], ['dailyCapUsd', 'daily_cap_usd']);
+  const dailyCapRaw = pickField([budget, inner], ['dailyCapUsd', 'daily_cap_usd']);
   const dailyCapUsd = dailyCapRaw === undefined ? null : finiteOrNull(dailyCapRaw);
 
-  const autoDowngradeRaw = pickField([inner, budget], ['autoDowngradeToLocal', 'auto_downgrade_to_local']);
-  const autoDowngradeToLocal = parseStrictBool(autoDowngradeRaw, true);
+  const autoDowngradeRaw = pickField([budget, inner], ['autoDowngradeToLocal', 'auto_downgrade_to_local']);
+  const autoDowngradeToLocal = parseStrictBool(autoDowngradeRaw, DEFAULT_BUDGET.autoDowngradeToLocal);
 
-  const denyDataRaw = pickField([inner, privacy], ['denyDataCollection', 'deny_data_collection', 'zdrEnabled']);
+  const denyDataRaw = pickField([privacy, inner], ['denyDataCollection', 'deny_data_collection', 'zdrEnabled']);
   const denyDataCollection = parseStrictBool(denyDataRaw, true);
 
   const scrubRaw = pickField(
-    [inner, privacy],
+    [privacy, inner],
     ['secretScrubbingEnabled', 'secret_scrubbing_enabled', 'secretScrubbing']
   );
   const secretScrubbingEnabled = parseStrictBool(scrubRaw, true);
@@ -641,45 +676,64 @@ function extractEffectivePolicy(rawInput, runtimeDefaults = {}) {
   if (isPlainObj(privacy.agentOverrides)) {
     for (const k of Object.getOwnPropertyNames(privacy.agentOverrides)) {
       if (FORBIDDEN_PROTO_KEYS.has(k)) continue;
-      if (privacy.agentOverrides[k] === false) zdrExceptionsCount += 1;
+      if (privacy.agentOverrides[k] !== true) zdrExceptionsCount += 1;
     }
   }
 
+  const zdrTiersRaw = pickField([privacy, inner], ['zdrTiers', 'zdr_tiers']);
+  const zdrOverflowCovered =
+    zdrTiersRaw === undefined
+      ? true
+      : Array.isArray(zdrTiersRaw) &&
+        zdrTiersRaw
+          .map((t) => (typeof t === 'string' ? t.trim().toLowerCase() : ''))
+          .filter(Boolean)
+          .includes('overflow');
+
   const cloudReserveRaw = pickField(
-    [inner, routing, budget],
+    [routing, budget, inner],
     ['cloudReservePct', 'cloud_reserve_pct', 'reservePct']
   );
   const cloudReservePct = cloudReserveRaw === undefined ? 20 : finiteOrNull(cloudReserveRaw);
 
-  const hostRaw = pickField([inner, server], ['host', 'bindHost', 'bind_host']);
-  const fallbackHost = typeof runtimeDefaults.host === 'string' && runtimeDefaults.host.trim() ? runtimeDefaults.host.trim() : '127.0.0.1';
-  const host = sanitizePolicyText(hostRaw === undefined ? fallbackHost : String(hostRaw), MAX_HOST_LEN, '');
+  const hostRaw = pickField([server, inner], ['host', 'bindHost', 'bind_host']);
+  const fallbackHost =
+    typeof runtimeDefaults.host === 'string' && runtimeDefaults.host.trim() ? runtimeDefaults.host : '127.0.0.1';
+  const rawHostCandidate = hostRaw === undefined ? fallbackHost : hostRaw;
+  const hostValid = isValidPolicyHost(rawHostCandidate);
+  const host = hostValid ? rawHostCandidate.trim().slice(0, MAX_HOST_LEN) : '';
 
-  const authRaw = pickField([inner, server], ['authEnabled', 'auth_enabled', 'passwordEnabled']);
+  const authRaw = pickField([server, inner], ['authEnabled', 'auth_enabled', 'passwordEnabled']);
   const authEnabled = parseStrictBool(authRaw, Boolean(runtimeDefaults.authEnabled));
 
-  const slaMsRaw = pickField([inner, sla, routing], ['slaMs', 'sla_ms', 'maxP95Ms']);
+  const slaMsRaw = pickField([sla, routing, inner], ['slaMs', 'sla_ms', 'maxP95Ms']);
   const slaMs = slaMsRaw === undefined ? 15000 : finiteOrNull(slaMsRaw);
 
-  const zThresholdRaw = pickField([inner, anomalies], ['zThreshold', 'z_threshold', 'anomalyZThreshold']);
+  const zThresholdRaw = pickField([anomalies, inner], ['zThreshold', 'z_threshold', 'anomalyZThreshold']);
   const zThreshold = zThresholdRaw === undefined ? 3.0 : finiteOrNull(zThresholdRaw);
 
   return {
-    localEnabled,
-    localMaxOutputTokens: localMaxOutputTokens === null ? null : round2(localMaxOutputTokens),
-    localMaxChars: localMaxChars === null ? null : round2(localMaxChars),
-    overflowMinChars: overflowMinChars === null ? null : round2(overflowMinChars),
-    monthlyCapUsd: monthlyCapUsd === null ? null : round4(monthlyCapUsd),
-    dailyCapUsd: dailyCapUsd === null ? null : round4(dailyCapUsd),
-    autoDowngradeToLocal,
-    denyDataCollection,
-    secretScrubbingEnabled,
-    zdrExceptionsCount,
-    cloudReservePct: cloudReservePct === null ? null : round2(cloudReservePct),
-    host,
-    authEnabled,
-    slaMs: slaMs === null ? null : round2(slaMs),
-    zThreshold: zThreshold === null ? null : round2(zThreshold),
+    policy: {
+      localEnabled,
+      localMaxOutputTokens: localMaxOutputTokens === null ? null : round2(localMaxOutputTokens),
+      localMaxChars: localMaxChars === null ? null : round2(localMaxChars),
+      overflowMinChars: overflowMinChars === null ? null : round2(overflowMinChars),
+      monthlyCapUsd: monthlyCapUsd === null ? null : round4(monthlyCapUsd),
+      dailyCapUsd: dailyCapUsd === null ? null : round4(dailyCapUsd),
+      autoDowngradeToLocal,
+      denyDataCollection,
+      secretScrubbingEnabled,
+      zdrExceptionsCount,
+      zdrOverflowCovered,
+      cloudReservePct: cloudReservePct === null ? null : round2(cloudReservePct),
+      host,
+      authEnabled,
+      slaMs: slaMs === null ? null : round2(slaMs),
+      zThreshold: zThreshold === null ? null : round2(zThreshold),
+    },
+    meta: {
+      hostValid,
+    },
   };
 }
 
@@ -687,7 +741,7 @@ function extractEffectivePolicy(rawInput, runtimeDefaults = {}) {
 /* 8 Enterprise AI FinOps Compliance Rules Evaluator                         */
 /* ------------------------------------------------------------------------- */
 
-function evaluateEightRules(policy, secretScan) {
+function evaluateEightRules(policy, secretScan, meta = {}) {
   const B = POLICY_CHECK_BOUNDS;
   const rules = [];
 
@@ -794,13 +848,23 @@ function evaluateEightRules(policy, secretScan) {
     const cap = policy.monthlyCapUsd;
     const daily = policy.dailyCapUsd;
     const capOk = cap !== null && cap >= B.monthlyCapUsdMin && cap <= B.monthlyCapUsdMax;
-    const dailyConsistent = daily === null || daily <= 0 || (cap !== null && daily <= cap);
+    const dailyNegative = daily !== null && daily < 0;
+    const dailyConsistent = daily === null || daily === 0 || (cap !== null && daily > 0 && daily <= cap);
 
     let status = 'PASS';
     let message = `Explicit monthly budget cap configured ($${cap !== null ? cap.toFixed(2) : '0.00'}/mo) with autoDowngradeToLocal=true.`;
-    if (!capOk) {
+    if (!capOk || dailyNegative) {
       status = 'FAIL';
-      message = `Monthly budget cap missing or out of bounds (${cap ?? 'unset'}; required $${B.monthlyCapUsdMin.toFixed(2)}..$${B.monthlyCapUsdMax.toLocaleString('en-US')}).`;
+      const issues = [];
+      if (!capOk) {
+        issues.push(
+          `monthlyCapUsd (${cap ?? 'unset'}) missing or out of bounds (required $${B.monthlyCapUsdMin.toFixed(2)}..$${B.monthlyCapUsdMax.toLocaleString('en-US')})`
+        );
+      }
+      if (dailyNegative) {
+        issues.push(`dailyCapUsd (${daily}) must not be negative`);
+      }
+      message = `Monthly budget cap guardrail failed: ${issues.join('; ')}.`;
     } else if (!dailyConsistent || !policy.autoDowngradeToLocal) {
       status = 'WARN';
       const notes = [];
@@ -815,7 +879,7 @@ function evaluateEightRules(policy, secretScan) {
       category: 'finops',
       status,
       message,
-      remediation: `Configure monthlyCapUsd in [$${B.monthlyCapUsdMin}, $${B.monthlyCapUsdMax}], keep dailyCapUsd <= monthlyCapUsd, and enable autoDowngradeToLocal: true.`,
+      remediation: `Configure monthlyCapUsd in [$${B.monthlyCapUsdMin}, $${B.monthlyCapUsdMax}], keep 0 <= dailyCapUsd <= monthlyCapUsd, and enable autoDowngradeToLocal: true.`,
       observed: {
         monthlyCapUsd: cap,
         dailyCapUsd: daily,
@@ -828,15 +892,17 @@ function evaluateEightRules(policy, secretScan) {
   {
     const zdr = policy.denyDataCollection === true;
     const scrub = policy.secretScrubbingEnabled === true;
+    const overflowCovered = policy.zdrOverflowCovered === true;
     const exc = Math.max(0, Math.round(finiteNum(policy.zdrExceptionsCount)));
 
     let status = 'PASS';
     let message = 'Zero Data Retention (denyDataCollection: true) and secret scrubbing enforced with zero exceptions.';
-    if (!zdr || !scrub) {
+    if (!zdr || !scrub || !overflowCovered) {
       status = 'FAIL';
       const issues = [];
       if (!zdr) issues.push('denyDataCollection is disabled');
       if (!scrub) issues.push('secretScrubbingEnabled is disabled');
+      if (!overflowCovered) issues.push('zdrTiers must be non-empty and include "overflow"');
       message = `ZDR privacy guardrail failed: ${issues.join('; ')}.`;
     } else if (exc > 0) {
       status = 'WARN';
@@ -849,10 +915,11 @@ function evaluateEightRules(policy, secretScan) {
       category: 'privacy',
       status,
       message,
-      remediation: 'Set denyDataCollection: true, keep secretScrubbingEnabled: true, and remove per-agent ZDR allow overrides.',
+      remediation: 'Set denyDataCollection: true, include "overflow" in zdrTiers, keep secretScrubbingEnabled: true, and remove per-agent ZDR overrides.',
       observed: {
         denyDataCollection: zdr,
         secretScrubbingEnabled: scrub,
+        zdrOverflowCovered: overflowCovered,
         zdrExceptionsCount: exc,
       },
     });
@@ -887,14 +954,18 @@ function evaluateEightRules(policy, secretScan) {
   // Rule 6: LOOPBACK_BIND_SAFE
   {
     const host = policy.host || '';
-    const loopback = Boolean(host) && isLoopbackHost(host);
+    const hostValid = meta.hostValid !== false && Boolean(host) && isValidPolicyHost(host);
+    const loopback = hostValid && isLoopbackHost(host);
     const auth = policy.authEnabled === true;
 
     let status = 'PASS';
     let message = `Hub host "${host}" is strictly loopback-bound${auth ? ' with dashboard auth enabled' : ''}.`;
-    if (!loopback && !auth) {
+    if (!hostValid) {
       status = 'FAIL';
-      message = `Unsafe bind host "${host || 'unset'}" exposed beyond loopback without dashboard auth (authEnabled: false).`;
+      message = 'Invalid bind host: must be a bare hostname or IP address without URLs, credentials, or control characters.';
+    } else if (!loopback && !auth) {
+      status = 'FAIL';
+      message = `Unsafe bind host "${host}" exposed beyond loopback without dashboard auth (authEnabled: false).`;
     } else if (!loopback && auth) {
       status = 'WARN';
       message = `Non-loopback host "${host}" is protected by authEnabled: true; prefer loopback (127.0.0.1) unless remote access is required.`;
@@ -907,18 +978,22 @@ function evaluateEightRules(policy, secretScan) {
       status,
       message,
       remediation: 'Bind hub strictly to 127.0.0.1 / localhost / ::1, or enable authEnabled: true (--password / AGENTRELAY_PASSWORD).',
-      observed: { host: host || 'unset', isLoopback: loopback, authEnabled: auth },
+      observed: { host: hostValid ? host : 'invalid', hostValid, isLoopback: loopback, authEnabled: auth },
     });
   }
 
   // Rule 7: NO_PLAINTEXT_SECRETS_IN_POLICY
   {
     const count = secretScan.totalDetected;
+    const scanLimitExceeded = Boolean(secretScan.scanLimitExceeded);
     const locations = secretScan.findings.slice(0, 5).map((f) => `${f.path} (${f.kind})`);
 
     let status = 'PASS';
     let message = 'Deep cleanSecretSafe scan verified zero embedded API keys, bearer tokens, or credential URLs.';
-    if (count > 0) {
+    if (scanLimitExceeded) {
+      status = 'FAIL';
+      message = `Secret scan limit exceeded (fail-closed; ${count} finding(s) recorded: ${locations.join(', ')}); reduce policy size/depth.`;
+    } else if (count > 0) {
       status = 'FAIL';
       message = `Detected ${count} plaintext secret(s) in policy (${locations.join(', ')}${count > 5 ? ', ...' : ''}); values redacted.`;
     }
@@ -932,6 +1007,7 @@ function evaluateEightRules(policy, secretScan) {
       remediation: 'Remove all embedded API keys, bearer tokens, and URL credentials from policy files; pass secrets via environment variables only.',
       observed: {
         secretsDetected: count,
+        scanLimitExceeded,
         findings: secretScan.findings.slice(0, 10),
       },
     });
@@ -1021,10 +1097,10 @@ export function computePolicyCheck({
   const secretScan = scanPolicyForSecrets(rawPolicy);
 
   // Normalize into strictly sanitized effective policy snapshot
-  const normalizedPolicy = extractEffectivePolicy(rawPolicy, { host, authEnabled });
+  const { policy: normalizedPolicy, meta: policyMeta } = extractEffectivePolicy(rawPolicy, { host, authEnabled });
 
   // Evaluate all 8 enterprise FinOps compliance rules
-  const rules = evaluateEightRules(normalizedPolicy, secretScan);
+  const rules = evaluateEightRules(normalizedPolicy, secretScan, policyMeta);
 
   let passed = 0;
   let warned = 0;
@@ -1129,10 +1205,15 @@ function readPolicyFromSqlite(db, { host = '127.0.0.1', authEnabled = false } = 
       privacy: { ...DEFAULT_PRIVACY_POLICY, ...privacyStored },
       server: {
         ...(isPlainObj(policyExtra.server) ? policyExtra.server : {}),
-        host: policyExtra.host ?? (isPlainObj(policyExtra.server) ? policyExtra.server.host : undefined) ?? host,
+        host:
+          (isPlainObj(policyExtra.server) && policyExtra.server.host !== undefined ? policyExtra.server.host : undefined) ??
+          policyExtra.host ??
+          host,
         authEnabled:
+          (isPlainObj(policyExtra.server) && policyExtra.server.authEnabled !== undefined
+            ? policyExtra.server.authEnabled
+            : undefined) ??
           policyExtra.authEnabled ??
-          (isPlainObj(policyExtra.server) ? policyExtra.server.authEnabled : undefined) ??
           authEnabled,
       },
     };
@@ -1189,12 +1270,42 @@ export function buildPolicyCheck(hubOrDbOrPath, options = {}, { now = () => Date
       typeof hubOrDbOrPath.getPrivacyPolicy === 'function'
         ? hubOrDbOrPath.getPrivacyPolicy()
         : { ...DEFAULT_PRIVACY_POLICY };
+    let policyExtra = {};
+    if (typeof hubOrDbOrPath.getPolicyCheckSettings === 'function') {
+      const extra = hubOrDbOrPath.getPolicyCheckSettings();
+      if (isPlainObj(extra)) policyExtra = extra;
+    } else if (
+      typeof hubOrDbOrPath.dbPath === 'string' &&
+      hubOrDbOrPath.dbPath &&
+      hubOrDbOrPath.dbPath !== ':memory:' &&
+      fs.existsSync(hubOrDbOrPath.dbPath)
+    ) {
+      const roDb = new DatabaseSync(hubOrDbOrPath.dbPath, { readOnly: true });
+      try {
+        policyExtra = readJsonSettingSafe(roDb, 'policy_check') || {};
+      } finally {
+        roDb.close();
+      }
+    }
     return computePolicyCheck({
       policy: {
+        ...policyExtra,
         budget,
         routingRules,
         privacy,
-        server: { host, authEnabled },
+        server: {
+          ...(isPlainObj(policyExtra.server) ? policyExtra.server : {}),
+          host:
+            (isPlainObj(policyExtra.server) && policyExtra.server.host !== undefined ? policyExtra.server.host : undefined) ??
+            policyExtra.host ??
+            host,
+          authEnabled:
+            (isPlainObj(policyExtra.server) && policyExtra.server.authEnabled !== undefined
+              ? policyExtra.server.authEnabled
+              : undefined) ??
+            policyExtra.authEnabled ??
+            authEnabled,
+        },
       },
       source: 'db',
       host,
@@ -1271,7 +1382,7 @@ const safeRuleStatus = (v) => {
 
 const safeRulesList = (report) =>
   Array.isArray(report && report.rules)
-    ? report.rules.filter((r) => r && typeof r === 'object' && !Array.isArray(r))
+    ? report.rules.filter((r) => r && typeof r === 'object' && !Array.isArray(r)).slice(0, MAX_RENDERED_RULES)
     : [];
 
 const clampScore = (v) => Math.max(0, Math.min(100, Math.round(finiteNum(v))));
@@ -1304,7 +1415,7 @@ export function formatPolicyCheckText(report) {
   const lines = [
     `AgentRelay Policy-as-Code FinOps Gate [${verdict}] — Score ${score}/100`,
     `Source      : ${srcDesc} | Fingerprint: ${policySafeText(r.policyFingerprint || '0000000000000000')}`,
-    `Summary     : ${Math.max(0, Math.round(finiteNum(s.passed)))}/${Math.max(0, Math.round(finiteNum(s.totalRules || rules.length)))} PASS | ${Math.max(0, Math.round(finiteNum(s.warned)))} WARN | ${Math.max(0, Math.round(finiteNum(s.failed)))} FAIL | Secrets: ${Math.max(0, Math.round(finiteNum(s.secretsDetected)))} | CI Gate: ${verdict !== 'NON_COMPLIANT' ? 'PASS' : 'BLOCKED'}`,
+    `Summary     : ${Math.max(0, Math.round(finiteNum(s.passed)))}/${Math.max(0, Math.round(finiteNum(s.totalRules ?? rules.length)))} PASS | ${Math.max(0, Math.round(finiteNum(s.warned)))} WARN | ${Math.max(0, Math.round(finiteNum(s.failed)))} FAIL | Secrets: ${Math.max(0, Math.round(finiteNum(s.secretsDetected)))} | CI Gate: ${verdict !== 'NON_COMPLIANT' ? 'PASS' : 'BLOCKED'}`,
     '',
     '8-Rule Enterprise FinOps Compliance Breakdown:',
   ];
@@ -1528,7 +1639,7 @@ export function formatPolicyCheckHtml(report) {
   const passed = Math.max(0, Math.round(finiteNum(s.passed)));
   const warned = Math.max(0, Math.round(finiteNum(s.warned)));
   const failed = Math.max(0, Math.round(finiteNum(s.failed)));
-  const totalRules = Math.max(rules.length, Math.round(finiteNum(s.totalRules)));
+  const totalRules = Math.max(rules.length, Math.round(finiteNum(s.totalRules ?? rules.length)));
   const secretsDetected = Math.max(0, Math.round(finiteNum(s.secretsDetected)));
   const ciGatePass = verdict !== 'NON_COMPLIANT';
   const fp = sanitizePolicyText(r.policyFingerprint || '0000000000000000', 32, '0000000000000000');

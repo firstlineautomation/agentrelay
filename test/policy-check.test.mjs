@@ -27,7 +27,9 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
-import { APP_VERSION, createHub } from '../src/hub.mjs';
+import { cleanSecretSafe } from '../src/anomalies.mjs';
+import { detectSecretKind } from '../src/audit.mjs';
+import { APP_VERSION, createHub, redactSecretValues } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
 import { startServer } from '../src/server.mjs';
 import {
@@ -39,6 +41,8 @@ import {
   POLICY_CHECK_HTML_CSS,
   POLICY_CHECK_HTML_STYLE_HASH,
   POLICY_CHECK_MAX_CONFIG_BYTES,
+  POLICY_CHECK_MAX_DEPTH,
+  POLICY_CHECK_MAX_SCAN_NODES,
   POLICY_CHECK_PRESETS,
   POLICY_CHECK_QUERY_PARAMS,
   POLICY_CHECK_REST_SOURCES,
@@ -57,6 +61,7 @@ import {
   formatPolicyCheckMarkdown,
   formatPolicyCheckText,
   getPolicyPreset,
+  isValidPolicyHost,
   loadPolicyConfigFile,
   normalizePolicyCheckOptions,
   parsePolicyCheckQuery,
@@ -1539,4 +1544,462 @@ test('v3.1.0 edge #17: credential-bearing URL with query api_key is caught by Ru
   assert.equal(rep.rules.find((r) => r.id === 'NO_PLAINTEXT_SECRETS_IN_POLICY').status, 'FAIL');
   assert.ok(!formatPolicyCheckJson(rep).includes('MY_SUPER_SECRET_QUERY_VAL_123'));
   assert.ok(!formatPolicyCheckHtml(rep).includes('MY_SUPER_SECRET_QUERY_VAL_123'));
+});
+
+/* ========================================================================= */
+/* 10. Security Audit Regression Tests (Findings #1-#7)                      */
+/* ========================================================================= */
+
+test('v3.1.0 audit fix #1 [HIGH]: credential-URL in object key & host redacted across all 4 renderers + [REDACTED_KEY]', () => {
+  const keyCredUrl = 'https://keyadmin:KEY_URL_SECRET_9911@db.internal:5432/prod?api_key=QSECRET_8822';
+  const hostCredUrl = 'https://hostadmin:HOST_URL_SECRET_7733@127.0.0.1';
+  const rep = computePolicyCheck({
+    policy: {
+      ...getPolicyPreset('strict-finops'),
+      host: hostCredUrl,
+      [keyCredUrl]: { nested: 'ok' },
+    },
+    source: 'config',
+    configLabel: 'https://lbluser:LABEL_SECRET_6644@cfg.internal/policy.json',
+    nowMs: NOW,
+  });
+
+  const r6 = rep.rules.find((r) => r.id === 'LOOPBACK_BIND_SAFE');
+  const r7 = rep.rules.find((r) => r.id === 'NO_PLAINTEXT_SECRETS_IN_POLICY');
+  assert.equal(r6.status, 'FAIL', 'credential URL in host must fail LOOPBACK_BIND_SAFE');
+  assert.equal(r6.observed.hostValid, false);
+  assert.equal(r7.status, 'FAIL', 'credential URLs in key & host must fail Rule #7');
+  assert.ok(
+    r7.observed.findings.some((f) => f.path === '[REDACTED_KEY] (key)' && f.kind === 'credential-url'),
+    'object key credential-URL must substitute [REDACTED_KEY]'
+  );
+
+  // sanitizePolicyText & cleanSecretSafe scrub embedded URL credentials
+  assert.ok(!sanitizePolicyText(`connect ${keyCredUrl}`).includes('KEY_URL_SECRET_9911'));
+  assert.ok(!sanitizePolicyText(`connect ${keyCredUrl}`).includes('QSECRET_8822'));
+  assert.ok(!cleanSecretSafe(`see postgres://u:CLEAN_SECRET_5500@db:5432/app`).includes('CLEAN_SECRET_5500'));
+  assert.equal(isValidPolicyHost(hostCredUrl), false);
+  assert.equal(isValidPolicyHost('127.0.0.1'), true);
+  assert.equal(isValidPolicyHost('[::1]'), true);
+
+  const outputs = [
+    formatPolicyCheckJson(rep),
+    formatPolicyCheckText(rep),
+    formatPolicyCheckMarkdown(rep),
+    formatPolicyCheckHtml(rep),
+  ];
+  for (const out of outputs) {
+    for (const tok of ['KEY_URL_SECRET_9911', 'QSECRET_8822', 'HOST_URL_SECRET_7733', 'LABEL_SECRET_6644', 'keyadmin', 'hostadmin']) {
+      assert.ok(!out.includes(tok), `credential token "${tok}" must never leak into any renderer`);
+    }
+  }
+});
+
+test('v3.1.0 audit fix #2 [HIGH]: 10,001-element primitive array hiding a secret fails closed (400 & scanLimitExceeded)', () => {
+  const arr = new Array(POLICY_CHECK_MAX_SCAN_NODES + 1).fill(0);
+  arr[POLICY_CHECK_MAX_SCAN_NODES] = 'sk-or-v1-HIDDEN_PAST_BUDGET_999999';
+  const payload = { ...getPolicyPreset('strict-finops'), pad: arr };
+
+  // assertNoPrototypePollution, parsePolicyConfigText & computePolicyCheck reject with 400
+  assert.throws(
+    () => assertNoPrototypePollution(payload),
+    (err) => err && err.statusCode === 400 && /maximum node limit/i.test(err.message)
+  );
+  assert.throws(
+    () => parsePolicyConfigText(JSON.stringify(payload)),
+    (err) => err && err.statusCode === 400 && /maximum node limit/i.test(err.message)
+  );
+  assert.throws(
+    () => computePolicyCheck({ policy: payload }),
+    (err) => err && err.statusCode === 400 && /maximum node limit/i.test(err.message)
+  );
+
+  // Direct scanPolicyForSecrets NEVER silently returns clean on node or depth overflow
+  const directScan = scanPolicyForSecrets(payload);
+  assert.equal(directScan.scanLimitExceeded, true);
+  assert.ok(directScan.totalDetected >= 1);
+  assert.ok(directScan.findings.some((f) => f.kind === 'scan-limit-exceeded'));
+
+  let deep = { secret: 'sk-or-v1-DEEP_HIDDEN_SECRET_12345' };
+  for (let i = 0; i < POLICY_CHECK_MAX_DEPTH + 4; i++) deep = { next: deep };
+  const deepScan = scanPolicyForSecrets(deep);
+  assert.equal(deepScan.scanLimitExceeded, true);
+  assert.ok(deepScan.findings.some((f) => f.kind === 'scan-limit-exceeded'));
+});
+
+test('v3.1.0 audit fix #3 [MEDIUM]: FIFO named pipe & non-regular file rejected immediately without hanging (O_NONBLOCK)', (t) => {
+  const mkfifoCheck = spawnSync('mkfifo', ['--version'], { encoding: 'utf8', timeout: 5000 });
+  if (mkfifoCheck.error) {
+    t.diagnostic('mkfifo not available on this platform; FIFO test skipped');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v310-fifo-'));
+  const ghostDb = path.join(dir, 'no-create.db');
+  try {
+    const fifoPath = path.join(dir, 'pipe.json');
+    const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(mk.status, 0, 'mkfifo created test FIFO');
+
+    // loadPolicyConfigFile must reject FIFO immediately without blocking
+    const t0 = Date.now();
+    assert.throws(
+      () => loadPolicyConfigFile(fifoPath),
+      (err) => err && err.statusCode === 400 && /regular file/i.test(err.message)
+    );
+    assert.ok(Date.now() - t0 < 2000, 'loadPolicyConfigFile rejected FIFO non-blocking');
+
+    // CLI --config, --out, and --html against FIFO must exit 1 immediately without blocking
+    const rCfg = runCli(['policy-check', '--config', fifoPath], { AGENTRELAY_DB: ghostDb });
+    assert.equal(rCfg.status, 1, 'CLI --config FIFO rejected');
+
+    const rOut = runCli(['policy-check', '--preset', 'strict-finops', '--out', fifoPath], { AGENTRELAY_DB: ghostDb });
+    assert.equal(rOut.status, 1, 'CLI --out FIFO rejected');
+
+    const rHtml = runCli(['policy-check', '--preset', 'strict-finops', '--html', fifoPath], { AGENTRELAY_DB: ghostDb });
+    assert.equal(rHtml.status, 1, 'CLI --html FIFO rejected');
+
+    // Non-regular character device (/dev/null) also rejected by writeFileSecureNoFollow fstat check
+    if (fs.existsSync('/dev/null')) {
+      const rDev = runCli(['policy-check', '--preset', 'strict-finops', '--out', '/dev/null'], { AGENTRELAY_DB: ghostDb });
+      assert.equal(rDev.status, 1, 'CLI --out /dev/null rejected as non-regular file');
+      assert.match(rDev.stderr, /non-regular file/i);
+    }
+    assert.equal(fs.existsSync(ghostDb), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.1.0 audit fix #4 [MEDIUM]: Rule #7 catches embedded postgres/redis/mongodb+srv/wss/http URLs, nested secret-field arrays/objects & decoy agentOverrides', () => {
+  const rep = computePolicyCheck({
+    policy: {
+      ...getPolicyPreset('strict-finops'),
+      notes: [
+        'Primary DB postgres://pguser:PG_SECRET_111@db.internal:5432/prod',
+        'Cache redis://:REDIS_SECRET_222@127.0.0.1:6379/0',
+        'Atlas mongodb+srv://muser:MONGO_SECRET_333@cluster0.example.net/app',
+        'Socket wss://wuser:WSS_SECRET_444@ws.example.com/live',
+        'Hook see https://huser:HTTP_SECRET_555@hooks.example.com/alert in prod',
+      ].join(' | '),
+      apiKey: ['CUSTOM_ARRAY_SECRET_666'],
+      credentials: { pass: 'HUNTER2_NESTED_SECRET_777' },
+      agentOverrides: { apiKey: 'DECOY_OVERRIDE_SECRET_888' },
+    },
+    nowMs: NOW,
+  });
+
+  const r7 = rep.rules.find((r) => r.id === 'NO_PLAINTEXT_SECRETS_IN_POLICY');
+  assert.equal(r7.status, 'FAIL');
+  assert.ok(r7.observed.secretsDetected >= 4, `expected >= 4 findings, got ${r7.observed.secretsDetected}`);
+  assert.ok(r7.observed.findings.some((f) => f.path === 'notes' && f.kind === 'credential-url'));
+  assert.ok(r7.observed.findings.some((f) => f.path === 'apiKey[0]' && f.kind === 'secret-field-value'));
+  assert.ok(r7.observed.findings.some((f) => f.path === 'credentials.pass' && f.kind === 'secret-field-value'));
+  assert.ok(r7.observed.findings.some((f) => f.path === 'agentOverrides.apiKey' && f.kind === 'secret-field-value'));
+
+  const allOut = [formatPolicyCheckJson(rep), formatPolicyCheckText(rep), formatPolicyCheckMarkdown(rep), formatPolicyCheckHtml(rep)];
+  for (const out of allOut) {
+    for (const secret of [
+      'PG_SECRET_111',
+      'REDIS_SECRET_222',
+      'MONGO_SECRET_333',
+      'WSS_SECRET_444',
+      'HTTP_SECRET_555',
+      'CUSTOM_ARRAY_SECRET_666',
+      'HUNTER2_NESTED_SECRET_777',
+      'DECOY_OVERRIDE_SECRET_888',
+    ]) {
+      assert.ok(!out.includes(secret), `secret "${secret}" must never leak`);
+    }
+  }
+
+  // Real privacy.agentOverrides exemption still holds for boolean agent flags (and [REDACTED] in arrays stays clean)
+  const cleanRep = computePolicyCheck({
+    policy: {
+      ...getPolicyPreset('strict-finops'),
+      apiKey: ['[REDACTED]'],
+      privacy: { denyDataCollection: true, zdrTiers: ['overflow'], agentOverrides: { my_token: true } },
+    },
+  });
+  assert.equal(cleanRep.rules.find((r) => r.id === 'NO_PLAINTEXT_SECRETS_IN_POLICY').status, 'PASS');
+});
+
+test('v3.1.0 audit fix #5a [MEDIUM]: strict booleans reject "true"/1, autoDowngrade defaults false, and nested sections beat flat decoys', () => {
+  const ruleById = (rep, id) => rep.rules.find((r) => r.id === id);
+
+  // parseStrictBool rejects "true" and 1
+  const nonBool = computePolicyCheck({
+    policy: {
+      ...getPolicyPreset('strict-finops'),
+      localEnabled: 'true',
+      denyDataCollection: 1,
+      secretScrubbingEnabled: 'true',
+      autoDowngradeToLocal: 'true',
+      host: '0.0.0.0',
+      authEnabled: 'true',
+    },
+  });
+  assert.equal(nonBool.policy.localEnabled, false);
+  assert.equal(nonBool.policy.denyDataCollection, false);
+  assert.equal(nonBool.policy.secretScrubbingEnabled, false);
+  assert.equal(nonBool.policy.autoDowngradeToLocal, false);
+  assert.equal(nonBool.policy.authEnabled, false);
+  assert.equal(ruleById(nonBool, 'LOCAL_TIER_ENABLED').status, 'FAIL');
+  assert.equal(ruleById(nonBool, 'ZDR_PRIVACY_ENFORCED').status, 'FAIL');
+  assert.equal(ruleById(nonBool, 'LOOPBACK_BIND_SAFE').status, 'FAIL');
+
+  // autoDowngradeToLocal defaults to DEFAULT_BUDGET.autoDowngradeToLocal (false) when omitted
+  const omittedDowngrade = computePolicyCheck({
+    policy: { monthlyCapUsd: 25, dailyCapUsd: 5, host: '127.0.0.1' },
+  });
+  assert.equal(omittedDowngrade.policy.autoDowngradeToLocal, false);
+  assert.equal(ruleById(omittedDowngrade, 'MONTHLY_BUDGET_CAPPED').status, 'WARN');
+
+  // Flat decoy keys cannot shadow unsafe nested sections
+  const flatDecoy = computePolicyCheck({
+    policy: {
+      ...getPolicyPreset('strict-finops'),
+      denyDataCollection: true,
+      monthlyCapUsd: 50,
+      localEnabled: true,
+      host: '127.0.0.1',
+      privacy: { denyDataCollection: false },
+      budget: { monthlyCapUsd: 0 },
+      routingRules: { localEnabled: false },
+      server: { host: '0.0.0.0', authEnabled: false },
+    },
+  });
+  assert.equal(flatDecoy.policy.denyDataCollection, false);
+  assert.equal(flatDecoy.policy.monthlyCapUsd, 0);
+  assert.equal(flatDecoy.policy.localEnabled, false);
+  assert.equal(flatDecoy.policy.host, '0.0.0.0');
+  assert.equal(ruleById(flatDecoy, 'ZDR_PRIVACY_ENFORCED').status, 'FAIL');
+  assert.equal(ruleById(flatDecoy, 'OVERFLOW_THRESHOLD_VALID').status, 'FAIL');
+  assert.equal(ruleById(flatDecoy, 'MONTHLY_BUDGET_CAPPED').status, 'FAIL');
+  assert.equal(ruleById(flatDecoy, 'LOCAL_TIER_ENABLED').status, 'FAIL');
+  assert.equal(ruleById(flatDecoy, 'LOOPBACK_BIND_SAFE').status, 'FAIL');
+});
+
+test('v3.1.0 audit fix #5b [MEDIUM]: finiteOrNull rejects [25] & "   ", negative dailyCapUsd fails Rule #3, agentOverrides non-true & zdrTiers checked', () => {
+  const base = getPolicyPreset('strict-finops');
+  const ruleById = (rep, id) => rep.rules.find((r) => r.id === id);
+
+  // [25] array and blank "   " string rejected by finiteOrNull
+  const arrNum = computePolicyCheck({
+    policy: { ...base, monthlyCapUsd: [25], cloudReservePct: '   ', slaMs: [10000], zThreshold: '   ' },
+  });
+  assert.equal(arrNum.policy.monthlyCapUsd, null);
+  assert.equal(arrNum.policy.cloudReservePct, null);
+  assert.equal(arrNum.policy.slaMs, null);
+  assert.equal(arrNum.policy.zThreshold, null);
+  assert.equal(ruleById(arrNum, 'MONTHLY_BUDGET_CAPPED').status, 'FAIL');
+  assert.equal(ruleById(arrNum, 'CLOUD_RESERVE_GUARDRAIL').status, 'FAIL');
+  assert.equal(ruleById(arrNum, 'SLA_AND_ANOMALY_THRESHOLDS_BOUNDED').status, 'FAIL');
+
+  // Negative dailyCapUsd fails Rule #3
+  const negDaily = computePolicyCheck({
+    policy: { ...base, monthlyCapUsd: 25, dailyCapUsd: -5 },
+  });
+  assert.equal(ruleById(negDaily, 'MONTHLY_BUDGET_CAPPED').status, 'FAIL');
+
+  // Non-strict-true privacy.agentOverrides entries count as ZDR exceptions
+  const weirdOverrides = computePolicyCheck({
+    policy: {
+      ...base,
+      privacy: {
+        denyDataCollection: true,
+        zdrTiers: ['overflow'],
+        agentOverrides: { a1: 'allow', a2: 0, a3: null, a4: true },
+      },
+    },
+  });
+  assert.equal(weirdOverrides.policy.zdrExceptionsCount, 3);
+  assert.equal(ruleById(weirdOverrides, 'ZDR_PRIVACY_ENFORCED').status, 'WARN');
+
+  // zdrTiers empty or missing 'overflow' fails Rule #4
+  const emptyTiers = computePolicyCheck({
+    policy: { ...base, privacy: { denyDataCollection: true, zdrTiers: [] } },
+  });
+  assert.equal(emptyTiers.policy.zdrOverflowCovered, false);
+  assert.equal(ruleById(emptyTiers, 'ZDR_PRIVACY_ENFORCED').status, 'FAIL');
+
+  const noOverflowTier = computePolicyCheck({
+    policy: { ...base, privacy: { denyDataCollection: true, zdrTiers: ['local'] } },
+  });
+  assert.equal(noOverflowTier.policy.zdrOverflowCovered, false);
+  assert.equal(ruleById(noOverflowTier, 'ZDR_PRIVACY_ENFORCED').status, 'FAIL');
+});
+
+test('v3.1.0 audit fix #6 [LOW]: raw NUL/ANSI host fails Rule #6, CLI validates --host & missing explicit --db exits 1, REST honors settings.policy_check', async () => {
+  // Raw host with NUL byte or ANSI escape fails Rule #6 even with authEnabled: true
+  const nulHost = computePolicyCheck({
+    policy: { ...getPolicyPreset('strict-finops'), host: '127.\u00000.0.1', authEnabled: true },
+  });
+  assert.equal(nulHost.rules.find((r) => r.id === 'LOOPBACK_BIND_SAFE').status, 'FAIL');
+
+  const ansiHost = computePolicyCheck({
+    policy: { ...getPolicyPreset('strict-finops'), host: '127.\u001b[31m0.0.1', authEnabled: true },
+  });
+  assert.equal(ansiHost.rules.find((r) => r.id === 'LOOPBACK_BIND_SAFE').status, 'FAIL');
+
+  // CLI rejects invalid --host values and missing explicit --db without creating DB
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v310-low6-'));
+  const missingDb = path.join(dir, 'does-not-exist.db');
+  try {
+    for (const badHost of ['http://u:p@127.0.0.1', '127.0.0.1/path', '127.0.0.1?q=1', 'bad host', 'a'.repeat(254)]) {
+      const r = runCli(['policy-check', '--preset', 'strict-finops', '--host', badHost], { AGENTRELAY_DB: missingDb });
+      assert.equal(r.status, 1, `CLI --host "${badHost.slice(0, 24)}" must exit 1`);
+    }
+
+    const rMissingDb = runCli(['policy-check', '--source', 'db', '--db', missingDb]);
+    assert.equal(rMissingDb.status, 1, 'explicit missing --db must exit 1 for --source db');
+    assert.match(rMissingDb.stderr, /Database file not found/i);
+    assert.equal(fs.existsSync(missingDb), false, 'missing --db must never be created');
+
+    // REST /api/policy-check honors settings.policy_check consistently with SQLite path
+    const dbFile = path.join(dir, 'parity.db');
+    const hubSetup = createHub({ dbPath: dbFile });
+    hubSetup.setBudget({ monthlyCapUsd: 60, dailyCapUsd: 6, autoDowngradeToLocal: true });
+    hubSetup.close();
+
+    const rawDb = new DatabaseSync(dbFile);
+    try {
+      rawDb
+        .prepare('INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at')
+        .run('policy_check', JSON.stringify({ slaMs: 7500, zThreshold: 2.25 }), new Date(NOW).toISOString());
+    } finally {
+      rawDb.close();
+    }
+
+    const hub = createHub({ dbPath: dbFile });
+    const srv = await startServer({ hub, host: '127.0.0.1', port: 0 });
+    try {
+      const res = await fetch(`${srv.url}/api/policy-check?source=db`);
+      assert.equal(res.status, 200);
+      const restRep = await res.json();
+      const sqliteRep = buildPolicyCheck(dbFile, { source: 'db', host: '127.0.0.1', authEnabled: false });
+      assert.equal(restRep.policy.slaMs, 7500);
+      assert.equal(restRep.policy.zThreshold, 2.25);
+      assert.equal(restRep.policyFingerprint, sqliteRep.policyFingerprint);
+    } finally {
+      await srv.close();
+      hub.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.1.0 audit fix #7 [INFO]: case-insensitive bearer scrubbing, 50-row cap in HTML & UI, and s.totalRules ?? 8', async () => {
+  // Lowercase & mixed-case bearer tokens detected & scrubbed
+  const lowerBearer = 'bearer LOWERCASE_SECRET_TOKEN_987654';
+  const upperBearer = 'BEARER UPPERCASE_SECRET_TOKEN_123456';
+  assert.equal(detectSecretKind(lowerBearer), 'bearer-token');
+  assert.equal(detectSecretKind(upperBearer), 'bearer-token');
+  assert.ok(!redactSecretValues(lowerBearer).includes('LOWERCASE_SECRET_TOKEN_987654'));
+  assert.ok(!cleanSecretSafe(lowerBearer).includes('LOWERCASE_SECRET_TOKEN_987654'));
+
+  const rep = computePolicyCheck({
+    policy: { ...getPolicyPreset('strict-finops'), notes: `auth ${lowerBearer}` },
+  });
+  assert.equal(rep.rules.find((r) => r.id === 'NO_PLAINTEXT_SECRETS_IN_POLICY').status, 'FAIL');
+  assert.ok(!formatPolicyCheckJson(rep).includes('LOWERCASE_SECRET_TOKEN_987654'));
+
+  // HTML formatter caps rendered rule rows at 50
+  const manyRules = Array.from({ length: 80 }, (_, i) => ({
+    id: `RULE_${i + 1}`,
+    title: `Rule ${i + 1}`,
+    status: 'PASS',
+    points: 12.5,
+    maxPoints: 12.5,
+    message: 'ok',
+    remediation: '',
+  }));
+  const html = formatPolicyCheckHtml({ verdict: 'COMPLIANT', score: 100, summary: { passed: 80, totalRules: 80 }, rules: manyRules });
+  assert.equal((html.match(/<tr><td class="num">/g) || []).length, 50, 'HTML table capped at 50 rows');
+
+  // UI VM sandbox caps rendered rule rows at 50 and displays totalRules: 0 as "0 / 0" (not "0 / 8")
+  const { document, byId, listeners } = createV310MockDom();
+  let callIdx = 0;
+  const responses = [
+    {
+      format: POLICY_CHECK_FORMAT,
+      source: 'db',
+      verdict: 'COMPLIANT',
+      score: 100,
+      policyFingerprint: 'abcdef0123456789',
+      summary: { passed: 0, warned: 0, failed: 0, totalRules: 0, passRatePct: 0, secretsDetected: 0 },
+      rules: [],
+    },
+    {
+      format: POLICY_CHECK_FORMAT,
+      source: 'db',
+      verdict: 'COMPLIANT',
+      score: 100,
+      policyFingerprint: 'abcdef0123456789',
+      summary: { passed: 80, warned: 0, failed: 0, totalRules: 80, passRatePct: 100, secretsDetected: 0 },
+      rules: manyRules,
+    },
+  ];
+  vm.runInNewContext(panelScript.body, {
+    document,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(responses[callIdx++]),
+    }),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+  await flush();
+  assert.equal(byId.get('v310KpiPassed').textContent, '0 / 0', 'totalRules: 0 renders 0 / 0 (not 0 / 8)');
+
+  const btn = byId.get('v310PolicyRunBtn');
+  btn.dataset.action = 'v310-policy-run';
+  listeners.click[0]({ target: btn });
+  await flush();
+  assert.equal(byId.get('v310PolicyRulesRows').children.length, 50, 'UI rules table capped at 50 rows');
+  assert.ok(panelScript.body.includes('report && typeof report.policyFingerprint'));
+});
+
+test('v3.1.0 audit fix #1b [HIGH]: trailing-punctuation & malformed credential URLs scrubbed while clean URLs stay byte-identical', () => {
+  const cleanUrl = 'https://example.com/docs/guide?tab=finops&page=2';
+  assert.equal(cleanSecretSafe(cleanUrl), cleanUrl, 'clean URL round-trips byte-for-byte');
+  assert.equal(sanitizePolicyText(cleanUrl), cleanUrl, 'sanitizePolicyText preserves clean URL');
+
+  const parenCred = 'See (postgres://admin:PAREN_PASS_123@db.internal:5432) now';
+  const cleanedParen = cleanSecretSafe(parenCred);
+  assert.ok(!cleanedParen.includes('PAREN_PASS_123'), 'trailing-paren credential URL scrubbed');
+  assert.ok(cleanedParen.includes('postgres://db.internal:5432)'), 'host & trailing paren preserved');
+
+  const malformedCred = 'broken postgres://admin:MALFORMED_PASS_456@[invalid';
+  assert.ok(!cleanSecretSafe(malformedCred).includes('MALFORMED_PASS_456'), 'malformed credential URL userinfo stripped');
+});
+
+test('v3.1.0 audit fix #5c [MEDIUM]: finiteOrNull accepts trimmed decimals and rejects scientific/hex strings; dailyCapUsd: 0 stays allowed', () => {
+  const base = getPolicyPreset('strict-finops');
+  const ruleById = (rep, id) => rep.rules.find((r) => r.id === id);
+
+  const trimmedValid = computePolicyCheck({
+    policy: { ...base, monthlyCapUsd: '  42.50  ', dailyCapUsd: '0', cloudReservePct: ' 20 ', slaMs: '10000', zThreshold: '3.0' },
+  });
+  assert.equal(trimmedValid.policy.monthlyCapUsd, 42.5);
+  assert.equal(trimmedValid.policy.dailyCapUsd, 0);
+  assert.equal(ruleById(trimmedValid, 'MONTHLY_BUDGET_CAPPED').status, 'PASS');
+  assert.equal(ruleById(trimmedValid, 'CLOUD_RESERVE_GUARDRAIL').status, 'PASS');
+
+  const nonDecimal = computePolicyCheck({
+    policy: { ...base, monthlyCapUsd: '1e4', cloudReservePct: '0x14', slaMs: '1e4' },
+  });
+  assert.equal(nonDecimal.policy.monthlyCapUsd, null);
+  assert.equal(nonDecimal.policy.cloudReservePct, null);
+  assert.equal(nonDecimal.policy.slaMs, null);
+  assert.equal(ruleById(nonDecimal, 'MONTHLY_BUDGET_CAPPED').status, 'FAIL');
+  assert.equal(ruleById(nonDecimal, 'CLOUD_RESERVE_GUARDRAIL').status, 'FAIL');
+  assert.equal(ruleById(nonDecimal, 'SLA_AND_ANOMALY_THRESHOLDS_BOUNDED').status, 'FAIL');
 });

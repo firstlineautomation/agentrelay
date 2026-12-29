@@ -114,6 +114,7 @@ import {
   formatPolicyCheckJson,
   formatPolicyCheckMarkdown,
   formatPolicyCheckText,
+  isValidPolicyHost,
   normalizePolicyCheckOptions,
 } from '../src/policy-check.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
@@ -152,9 +153,13 @@ function writeFileSecureNoFollow(targetPath, content) {
     fs.constants.O_WRONLY |
     fs.constants.O_CREAT |
     fs.constants.O_TRUNC |
-    (fs.constants.O_NOFOLLOW || 0);
+    (fs.constants.O_NOFOLLOW || 0) |
+    (fs.constants.O_NONBLOCK || 0);
   const fd = fs.openSync(targetPath, openFlags, 0o600);
   try {
+    if (!fs.fstatSync(fd).isFile()) {
+      throw new Error('Refusing to write to non-regular file');
+    }
     const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
     let offset = 0;
     while (offset < buf.length) {
@@ -1035,7 +1040,12 @@ async function main() {
       throw new Error('Specify either --html <path> or --out <path>, not both');
     }
 
-    const hostOpt = typeof flags.host === 'string' && flags.host.trim() ? flags.host.trim() : DEFAULT_HOST;
+    const rawHostFlag = flags.host === undefined ? DEFAULT_HOST : String(flags.host);
+    const hostOpt = rawHostFlag.trim();
+    // eslint-disable-next-line no-control-regex
+    if (!hostOpt || hostOpt.length > 253 || /[\s\u0000-\u001f\u007f/?#@]/.test(hostOpt) || !isValidPolicyHost(rawHostFlag)) {
+      throw new Error('--host must be a host name or IP address (max 253 characters)');
+    }
     const authEnabledOpt = Boolean(process.env.AGENTRELAY_PASSWORD && String(process.env.AGENTRELAY_PASSWORD).trim());
     const policyOpts = {
       source: flags.source,
@@ -1046,8 +1056,12 @@ async function main() {
       appVersion: APP_VERSION,
     };
     const normalizedOpts = normalizePolicyCheckOptions(policyOpts, { allowConfig: true });
+    const explicitDbFlag = typeof flags.db === 'string' && flags.db.trim().length > 0;
     const candidateDbPath = resolveDbPathNoCreate(dbPath);
     const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    if (normalizedOpts.source === 'db' && explicitDbFlag && candidateDbPath !== ':memory:' && !hasExistingDb) {
+      throw new Error(`Database file not found: ${candidateDbPath}`);
+    }
     let report;
     if (normalizedOpts.source === 'preset' || normalizedOpts.source === 'config') {
       report = buildPolicyCheck(null, policyOpts);

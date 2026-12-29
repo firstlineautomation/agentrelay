@@ -64,7 +64,7 @@ const SECRET_KEY_SUFFIXES = [
 ];
 const SECRET_QUERY_PARAMS = new Set(['key', 'apikey', 'api_key', 'access_token', 'token', 'auth', 'secret', 'password']);
 const SECRET_VALUE_RE =
-  /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})/g;
+  /(sk-or-v1-[A-Za-z0-9]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|\b[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{8,})/g;
 
 const SECRET_VALUE_TEST_RE = new RegExp(SECRET_VALUE_RE.source);
 
@@ -2690,6 +2690,23 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     return parsed;
   }
 
+  function getPolicyCheckSettings() {
+    const row = db.prepare('SELECT value_json FROM settings WHERE key = ?').get('policy_check');
+    if (!row || typeof row.value_json !== 'string' || !row.value_json.trim()) return {};
+    if (Buffer.byteLength(row.value_json, 'utf8') > 256 * 1024) return {};
+    try {
+      const parsed = JSON.parse(row.value_json, (k, v) => {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+          throw new Error('forbidden prototype key');
+        }
+        return v;
+      });
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
   function putSetting(key, value) {
     db.prepare(
       `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
@@ -4237,6 +4254,7 @@ export function createHub({ dbPath, now = () => Date.now() } = {}) {
     getTierReportMarkdown,
     getPrivacyPolicy,
     setPrivacyPolicy,
+    getPolicyCheckSettings,
     setAgentZdr,
     resolveAgentZdr,
     getColdStartPolicy,

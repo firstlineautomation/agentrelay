@@ -10226,11 +10226,11 @@
         const passed = fmtInt(s.passed);
         const warned = fmtInt(s.warned);
         const failed = fmtInt(s.failed);
-        const total = fmtInt(s.totalRules || 8);
+        const total = fmtInt(s.totalRules ?? 8);
         const secretsNum = parseNum(s.secretsDetected);
         const secretsCount = Number.isFinite(secretsNum) && secretsNum > 0 ? Math.round(secretsNum) : 0;
         const ciGatePass = vm.label !== 'NON_COMPLIANT';
-        const fpRaw = typeof report.policyFingerprint === 'string' && /^[a-f0-9]{8,64}$/i.test(report.policyFingerprint)
+        const fpRaw = report && typeof report.policyFingerprint === 'string' && /^[a-f0-9]{8,64}$/i.test(report.policyFingerprint)
           ? report.policyFingerprint.slice(0, 16)
           : '0000000000000000';
 
@@ -10269,7 +10269,7 @@
         $('v310KpiCiGateNote').textContent = ciGatePass ? 'Exit 0 on --strict' : 'Exit 2 on --strict';
 
         const rulesRaw = Array.isArray(report && report.rules)
-          ? report.rules.filter((r) => r && typeof r === 'object' && !Array.isArray(r))
+          ? report.rules.filter((r) => r && typeof r === 'object' && !Array.isArray(r)).slice(0, 50)
           : [];
         const tbody = $('v310PolicyRulesRows');
         if (rulesRaw.length) {
