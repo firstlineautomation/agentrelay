@@ -26,7 +26,17 @@
  * Period-over-period: the most recent ⌊days ÷ 2⌋ days vs the earlier ⌈days ÷ 2⌉ days, compared on
  * per-day averages so unequal halves stay comparable.
  */
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { computePolicyAdvice } from './advisor.mjs';
+import {
+  cleanSecretSafe,
+  computeSpendAnomalies,
+} from './anomalies.mjs';
 import { toCsv } from './csv.mjs';
+import { computeBudgetForecast } from './forecast.mjs';
+import { defangUrls, escHtml } from './report-html.mjs';
+import { DEFAULT_BUDGET, DEFAULT_ROUTING_RULES } from './router.mjs';
 
 export const DIGEST_FORMAT = 'agentrelay-spend-digest';
 export const DIGEST_MIN_DAYS = 2;
@@ -407,9 +417,12 @@ const signedPct = (n) => (n === null || n === undefined ? 'n/a' : `${n > 0 ? '+'
 /** Markdown cell / inline text: flatten whitespace, escape Markdown + HTML-significant characters. */
 const md = (s) => String(s ?? '').replace(/[\r\n\t]+/g, ' ').replace(/([\\|`*_[\]<>])/g, '\\$1');
 
-/** Markdown executive digest. */
+/** Markdown executive digest (dispatches v2.8.0 multi-workspace executive digest vs v1.7.0 daily spend digest). */
 export function formatDigestMarkdown(digest) {
-  const d = digest || computeSpendDigest();
+  if (digest && typeof digest === 'object' && digest.format === EXEC_DIGEST_FORMAT) {
+    return formatExecDigestMarkdown(digest);
+  }
+  const d = digest && typeof digest === 'object' ? digest : computeSpendDigest();
   const t = d.totals;
   const p = d.period;
   const lines = [
@@ -483,4 +496,1666 @@ export function formatDigestCsv(digest) {
     ...d.recommendations.map((r) => toRow('recommendation', r.code, { detail: r.text })),
   ];
   return toCsv(DIGEST_CSV_COLUMNS.map(([col]) => col), rows);
+}
+
+/* ========================================================================= */
+/* v2.8.0 — Multi-Workspace Executive Digest & Quota-Pacing Rollup           */
+/* (zero external dependencies, zero network calls, 100% read-only)          */
+/* ========================================================================= */
+
+export const EXEC_DIGEST_FORMAT = 'agentrelay-executive-digest';
+export const EXEC_DIGEST_SCHEMA_VERSION = 1;
+export const EXEC_DIGEST_PERIODS = Object.freeze(['daily', 'weekly', 'monthly']);
+export const EXEC_DIGEST_DEFAULT_PERIOD = 'weekly';
+export const EXEC_DIGEST_PERIOD_DAYS = Object.freeze({
+  daily: 1,
+  weekly: 7,
+  monthly: 30,
+});
+export const EXEC_DIGEST_PROFILES = Object.freeze(['ledger', 'balanced', 'bulk-heavy', 'deep-review']);
+export const EXEC_DIGEST_DEFAULT_PROFILE = 'ledger';
+export const EXEC_DIGEST_STATUSES = Object.freeze(['HEALTHY', 'ATTENTION', 'ACTION_REQUIRED']);
+export const EXEC_DIGEST_TRENDS = Object.freeze(['IMPROVING', 'STEADY', 'DRIFTING']);
+export const EXEC_DIGEST_QUERY_PARAMS = Object.freeze(['period', 'profile', 'workspace', 'monthlyBudgetUsd']);
+export const EXEC_DIGEST_MAX_WORKSPACES = 50;
+export const EXEC_DIGEST_MAX_ACTIONS = 5;
+export const EXEC_DIGEST_MAX_ROWS = 250_000;
+export const EXEC_DIGEST_MIN_BUDGET_USD = 0.01;
+export const EXEC_DIGEST_MAX_BUDGET_USD = 1_000_000;
+export const EXEC_DIGEST_MAX_WORKSPACE_LENGTH = 128;
+
+const EXEC_MINUTE = 60_000;
+const EXEC_HOUR = 3_600_000;
+const EXEC_MAX_ENTRY_COST_USD = 1e9;
+const EXEC_MAX_TOTAL_COST_USD = EXEC_MAX_ENTRY_COST_USD * EXEC_DIGEST_MAX_ROWS;
+const EXEC_MAX_ENTRY_TOKENS = 1e12;
+const EXEC_MAX_TOTAL_TOKENS = EXEC_MAX_ENTRY_TOKENS * EXEC_DIGEST_MAX_ROWS;
+const EXEC_MAX_ENTRY_LATENCY_MS = 3_600_000;
+const EXEC_MAX_SAFE_DATE_MS = 8.64e15;
+
+// eslint-disable-next-line no-control-regex
+const EXEC_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+const EXEC_TIER_ALIASES = Object.assign(Object.create(null), {
+  local: 'local',
+  tier1: 'local',
+  t1: 'local',
+  overflow: 'overflow',
+  tier2: 'overflow',
+  t2: 'overflow',
+  cloud: 'cloud',
+  primary: 'cloud',
+  tier3: 'cloud',
+  t3: 'cloud',
+});
+
+const EXEC_PRIORITY_RANK = Object.assign(Object.create(null), {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+});
+
+const EXEC_STATUS_ADVICE = Object.assign(Object.create(null), {
+  HEALTHY: 'All workspaces are pacing within monthly budget, routing efficiently across tiers, and clear of spend anomalies.',
+  ATTENTION: 'Optimization opportunities, pacing drift, or medium anomalies detected across workspaces; review action items below.',
+  ACTION_REQUIRED: 'Immediate attention required: budget overrun trajectory, active circuit-breaker trigger, or severe misrouting detected.',
+});
+
+const execFiniteNum = (n) => {
+  const v = Number(n);
+  return Number.isFinite(v) ? v : 0;
+};
+const execSafeNonNeg = (v, max = Infinity) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Number.isFinite(max) ? Math.min(n, max) : n;
+};
+const execRound6 = (n) => {
+  const v = execFiniteNum(n);
+  const scaled = v * 1e6;
+  return Number.isFinite(scaled) ? Math.round(scaled) / 1e6 : 0;
+};
+const execRound2 = (n) => {
+  const v = execFiniteNum(n);
+  const scaled = v * 100;
+  return Number.isFinite(scaled) ? Math.round(scaled) / 100 : 0;
+};
+const execPct = (part, whole) =>
+  Number.isFinite(part) && Number.isFinite(whole) && whole > 0 ? execRound2((part / whole) * 100) : 0;
+
+const sanitizeExecLabel = (s, maxLen = EXEC_DIGEST_MAX_WORKSPACE_LENGTH, fallback = 'default') => {
+  // Scrub secrets -> strip ANSI/control -> re-scrub secrets BEFORE truncation
+  const cleaned = cleanSecretSafe(String(s ?? '').trim())
+    .slice(0, maxLen)
+    .trim();
+  return cleaned || fallback;
+};
+
+const execHashTag = (s) => crypto.createHash('sha256').update(String(s ?? ''), 'utf8').digest('hex').slice(0, 8);
+
+/* ------------------------------------------------------------------------- */
+/* Option Validation & Strict 4-Param Query Allowlist                        */
+/* ------------------------------------------------------------------------- */
+
+function parseExecPeriod(val) {
+  if (isBlank(val)) return EXEC_DIGEST_DEFAULT_PERIOD;
+  if (typeof val !== 'string') {
+    throw badRequest(`period must be one of: ${EXEC_DIGEST_PERIODS.join(', ')}`);
+  }
+  const norm = val.trim().toLowerCase();
+  if (!EXEC_DIGEST_PERIODS.includes(norm)) {
+    throw badRequest(`period must be one of: ${EXEC_DIGEST_PERIODS.join(', ')}`);
+  }
+  return norm;
+}
+
+function parseExecProfile(val) {
+  if (isBlank(val)) return EXEC_DIGEST_DEFAULT_PROFILE;
+  if (typeof val !== 'string') {
+    throw badRequest(`profile must be one of: ${EXEC_DIGEST_PROFILES.join(', ')}`);
+  }
+  const norm = val.trim().toLowerCase();
+  if (!EXEC_DIGEST_PROFILES.includes(norm)) {
+    throw badRequest(`profile must be one of: ${EXEC_DIGEST_PROFILES.join(', ')}`);
+  }
+  return norm;
+}
+
+function parseExecWorkspace(val) {
+  if (isBlank(val)) return null;
+  if (typeof val !== 'string') throw badRequest('workspace must be a string');
+  if (val.length > EXEC_DIGEST_MAX_WORKSPACE_LENGTH) {
+    throw badRequest(`workspace must be ${EXEC_DIGEST_MAX_WORKSPACE_LENGTH} characters or fewer`);
+  }
+  if (EXEC_CONTROL_CHARS_RE.test(val)) {
+    throw badRequest('workspace must contain printable characters only');
+  }
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'all') return null;
+  return trimmed;
+}
+
+function parseExecMonthlyBudget(val) {
+  if (isBlank(val)) return null;
+  const n =
+    typeof val === 'number'
+      ? val
+      : typeof val === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(val)
+        ? Number(val)
+        : NaN;
+  if (!Number.isFinite(n) || n < EXEC_DIGEST_MIN_BUDGET_USD || execRound6(n) <= 0 || n > EXEC_DIGEST_MAX_BUDGET_USD) {
+    throw badRequest(
+      `monthlyBudgetUsd must be a finite number between ${EXEC_DIGEST_MIN_BUDGET_USD} and ${EXEC_DIGEST_MAX_BUDGET_USD}`
+    );
+  }
+  return execRound6(n);
+}
+
+/**
+ * Validate & normalize v2.8.0 executive digest options.
+ * Throws Error with `statusCode: 400` on invalid input.
+ */
+export function normalizeExecDigestOptions({ period, profile, workspace, monthlyBudgetUsd } = {}) {
+  const normalizedPeriod = parseExecPeriod(period);
+  return {
+    period: normalizedPeriod,
+    periodDays: EXEC_DIGEST_PERIOD_DAYS[normalizedPeriod],
+    profile: parseExecProfile(profile),
+    workspace: parseExecWorkspace(workspace),
+    monthlyBudgetUsd: parseExecMonthlyBudget(monthlyBudgetUsd),
+  };
+}
+
+/**
+ * Validate URLSearchParams for v2.8.0 GET /api/digest executive mode.
+ * Strict 4-param allowlist: `period`, `profile`, `workspace`, `monthlyBudgetUsd`.
+ * Unknown, duplicate, blank (non-workspace), prototype, or out-of-bounds params throw 400 without reflection.
+ */
+export function parseExecDigestQuery(searchParams) {
+  const raw = Object.create(null);
+  for (const name of new Set(searchParams.keys())) {
+    if (!EXEC_DIGEST_QUERY_PARAMS.includes(name)) {
+      throw badRequest(`unknown query parameter (allowed: ${EXEC_DIGEST_QUERY_PARAMS.join(', ')})`);
+    }
+    if (searchParams.getAll(name).length > 1) {
+      throw badRequest(`${name} may only be given once`);
+    }
+    const val = searchParams.get(name);
+    if (name !== 'workspace' && (val === null || !String(val).trim())) {
+      throw badRequest(`${name} must not be blank`);
+    }
+    raw[name] = val;
+  }
+  return normalizeExecDigestOptions(raw);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Deterministic Synthetic Multi-Workspace Profiles                          */
+/* (balanced -> HEALTHY | bulk-heavy -> ATTENTION | deep-review -> ACTION)   */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Generate deterministic synthetic ledger rows across both current and prior periods
+ * (`2 * periodDays` total span) for `balanced`, `bulk-heavy`, or `deep-review`.
+ */
+export function generateSyntheticExecDigestRows(
+  profile,
+  { period = EXEC_DIGEST_DEFAULT_PERIOD, nowMs = Date.now() } = {}
+) {
+  const p = EXEC_DIGEST_PERIODS.includes(String(period || '').toLowerCase())
+    ? String(period).toLowerCase()
+    : EXEC_DIGEST_DEFAULT_PERIOD;
+  const periodDays = EXEC_DIGEST_PERIOD_DAYS[p];
+  const totalDays = periodDays * 2;
+  const rawNow = Number(nowMs);
+  const safeNow =
+    Number.isFinite(rawNow) && Math.abs(rawNow) <= EXEC_MAX_SAFE_DATE_MS - totalDays * DAY ? rawNow : Date.now();
+
+  if (profile !== 'balanced' && profile !== 'bulk-heavy' && profile !== 'deep-review') {
+    return [];
+  }
+
+  const rows = [];
+  const cloudInRate = DEFAULT_BUDGET.cloudInputPerM / 1e6;
+  const cloudOutRate = DEFAULT_BUDGET.cloudOutputPerM / 1e6;
+  const estCloud = (inTok, outTok) => execRound6(inTok * cloudInRate + outTok * cloudOutRate);
+
+  const pushRow = (ws, tier, inTok, outTok, costUsd, latencyMs, ts) => {
+    if (ts < safeNow - totalDays * DAY || ts > safeNow) return;
+    const baseUsd = Math.max(costUsd, estCloud(inTok, outTok));
+    rows.push({
+      workspace: ws,
+      tier,
+      inputTokens: inTok,
+      outputTokens: outTok,
+      actualCostUsd: execRound6(costUsd),
+      estimatedCloudCostUsd: execRound6(baseUsd),
+      latencyMs,
+      status: 'ok',
+      fallback: false,
+      createdAt: ts,
+    });
+  };
+
+  if (profile === 'balanced') {
+    // Healthy multi-workspace offload (~88% offload current vs ~80% prior), ~$0.12/day (~$3.60/mo vs $10 budget)
+    // Complex cloud calls use >= 500 output tokens (never short-output misroutes) & <= 11k chars -> Advisor OPTIMAL, Forecast ON_TRACK, Breaker CLOSED -> HEALTHY
+    const wss = ['hq', 'api', 'docs', 'research'];
+    for (let d = totalDays - 1; d >= 0; d--) {
+      const isCurrent = d < periodDays;
+      const dayAnchor = safeNow - d * DAY - 25 * EXEC_MINUTE;
+      for (let i = 0; i < 12; i++) {
+        const ts = dayAnchor - i * 110 * EXEC_MINUTE;
+        const ws = wss[(d + i) % wss.length];
+        let tier;
+        if (isCurrent) {
+          // 8 local, 3 overflow, 1 cloud -> 91.7% offload
+          tier = i < 8 ? 'local' : i < 11 ? 'overflow' : 'cloud';
+        } else {
+          // 7 local, 3 overflow, 2 cloud -> 83.3% offload
+          tier = i < 7 ? 'local' : i < 10 ? 'overflow' : 'cloud';
+        }
+        const inTok = tier === 'overflow' ? 4500 + (i % 3) * 300 : tier === 'cloud' ? 2200 + (i % 3) * 200 : 850 + (i % 4) * 120;
+        const outTok = tier === 'cloud' ? 520 + (i % 3) * 60 : tier === 'overflow' ? 320 + (i % 3) * 40 : 160 + (i % 4) * 25;
+        const cost = tier === 'local' ? 0 : tier === 'overflow' ? 0.008 : 0.032;
+        const lat = tier === 'local' ? 340 + (i % 4) * 35 : tier === 'overflow' ? 780 + (i % 3) * 60 : 1350 + (i % 3) * 90;
+        pushRow(ws, tier, inTok, outTok, cost, lat, ts);
+      }
+    }
+    return rows;
+  }
+
+  if (profile === 'bulk-heavy') {
+    // Moderate optimization opportunity: routine short summaries in 'docs' & 'ops' going to cloud (~$0.24/day -> ~$7.20/mo ON_TRACK/AT_RISK)
+    // Advisor flags LOCAL_OFFLOAD_SHORT_CLOUD -> TUNABLE (not UNDER_OPTIMIZED), Breaker stays CLOSED/HALF_OPEN -> ATTENTION!
+    const wss = ['docs', 'ops', 'hq', 'api'];
+    for (let d = totalDays - 1; d >= 0; d--) {
+      const isCurrent = d < periodDays;
+      const dayAnchor = safeNow - d * DAY - 25 * EXEC_MINUTE;
+      for (let i = 0; i < 12; i++) {
+        const ts = dayAnchor - i * 110 * EXEC_MINUTE;
+        const ws = wss[(d + i) % wss.length];
+        let tier;
+        let inTok;
+        let outTok;
+        let cost;
+        if (isCurrent) {
+          // 6 local, 2 overflow, 4 cloud (short outputs <= 180 tokens on docs/ops -> Advisor TUNABLE)
+          tier = i < 6 ? 'local' : i < 8 ? 'overflow' : 'cloud';
+          inTok = tier === 'overflow' ? 4200 : tier === 'cloud' ? 950 + (i % 3) * 150 : 800 + (i % 3) * 100;
+          outTok = tier === 'cloud' ? 140 + (i % 3) * 20 : tier === 'overflow' ? 260 : 150 + (i % 3) * 20;
+          cost = tier === 'local' ? 0 : tier === 'overflow' ? 0.012 : 0.048;
+        } else {
+          // Prior period: healthier 8 local, 2 overflow, 2 cloud -> docs/ops drifting mildly
+          tier = i < 8 ? 'local' : i < 10 ? 'overflow' : 'cloud';
+          inTok = tier === 'overflow' ? 4200 : tier === 'cloud' ? 1800 : 800 + (i % 3) * 100;
+          outTok = tier === 'cloud' ? 420 : tier === 'overflow' ? 260 : 150 + (i % 3) * 20;
+          cost = tier === 'local' ? 0 : tier === 'overflow' ? 0.012 : 0.045;
+        }
+        const lat = tier === 'local' ? 380 + (i % 4) * 40 : tier === 'overflow' ? 880 + (i % 3) * 70 : 1680 + (i % 3) * 120;
+        pushRow(ws, tier, inTok, outTok, cost, lat, ts);
+      }
+    }
+    return rows;
+  }
+
+  // profile === 'deep-review'
+  // Heavy cloud spend surge + runaway retry burst in 'billing' + large-context cloud misroutes -> OVER_BUDGET + OPEN -> ACTION_REQUIRED!
+  const wss = ['billing', 'research', 'api', 'hq'];
+  for (let d = totalDays - 1; d >= 0; d--) {
+    const isCurrent = d < periodDays;
+    const dayAnchor = safeNow - d * DAY - 30 * EXEC_MINUTE;
+    for (let i = 0; i < 12; i++) {
+      const ts = dayAnchor - i * 105 * EXEC_MINUTE;
+      const ws = wss[(d + i) % wss.length];
+      if (isCurrent) {
+        // 3 local, 2 overflow, 7 cloud (heavy spend ~$0.92/day -> ~$27.60/mo OVER_BUDGET)
+        const tier = i < 3 ? 'local' : i < 5 ? 'overflow' : 'cloud';
+        const isLargeCtx = tier === 'cloud' && i % 2 === 0;
+        const inTok = isLargeCtx ? 6500 : tier === 'cloud' ? 1200 : tier === 'overflow' ? 4800 : 900;
+        const outTok = isLargeCtx ? 680 : tier === 'cloud' ? 180 : 220;
+        const cost = tier === 'local' ? 0 : tier === 'overflow' ? 0.025 : isLargeCtx ? 0.16 : 0.09;
+        const lat = tier === 'local' ? 420 : tier === 'overflow' ? 1100 : 2450 + (i % 3) * 200;
+        pushRow(ws, tier, inTok, outTok, cost, lat, ts);
+      } else {
+        // Prior period: steady modest spend (~$0.22/day)
+        const tier = i < 7 ? 'local' : i < 10 ? 'overflow' : 'cloud';
+        const inTok = tier === 'overflow' ? 4200 : 1000;
+        const outTok = tier === 'cloud' ? 420 : 190;
+        const cost = tier === 'local' ? 0 : tier === 'overflow' ? 0.02 : 0.08;
+        const lat = tier === 'local' ? 350 : tier === 'overflow' ? 850 : 1500;
+        pushRow(ws, tier, inTok, outTok, cost, lat, ts);
+      }
+    }
+  }
+  // Inject 12-request rapid cloud retry burst in 'billing' within 3 minutes (triggers OPEN circuit breaker!)
+  const burstStart = safeNow - 5 * EXEC_MINUTE;
+  for (let i = 0; i < 12; i++) {
+    const ts = burstStart + i * 14_000;
+    pushRow('billing', 'cloud', 5800 + i * 250, 950 + i * 90, 0.45, 2900 + i * 70, ts);
+  }
+  return rows;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Core Pure Computation Engine                                              */
+/* ------------------------------------------------------------------------- */
+
+function normalizeExecRow(row, pricing) {
+  if (!row || typeof row !== 'object') return null;
+  const rawTs = row.createdAt ?? row.created_at;
+  const ts = typeof rawTs === 'number' ? rawTs : Date.parse(rawTs);
+  if (!Number.isFinite(ts)) return null;
+
+  const rawTier = String(row.tier ?? '').trim().toLowerCase();
+  if (!Object.hasOwn(EXEC_TIER_ALIASES, rawTier)) return null;
+  const tier = EXEC_TIER_ALIASES[rawTier];
+
+  const workspace = sanitizeExecLabel(row.workspace || 'default', EXEC_DIGEST_MAX_WORKSPACE_LENGTH, 'default');
+  const inputTokens = Math.round(execSafeNonNeg(row.inputTokens ?? row.input_tokens_est, EXEC_MAX_ENTRY_TOKENS));
+  const outputTokens = Math.round(execSafeNonNeg(row.outputTokens ?? row.output_tokens_est, EXEC_MAX_ENTRY_TOKENS));
+  const actualCostUsd = execRound6(execSafeNonNeg(row.actualCostUsd ?? row.actual_cost_usd, EXEC_MAX_ENTRY_COST_USD));
+
+  const rawEst = row.estimatedCloudCostUsd ?? row.estimated_cloud_cost_usd;
+  let estimatedCloudCostUsd = execRound6(execSafeNonNeg(rawEst, EXEC_MAX_ENTRY_COST_USD));
+  if (estimatedCloudCostUsd <= 0 && (inputTokens > 0 || outputTokens > 0 || actualCostUsd > 0)) {
+    const derived =
+      (inputTokens * execSafeNonNeg(pricing.cloudInputPerM, 1e6)) / 1e6 +
+      (outputTokens * execSafeNonNeg(pricing.cloudOutputPerM, 1e6)) / 1e6;
+    estimatedCloudCostUsd = execRound6(Math.min(EXEC_MAX_ENTRY_COST_USD, Math.max(actualCostUsd, derived)));
+  }
+
+  const rawLat = row.latencyMs ?? row.latency_ms;
+  const latNum =
+    rawLat === null || rawLat === undefined || rawLat === '' || typeof rawLat === 'boolean' ? NaN : Number(rawLat);
+  const latencyMs =
+    Number.isFinite(latNum) && latNum >= 0 ? execRound2(Math.min(EXEC_MAX_ENTRY_LATENCY_MS, latNum)) : null;
+
+  return {
+    workspace,
+    tier,
+    inputTokens,
+    outputTokens,
+    actualCostUsd,
+    estimatedCloudCostUsd,
+    latencyMs,
+    ts,
+    createdAt: new Date(ts).toISOString(),
+  };
+}
+
+function emptyExecAcc() {
+  return {
+    requests: 0,
+    local: 0,
+    overflow: 0,
+    cloud: 0,
+    spendUsd: 0,
+    cloudBaselineUsd: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    latSum: 0,
+    latN: 0,
+  };
+}
+
+function addExecAcc(acc, r) {
+  acc.requests += 1;
+  if (r.tier === 'local') acc.local += 1;
+  else if (r.tier === 'overflow') acc.overflow += 1;
+  else acc.cloud += 1;
+  acc.spendUsd = Math.min(EXEC_MAX_TOTAL_COST_USD, acc.spendUsd + r.actualCostUsd);
+  acc.cloudBaselineUsd = Math.min(EXEC_MAX_TOTAL_COST_USD, acc.cloudBaselineUsd + r.estimatedCloudCostUsd);
+  acc.inputTokens = Math.min(EXEC_MAX_TOTAL_TOKENS, acc.inputTokens + r.inputTokens);
+  acc.outputTokens = Math.min(EXEC_MAX_TOTAL_TOKENS, acc.outputTokens + r.outputTokens);
+  if (r.latencyMs !== null) {
+    acc.latSum += r.latencyMs;
+    acc.latN += 1;
+  }
+}
+
+function finalizeExecAcc(acc) {
+  const spendUsd = execRound6(acc.spendUsd);
+  const cloudBaselineUsd = execRound6(acc.cloudBaselineUsd);
+  const savingsUsd = execRound6(Math.max(0, cloudBaselineUsd - spendUsd));
+  const offloadCount = acc.local + acc.overflow;
+  return {
+    requests: acc.requests,
+    localRequests: acc.local,
+    overflowRequests: acc.overflow,
+    cloudRequests: acc.cloud,
+    spendUsd,
+    cloudBaselineUsd,
+    savingsUsd,
+    offloadRatePct: execPct(offloadCount, acc.requests),
+    localSharePct: execPct(acc.local, acc.requests),
+    inputTokens: Math.round(acc.inputTokens),
+    outputTokens: Math.round(acc.outputTokens),
+    tokenVolume: Math.round(Math.min(EXEC_MAX_TOTAL_TOKENS, acc.inputTokens + acc.outputTokens)),
+    avgLatencyMs: acc.latN > 0 ? execRound2(acc.latSum / acc.latN) : null,
+    latencySamples: acc.latN,
+  };
+}
+
+function popDelta(cur, prev, roundFn = execRound6) {
+  const c = execFiniteNum(cur);
+  const p = execFiniteNum(prev);
+  const delta = roundFn(c - p);
+  const deltaPct = p > 0 ? execRound2(Math.max(-1e6, Math.min(1e6, ((c - p) / p) * 100))) : null;
+  return { current: roundFn(c), prior: roundFn(p), delta, deltaPct };
+}
+
+function dominantTierOf(acc, fallbackAcc) {
+  const src = acc.requests > 0 ? acc : fallbackAcc;
+  if (!src || src.requests === 0) return 'local';
+  if (src.cloud >= src.overflow && src.cloud >= src.local) return 'cloud';
+  if (src.overflow >= src.local) return 'overflow';
+  return 'local';
+}
+
+function workspaceTrendOf(cur, prev, spendDeltaPct, offloadDeltaPp) {
+  if (prev.requests === 0) {
+    if (cur.requests > 0 && cur.spendUsd > 0 && cur.offloadRatePct < 50) return 'DRIFTING';
+    return 'STEADY';
+  }
+  if (cur.requests === 0) return 'STEADY';
+  if (
+    offloadDeltaPp >= 5 ||
+    (prev.spendUsd >= 0.05 && spendDeltaPct !== null && spendDeltaPct <= -10 && offloadDeltaPp >= -2)
+  ) {
+    return 'IMPROVING';
+  }
+  if (
+    offloadDeltaPp <= -5 ||
+    (prev.spendUsd >= 0.05 && spendDeltaPct !== null && spendDeltaPct >= 20) ||
+    (prev.spendUsd === 0 && cur.spendUsd >= 0.1)
+  ) {
+    return 'DRIFTING';
+  }
+  return 'STEADY';
+}
+
+/**
+ * Pure, deterministic Multi-Workspace Executive Digest & Quota-Pacing Rollup.
+ * Synthesizes Period-over-Period scorecard, capped workspace leaderboard, and unified health
+ * from Forecast, Policy Advisor, and Anomaly Circuit-Breaker engines.
+ */
+export function computeExecutiveDigest({
+  rows = [],
+  period = EXEC_DIGEST_DEFAULT_PERIOD,
+  profile = EXEC_DIGEST_DEFAULT_PROFILE,
+  workspace = null,
+  monthlyBudgetUsd = null,
+  budget = null,
+  routingRules = null,
+  nowMs = Date.now(),
+  truncated = false,
+  appVersion = '',
+} = {}) {
+  const opts = normalizeExecDigestOptions({ period, profile, workspace, monthlyBudgetUsd });
+  const totalLookbackDays = opts.periodDays * 2;
+  const rawNow = Number(nowMs);
+  const nowTs =
+    Number.isFinite(rawNow) && Math.abs(rawNow) <= EXEC_MAX_SAFE_DATE_MS - totalLookbackDays * DAY
+      ? rawNow
+      : Date.now();
+
+  const currentStart = nowTs - opts.periodDays * DAY;
+  const priorStart = nowTs - totalLookbackDays * DAY;
+
+  const rawConfiguredMonthly = budget && typeof budget === 'object' ? Number(budget.monthlyCapUsd) : NaN;
+  const configuredMonthly =
+    Number.isFinite(rawConfiguredMonthly) && rawConfiguredMonthly > 0
+      ? Math.max(EXEC_DIGEST_MIN_BUDGET_USD, Math.min(EXEC_DIGEST_MAX_BUDGET_USD, rawConfiguredMonthly))
+      : DEFAULT_BUDGET.monthlyCapUsd;
+  const effectiveMonthlyBudgetUsd = execRound6(opts.monthlyBudgetUsd ?? configuredMonthly);
+
+  const clampedBudget = {
+    ...DEFAULT_BUDGET,
+    ...(budget && typeof budget === 'object' ? budget : {}),
+    monthlyCapUsd: effectiveMonthlyBudgetUsd,
+  };
+
+  const rawRows =
+    opts.profile === 'ledger'
+      ? Array.isArray(rows)
+        ? rows
+        : []
+      : generateSyntheticExecDigestRows(opts.profile, { period: opts.period, nowMs: nowTs });
+
+  const allWindowRows = [];
+  const currentRows = [];
+  const priorRows = [];
+  const wsMap = Object.create(null);
+
+  for (const r of rawRows) {
+    const item = normalizeExecRow(r, clampedBudget);
+    if (!item) continue;
+    if (item.ts < priorStart || item.ts > nowTs) continue;
+    if (opts.workspace && item.workspace.toLowerCase() !== opts.workspace.toLowerCase()) continue;
+
+    allWindowRows.push(item);
+    if (!Object.hasOwn(wsMap, item.workspace)) {
+      wsMap[item.workspace] = { current: emptyExecAcc(), prior: emptyExecAcc() };
+    }
+    if (item.ts >= currentStart) {
+      currentRows.push(item);
+      addExecAcc(wsMap[item.workspace].current, item);
+    } else {
+      priorRows.push(item);
+      addExecAcc(wsMap[item.workspace].prior, item);
+    }
+    if (allWindowRows.length >= EXEC_DIGEST_MAX_ROWS) break;
+  }
+
+  // Canonical sort for deterministic downstream math
+  allWindowRows.sort((a, b) => a.ts - b.ts || cmpStr(a.workspace, b.workspace) || cmpStr(a.tier, b.tier));
+  currentRows.sort((a, b) => a.ts - b.ts || cmpStr(a.workspace, b.workspace) || cmpStr(a.tier, b.tier));
+
+  const curAcc = emptyExecAcc();
+  const prevAcc = emptyExecAcc();
+  for (const r of currentRows) addExecAcc(curAcc, r);
+  for (const r of priorRows) addExecAcc(prevAcc, r);
+
+  const currentSummary = finalizeExecAcc(curAcc);
+  const priorSummary = finalizeExecAcc(prevAcc);
+
+  const latencyDelta =
+    currentSummary.avgLatencyMs !== null && priorSummary.avgLatencyMs !== null
+      ? popDelta(currentSummary.avgLatencyMs, priorSummary.avgLatencyMs, execRound2)
+      : {
+          current: currentSummary.avgLatencyMs,
+          prior: priorSummary.avgLatencyMs,
+          delta: null,
+          deltaPct: null,
+        };
+
+  const deltas = {
+    spendUsd: popDelta(currentSummary.spendUsd, priorSummary.spendUsd, execRound6),
+    savingsUsd: popDelta(currentSummary.savingsUsd, priorSummary.savingsUsd, execRound6),
+    offloadRatePct: {
+      current: currentSummary.offloadRatePct,
+      prior: priorSummary.offloadRatePct,
+      deltaPp: execRound2(currentSummary.offloadRatePct - priorSummary.offloadRatePct),
+    },
+    requests: popDelta(currentSummary.requests, priorSummary.requests, (v) => Math.round(execFiniteNum(v))),
+    tokenVolume: popDelta(currentSummary.tokenVolume, priorSummary.tokenVolume, (v) => Math.round(execFiniteNum(v))),
+    avgLatencyMs: latencyDelta,
+  };
+
+  // Multi-Workspace Leaderboard (sorted by spend DESC, savings DESC, requests DESC, workspace ASC; capped at 50)
+  const allWorkspaces = Object.keys(wsMap).map((wsName) => {
+    const pair = wsMap[wsName];
+    const cur = finalizeExecAcc(pair.current);
+    const prev = finalizeExecAcc(pair.prior);
+    const spendDelta = popDelta(cur.spendUsd, prev.spendUsd, execRound6);
+    const offloadDeltaPp = execRound2(cur.offloadRatePct - prev.offloadRatePct);
+    const trend = workspaceTrendOf(cur, prev, spendDelta.deltaPct, offloadDeltaPp);
+    return {
+      workspace: wsName,
+      requests: cur.requests,
+      priorRequests: prev.requests,
+      spendUsd: cur.spendUsd,
+      priorSpendUsd: prev.spendUsd,
+      spendDeltaUsd: spendDelta.delta,
+      spendDeltaPct: spendDelta.deltaPct,
+      cloudBaselineUsd: cur.cloudBaselineUsd,
+      savingsUsd: cur.savingsUsd,
+      priorSavingsUsd: prev.savingsUsd,
+      offloadRatePct: cur.offloadRatePct,
+      priorOffloadRatePct: prev.offloadRatePct,
+      offloadDeltaPp,
+      localSharePct: cur.localSharePct,
+      tokenVolume: cur.tokenVolume,
+      avgLatencyMs: cur.avgLatencyMs,
+      dominantTier: dominantTierOf(pair.current, pair.prior),
+      tierCounts: {
+        local: cur.localRequests,
+        overflow: cur.overflowRequests,
+        cloud: cur.cloudRequests,
+      },
+      trend,
+    };
+  });
+
+  allWorkspaces.sort(
+    (a, b) =>
+      b.spendUsd - a.spendUsd ||
+      b.savingsUsd - a.savingsUsd ||
+      b.requests - a.requests ||
+      cmpStr(a.workspace, b.workspace)
+  );
+  const totalWorkspaces = allWorkspaces.length;
+  const workspacesTruncated = totalWorkspaces > EXEC_DIGEST_MAX_WORKSPACES;
+  const workspaces = allWorkspaces.slice(0, EXEC_DIGEST_MAX_WORKSPACES);
+
+  // Unified Executive Health Synthesis across Forecast, Policy Advisor, and Anomaly Circuit-Breaker
+  const forecastReport = computeBudgetForecast({
+    rows: currentRows,
+    days: opts.periodDays,
+    workspace: opts.workspace,
+    monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
+    budget: clampedBudget,
+    nowMs: nowTs,
+  });
+
+  const advisorReport = computePolicyAdvice({
+    rows: currentRows,
+    days: opts.periodDays,
+    profile: 'ledger',
+    workspace: opts.workspace,
+    monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
+    budget: clampedBudget,
+    routingRules: routingRules || DEFAULT_ROUTING_RULES,
+    nowMs: nowTs,
+  });
+
+  const anomalyReport = computeSpendAnomalies({
+    rows: allWindowRows,
+    days: Math.min(90, totalLookbackDays),
+    profile: 'ledger',
+    workspace: opts.workspace,
+    monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
+    budget: clampedBudget,
+    nowMs: nowTs,
+  });
+
+  const forecastStatus =
+    forecastReport && typeof forecastReport.status === 'string' ? forecastReport.status : 'ON_TRACK';
+  const advisorGrade = advisorReport && typeof advisorReport.grade === 'string' ? advisorReport.grade : 'OPTIMAL';
+  const breakerStatus =
+    anomalyReport && anomalyReport.circuitBreaker && typeof anomalyReport.circuitBreaker.status === 'string'
+      ? anomalyReport.circuitBreaker.status
+      : 'CLOSED';
+
+  const driftingHotspots = workspaces.filter((w) => w.trend === 'DRIFTING' && w.spendUsd >= 0.25);
+
+  const executiveStatus =
+    forecastStatus === 'OVER_BUDGET' || breakerStatus === 'OPEN' || advisorGrade === 'UNDER_OPTIMIZED'
+      ? 'ACTION_REQUIRED'
+      : forecastStatus === 'AT_RISK' ||
+          breakerStatus === 'HALF_OPEN' ||
+          advisorGrade === 'TUNABLE' ||
+          driftingHotspots.length > 0
+        ? 'ATTENTION'
+        : 'HEALTHY';
+
+  const healthSynthesis = {
+    forecast: {
+      status: forecastStatus,
+      monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
+      projectedMonthEndUsd: execRound6(
+        forecastReport && forecastReport.budget ? forecastReport.budget.projectedMonthEndSpendUsd : 0
+      ),
+      projected30dUsd: execRound6(
+        forecastReport && forecastReport.projections && forecastReport.projections['30d']
+          ? forecastReport.projections['30d'].spendUsd
+          : 0
+      ),
+      budgetUtilizationPct: execRound2(
+        forecastReport && forecastReport.budget ? forecastReport.budget.projectedUtilizationPct : 0
+      ),
+      daysUntilExhaustion:
+        forecastReport && forecastReport.budget && forecastReport.budget.daysUntilExhaustion !== undefined
+          ? forecastReport.budget.daysUntilExhaustion
+          : null,
+    },
+    advisor: {
+      grade: advisorGrade,
+      healthScore: Math.max(0, Math.min(100, Math.round(execFiniteNum(advisorReport && advisorReport.healthScore)))),
+      projectedMonthlySavingsUsd: execRound6(
+        advisorReport && advisorReport.projected ? advisorReport.projected.monthlySavingsUsd : 0
+      ),
+      cloudQuotaSavedPct: execRound2(
+        advisorReport && advisorReport.projected ? advisorReport.projected.cloudQuotaSavedPct : 0
+      ),
+      recommendationCount: Array.isArray(advisorReport && advisorReport.recommendations)
+        ? advisorReport.recommendations.length
+        : 0,
+    },
+    anomalies: {
+      status: breakerStatus,
+      riskScore: Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(execFiniteNum(anomalyReport && anomalyReport.circuitBreaker && anomalyReport.circuitBreaker.riskScore))
+        )
+      ),
+      throttleRecommended: Boolean(
+        anomalyReport && anomalyReport.circuitBreaker && anomalyReport.circuitBreaker.throttleRecommended
+      ),
+      counts:
+        (anomalyReport && anomalyReport.circuitBreaker && anomalyReport.circuitBreaker.counts) || {
+          total: 0,
+          critical: 0,
+          high: 0,
+          medium: 0,
+          low: 0,
+        },
+    },
+  };
+
+  // Top 5 prioritized executive action items
+  const rawActions = [];
+  const seenActionIds = new Set();
+  const pushAction = (a) => {
+    if (!a || seenActionIds.has(a.id)) return;
+    seenActionIds.add(a.id);
+    rawActions.push(a);
+  };
+
+  const anomalyList = Array.isArray(anomalyReport && anomalyReport.anomalies) ? anomalyReport.anomalies : [];
+  for (const a of anomalyList.slice(0, 3)) {
+    if (!a || typeof a !== 'object') continue;
+    pushAction({
+      id: `ANOMALY:${cleanSecretSafe(a.code || 'UNKNOWN')}:${execHashTag(a.id || a.workspace || '')}`,
+      priority: Object.hasOwn(EXEC_PRIORITY_RANK, a.severity) ? a.severity : 'MEDIUM',
+      source: 'anomalies',
+      title: cleanSecretSafe(a.title || `Anomaly ${a.code}`),
+      detail: cleanSecretSafe(a.remediation || a.detail || ''),
+      impact: `Circuit ${breakerStatus} · Risk ${healthSynthesis.anomalies.riskScore}/100`,
+    });
+  }
+
+  if (forecastStatus === 'OVER_BUDGET' || forecastStatus === 'AT_RISK') {
+    pushAction({
+      id: `FORECAST:${forecastStatus}`,
+      priority: forecastStatus === 'OVER_BUDGET' ? 'CRITICAL' : 'HIGH',
+      source: 'forecast',
+      title:
+        forecastStatus === 'OVER_BUDGET'
+          ? `Projected month-end spend ($${healthSynthesis.forecast.projectedMonthEndUsd.toFixed(2)}) exceeds $${effectiveMonthlyBudgetUsd.toFixed(2)} budget`
+          : `Projected month-end spend ($${healthSynthesis.forecast.projectedMonthEndUsd.toFixed(2)}) is at ${healthSynthesis.forecast.budgetUtilizationPct.toFixed(1)}% of monthly budget`,
+      detail:
+        'Shift routine summaries, drafts, and parsing to free Tier 1 local or low-cost Tier 2 overflow to stay inside monthly quota.',
+      impact:
+        healthSynthesis.forecast.daysUntilExhaustion !== null
+          ? `Budget exhaustion in ~${healthSynthesis.forecast.daysUntilExhaustion}d`
+          : `${healthSynthesis.forecast.budgetUtilizationPct.toFixed(1)}% utilization`,
+    });
+  }
+
+  const advisorRecs = Array.isArray(advisorReport && advisorReport.recommendations) ? advisorReport.recommendations : [];
+  for (const rec of advisorRecs.slice(0, 2)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const prio = rec.severity === 'HIGH' ? 'HIGH' : rec.severity === 'MEDIUM' ? 'MEDIUM' : 'LOW';
+    pushAction({
+      id: `ADVISOR:${cleanSecretSafe(rec.id || 'REC')}`,
+      priority: prio,
+      source: 'advisor',
+      title: cleanSecretSafe(rec.title || 'Optimize routing thresholds'),
+      detail: cleanSecretSafe(rec.action || rec.summary || ''),
+      impact: `Est. save $${execRound2(rec.monthlySavingsUsd).toFixed(2)}/mo · ${execRound2(rec.cloudQuotaSavedPct).toFixed(1)}% cloud quota`,
+    });
+  }
+
+  for (const ws of driftingHotspots.slice(0, 2)) {
+    pushAction({
+      id: `WORKSPACE_DRIFT:${execHashTag(ws.workspace)}`,
+      priority: ws.spendUsd >= 2 ? 'HIGH' : 'MEDIUM',
+      source: 'workspace',
+      title: `Workspace "${ws.workspace}" drifting (${ws.offloadDeltaPp <= 0 ? `${ws.offloadDeltaPp.toFixed(1)}pp offload` : `+$${ws.spendDeltaUsd.toFixed(2)} spend`})`,
+      detail: `Audit routing rules for "${ws.workspace}" (dominant tier: ${ws.dominantTier}, offload ${ws.offloadRatePct.toFixed(1)}%) and enable local-first caps.`,
+      impact: `Spend $${ws.spendUsd.toFixed(4)} (${ws.spendDeltaPct !== null ? `${ws.spendDeltaPct >= 0 ? '+' : ''}${ws.spendDeltaPct.toFixed(1)}% PoP` : 'new'})`,
+    });
+  }
+
+  if (rawActions.length === 0) {
+    pushAction({
+      id: currentSummary.requests === 0 ? 'DIGEST:NO_DATA' : 'DIGEST:HEALTHY',
+      priority: 'LOW',
+      source: 'digest',
+      title:
+        currentSummary.requests === 0
+          ? 'No ledger activity in this period window'
+          : 'Multi-workspace routing & quota pacing are healthy',
+      detail:
+        currentSummary.requests === 0
+          ? 'Log usage via POST /api/ledger or preview with --profile balanced|bulk-heavy|deep-review.'
+          : `Maintained ${currentSummary.offloadRatePct.toFixed(1)}% non-cloud offload and saved $${currentSummary.savingsUsd.toFixed(4)} vs primary cloud baseline.`,
+      impact: `Status ${executiveStatus}`,
+    });
+  }
+
+  rawActions.sort(
+    (a, b) => (EXEC_PRIORITY_RANK[a.priority] ?? 9) - (EXEC_PRIORITY_RANK[b.priority] ?? 9) || cmpStr(a.id, b.id)
+  );
+  const actionItems = rawActions.slice(0, EXEC_DIGEST_MAX_ACTIONS);
+
+  return {
+    format: EXEC_DIGEST_FORMAT,
+    schemaVersion: EXEC_DIGEST_SCHEMA_VERSION,
+    generatedAt: new Date(nowTs).toISOString(),
+    appVersion: cleanSecretSafe(appVersion || ''),
+    period: opts.period,
+    periodDays: opts.periodDays,
+    profile: opts.profile,
+    workspace: opts.workspace ? sanitizeExecLabel(opts.workspace, EXEC_DIGEST_MAX_WORKSPACE_LENGTH, 'all') : 'all',
+    window: {
+      currentStart: new Date(currentStart).toISOString(),
+      currentEnd: new Date(nowTs).toISOString(),
+      priorStart: new Date(priorStart).toISOString(),
+      priorEnd: new Date(currentStart).toISOString(),
+    },
+    monthlyBudgetUsd: effectiveMonthlyBudgetUsd,
+    truncated: Boolean(truncated),
+    executiveStatus,
+    advice: EXEC_STATUS_ADVICE[executiveStatus],
+    scorecard: {
+      current: currentSummary,
+      prior: priorSummary,
+      deltas,
+    },
+    healthSynthesis,
+    workspaces,
+    totalWorkspaces,
+    workspacesTruncated,
+    actionItems,
+  };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Read-Only SQLite & Hub Loaders for v2.8.0 Executive Digest                */
+/* ------------------------------------------------------------------------- */
+
+function readExecSettingsFromSqlite(db) {
+  let budget = { ...DEFAULT_BUDGET };
+  let routingRules = { ...DEFAULT_ROUTING_RULES };
+  const isNumericSetting = (v) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '');
+  try {
+    const bRow = db.prepare("SELECT value_json FROM settings WHERE key = 'budget'").get();
+    if (bRow && typeof bRow.value_json === 'string') {
+      const parsed = JSON.parse(bRow.value_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const k of ['overflowInputPerM', 'overflowOutputPerM', 'cloudInputPerM', 'cloudOutputPerM', 'dailyCapUsd', 'monthlyCapUsd']) {
+          if (Object.hasOwn(parsed, k) && isNumericSetting(parsed[k])) {
+            const num = Number(parsed[k]);
+            if (Number.isFinite(num) && num >= 0) {
+              budget[k] = k === 'monthlyCapUsd' ? Math.min(EXEC_DIGEST_MAX_BUDGET_USD, num) : num;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Minimal SQLite schema without settings table — use defaults
+  }
+  try {
+    const rRow = db.prepare("SELECT value_json FROM settings WHERE key = 'routing_rules'").get();
+    if (rRow && typeof rRow.value_json === 'string') {
+      const parsed = JSON.parse(rRow.value_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        routingRules = { ...DEFAULT_ROUTING_RULES, ...parsed };
+      }
+    }
+  } catch {
+    // Use defaults
+  }
+  return { budget, routingRules };
+}
+
+function readExecFromSqlite(db, sinceIso, untilIso, { readRows = true } = {}) {
+  let prevQueryOnly = 0;
+  try {
+    const row = db.prepare('PRAGMA query_only;').get();
+    prevQueryOnly = Number(row && (row.query_only ?? Object.values(row)[0])) || 0;
+  } catch {
+    prevQueryOnly = 0;
+  }
+  db.exec('PRAGMA query_only = ON;');
+  try {
+    const settings = readExecSettingsFromSqlite(db);
+    if (!readRows) return { rows: [], truncated: false, ...settings };
+
+    let raw = [];
+    try {
+      const cols = new Set(db.prepare('PRAGMA table_info(savings_ledger);').all().map((c) => c.name));
+      const hasEst = cols.has('estimated_cloud_cost_usd');
+      const hasLat = cols.has('latency_ms');
+      const selCols = [
+        'workspace',
+        'tier',
+        'input_tokens_est',
+        'output_tokens_est',
+        'actual_cost_usd',
+        hasEst ? 'estimated_cloud_cost_usd' : '0 AS estimated_cloud_cost_usd',
+        hasLat ? 'latency_ms' : 'NULL AS latency_ms',
+        'created_at',
+      ].join(', ');
+      raw = db
+        .prepare(
+          `SELECT ${selCols} FROM savings_ledger WHERE created_at >= ? AND created_at <= ?
+           ORDER BY created_at DESC, id DESC LIMIT ?`
+        )
+        .all(sinceIso, untilIso, EXEC_DIGEST_MAX_ROWS + 1);
+    } catch {
+      raw = [];
+    }
+    const truncated = raw.length > EXEC_DIGEST_MAX_ROWS;
+    const rows = raw
+      .slice(0, EXEC_DIGEST_MAX_ROWS)
+      .reverse()
+      .map((r) => ({
+        workspace: r.workspace,
+        tier: r.tier,
+        inputTokens: Number(r.input_tokens_est || 0),
+        outputTokens: Number(r.output_tokens_est || 0),
+        actualCostUsd: Number(r.actual_cost_usd || 0),
+        estimatedCloudCostUsd: Number(r.estimated_cloud_cost_usd || 0),
+        latencyMs: r.latency_ms === null || r.latency_ms === undefined ? null : Number(r.latency_ms),
+        createdAt: r.created_at,
+      }));
+    return { rows, truncated, ...settings };
+  } finally {
+    if (!prevQueryOnly) {
+      try {
+        db.exec('PRAGMA query_only = OFF;');
+      } catch {
+        // Ignore if database was opened with { readOnly: true }
+      }
+    }
+  }
+}
+
+function loadExecDigestSource(source, opts, now) {
+  const lookbackDays = opts.periodDays * 2;
+  const fromHub = (hub) => ({
+    budget: hub && typeof hub.getBudget === 'function' ? hub.getBudget() : null,
+    routingRules: hub && typeof hub.getRoutingRules === 'function' ? hub.getRoutingRules() : null,
+  });
+
+  if (opts.profile !== 'ledger') {
+    if (source && typeof source.getBudget === 'function') {
+      return { rows: [], nowMs: now(), truncated: false, ...fromHub(source) };
+    }
+    if (source && typeof source.prepare === 'function') {
+      return { rows: [], nowMs: now(), truncated: false, ...readExecFromSqlite(source, '', '', { readRows: false }) };
+    }
+    if (typeof source === 'string' && source.trim()) {
+      const db = new DatabaseSync(source.trim(), { readOnly: true });
+      try {
+        return { rows: [], nowMs: now(), truncated: false, ...readExecFromSqlite(db, '', '', { readRows: false }) };
+      } finally {
+        db.close();
+      }
+    }
+    return { rows: [], nowMs: now(), truncated: false, budget: null, routingRules: null };
+  }
+
+  if (source && typeof source.getLedgerCompareRows === 'function') {
+    const snap = source.getLedgerCompareRows({ days: lookbackDays, limit: EXEC_DIGEST_MAX_ROWS });
+    const meta = fromHub(source);
+    return {
+      rows: snap.rows,
+      nowMs: snap.nowMs,
+      truncated: snap.truncated,
+      budget: meta.budget || snap.pricing || null,
+      routingRules: meta.routingRules,
+    };
+  }
+
+  if (source && typeof source.prepare === 'function') {
+    const nowMs = now();
+    const sinceIso = new Date(nowMs - lookbackDays * DAY).toISOString();
+    const untilIso = new Date(nowMs).toISOString();
+    return { nowMs, ...readExecFromSqlite(source, sinceIso, untilIso) };
+  }
+
+  if (typeof source === 'string' && source.trim()) {
+    const nowMs = now();
+    const sinceIso = new Date(nowMs - lookbackDays * DAY).toISOString();
+    const untilIso = new Date(nowMs).toISOString();
+    const db = new DatabaseSync(source.trim(), { readOnly: true });
+    try {
+      return { nowMs, ...readExecFromSqlite(db, sinceIso, untilIso) };
+    } finally {
+      db.close();
+    }
+  }
+
+  throw new Error('Executive digest ledger scan requires an AgentRelay hub, a SQLite database, or a SQLite path');
+}
+
+/**
+ * Build the v2.8.0 Multi-Workspace Executive Digest against an AgentRelay hub,
+ * raw SQLite DatabaseSync, SQLite file path (opened read-only), or `null` (for synthetic profiles).
+ */
+export function buildExecutiveDigest(source, options = {}, { now = () => Date.now() } = {}) {
+  const opts = normalizeExecDigestOptions(options);
+  const { appVersion = '' } = options || {};
+  const loaded = loadExecDigestSource(source, opts, now);
+  return computeExecutiveDigest({
+    period: opts.period,
+    profile: opts.profile,
+    workspace: opts.workspace,
+    monthlyBudgetUsd: opts.monthlyBudgetUsd,
+    rows: loaded.rows,
+    nowMs: loaded.nowMs,
+    truncated: loaded.truncated,
+    budget: loaded.budget,
+    routingRules: loaded.routingRules,
+    appVersion,
+  });
+}
+
+/* ------------------------------------------------------------------------- */
+/* Renderers: Text, Markdown, Read-Only Webhook Payload, Standalone HTML     */
+/* ------------------------------------------------------------------------- */
+
+const execUsd = (n, dp = 4) => {
+  const v = execFiniteNum(n);
+  return `${v < 0 ? '-' : ''}$${Math.abs(v).toFixed(dp)}`;
+};
+const execPctStr = (n) => `${execRound2(n).toFixed(1)}%`;
+const execPpStr = (n) => {
+  const v = execRound2(n);
+  return `${v >= 0 ? '+' : ''}${v.toFixed(1)}pp`;
+};
+const execDeltaPctStr = (n) => {
+  if (n === null || n === undefined) return 'n/a';
+  const v = execRound2(n);
+  return `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
+};
+const execMsStr = (n) => (n === null || n === undefined ? 'n/a' : `${Math.round(execFiniteNum(n))} ms`);
+const execSafeText = (s) => cleanSecretSafe(s);
+const execMd = (s) =>
+  cleanSecretSafe(s)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/([\\|`*_[\]<>])/g, '\\$1');
+const execSafeCode = (s) => execSafeText(s).replace(/[\r\n\t`|]+/g, '');
+
+export function formatDigestText(report) {
+  const r = report && typeof report === 'object' ? report : computeExecutiveDigest();
+  const sc = r.scorecard && typeof r.scorecard === 'object' ? r.scorecard : {};
+  const cur = sc.current && typeof sc.current === 'object' ? sc.current : {};
+  const dlt = sc.deltas && typeof sc.deltas === 'object' ? sc.deltas : {};
+  const hs = r.healthSynthesis && typeof r.healthSynthesis === 'object' ? r.healthSynthesis : {};
+  const fc = hs.forecast && typeof hs.forecast === 'object' ? hs.forecast : {};
+  const adv = hs.advisor && typeof hs.advisor === 'object' ? hs.advisor : {};
+  const ano = hs.anomalies && typeof hs.anomalies === 'object' ? hs.anomalies : {};
+  const wss = Array.isArray(r.workspaces) ? r.workspaces : [];
+  const actions = Array.isArray(r.actionItems) ? r.actionItems : [];
+
+  const lines = [
+    `AgentRelay Executive Multi-Workspace Digest [${execSafeText(r.executiveStatus || 'HEALTHY')}]`,
+    `Period   : ${execSafeText(r.period || 'weekly')} (${Math.max(1, Math.round(execFiniteNum(r.periodDays || 7)))}d vs prior) | Profile: ${execSafeText(r.profile || 'ledger')} | Workspace: ${execSafeText(r.workspace || 'all')}`,
+    `PoP KPIs : Spend ${execUsd(cur.spendUsd)} (${execDeltaPctStr(dlt.spendUsd && dlt.spendUsd.deltaPct)}) | Saved ${execUsd(cur.savingsUsd)} (${execDeltaPctStr(dlt.savingsUsd && dlt.savingsUsd.deltaPct)}) | Offload ${execPctStr(cur.offloadRatePct)} (${execPpStr(dlt.offloadRatePct && dlt.offloadRatePct.deltaPp)})`,
+    `Volume   : ${Math.round(execFiniteNum(cur.requests))} reqs (${execDeltaPctStr(dlt.requests && dlt.requests.deltaPct)}) | ${Math.round(execFiniteNum(cur.tokenVolume))} tokens (${execDeltaPctStr(dlt.tokenVolume && dlt.tokenVolume.deltaPct)}) | Avg Latency ${execMsStr(cur.avgLatencyMs)} (${execDeltaPctStr(dlt.avgLatencyMs && dlt.avgLatencyMs.deltaPct)})`,
+    `Health   : Forecast=${execSafeText(fc.status || 'ON_TRACK')} (EOM ${execUsd(fc.projectedMonthEndUsd, 2)}/$${execRound2(r.monthlyBudgetUsd).toFixed(2)}) | Advisor=${execSafeText(adv.grade || 'OPTIMAL')} (${Math.round(execFiniteNum(adv.healthScore))}/100) | Breaker=${execSafeText(ano.status || 'CLOSED')} (Risk ${Math.round(execFiniteNum(ano.riskScore))}/100)`,
+    '',
+  ];
+
+  if (!wss.length) {
+    lines.push('Workspaces: none active in this period.');
+  } else {
+    lines.push(`Workspace Leaderboard (${wss.length} of ${Math.max(wss.length, Math.round(execFiniteNum(r.totalWorkspaces)))}):`);
+    for (const w of wss.slice(0, EXEC_DIGEST_MAX_WORKSPACES)) {
+      if (!w || typeof w !== 'object') continue;
+      lines.push(
+        `  - ${execSafeText(w.workspace)} [${execSafeText(w.trend || 'STEADY')}]: spend ${execUsd(w.spendUsd)} | saved ${execUsd(w.savingsUsd)} | offload ${execPctStr(w.offloadRatePct)} | tier ${execSafeText(w.dominantTier || 'local')} | ${Math.round(execFiniteNum(w.requests))} reqs`
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push('Executive Action Items:');
+  for (const a of actions.slice(0, EXEC_DIGEST_MAX_ACTIONS)) {
+    if (!a || typeof a !== 'object') continue;
+    lines.push(`  - [${execSafeText(a.priority || 'LOW')}] ${execSafeText(a.title)} — ${execSafeText(a.detail)} (${execSafeText(a.impact)})`);
+  }
+  lines.push('');
+  lines.push(`Summary  : ${execSafeText(r.advice || EXEC_STATUS_ADVICE.HEALTHY)}`);
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatExecDigestMarkdown(report) {
+  const r = report && typeof report === 'object' ? report : computeExecutiveDigest();
+  const sc = r.scorecard && typeof r.scorecard === 'object' ? r.scorecard : {};
+  const cur = sc.current && typeof sc.current === 'object' ? sc.current : {};
+  const dlt = sc.deltas && typeof sc.deltas === 'object' ? sc.deltas : {};
+  const hs = r.healthSynthesis && typeof r.healthSynthesis === 'object' ? r.healthSynthesis : {};
+  const fc = hs.forecast && typeof hs.forecast === 'object' ? hs.forecast : {};
+  const adv = hs.advisor && typeof hs.advisor === 'object' ? hs.advisor : {};
+  const ano = hs.anomalies && typeof hs.anomalies === 'object' ? hs.anomalies : {};
+  const wss = Array.isArray(r.workspaces) ? r.workspaces : [];
+  const actions = Array.isArray(r.actionItems) ? r.actionItems : [];
+
+  const lines = [
+    '# AgentRelay Executive Multi-Workspace Digest',
+    '',
+    `- **Executive Status:** \`${execSafeCode(r.executiveStatus || 'HEALTHY')}\` — ${execMd(r.advice || EXEC_STATUS_ADVICE.HEALTHY)}`,
+    `- **Period:** \`${execSafeCode(r.period || 'weekly')}\` (${Math.max(1, Math.round(execFiniteNum(r.periodDays || 7)))}d vs prior) · **Profile:** \`${execSafeCode(r.profile || 'ledger')}\` · **Workspace:** ${execMd(r.workspace || 'all')} · **Monthly Budget:** $${execRound2(r.monthlyBudgetUsd).toFixed(2)}`,
+    `- **Health Synthesis:** Forecast \`${execSafeCode(fc.status || 'ON_TRACK')}\` (EOM ${execUsd(fc.projectedMonthEndUsd, 2)}) · Advisor \`${execSafeCode(adv.grade || 'OPTIMAL')}\` (${Math.round(execFiniteNum(adv.healthScore))}/100) · Circuit Breaker \`${execSafeCode(ano.status || 'CLOSED')}\` (Risk ${Math.round(execFiniteNum(ano.riskScore))}/100)`,
+    '',
+    '## Period-over-Period Scorecard',
+    '',
+    '| Metric | Current | Prior | Change |',
+    '|---|---:|---:|---:|',
+    `| Spend USD | ${execUsd(cur.spendUsd)} | ${execUsd(dlt.spendUsd && dlt.spendUsd.prior)} | ${execDeltaPctStr(dlt.spendUsd && dlt.spendUsd.deltaPct)} |`,
+    `| Cloud Savings USD | ${execUsd(cur.savingsUsd)} | ${execUsd(dlt.savingsUsd && dlt.savingsUsd.prior)} | ${execDeltaPctStr(dlt.savingsUsd && dlt.savingsUsd.deltaPct)} |`,
+    `| Offload Rate % | ${execPctStr(cur.offloadRatePct)} | ${execPctStr(dlt.offloadRatePct && dlt.offloadRatePct.prior)} | ${execPpStr(dlt.offloadRatePct && dlt.offloadRatePct.deltaPp)} |`,
+    `| Request Count | ${Math.round(execFiniteNum(cur.requests))} | ${Math.round(execFiniteNum(dlt.requests && dlt.requests.prior))} | ${execDeltaPctStr(dlt.requests && dlt.requests.deltaPct)} |`,
+    `| Token Volume | ${Math.round(execFiniteNum(cur.tokenVolume))} | ${Math.round(execFiniteNum(dlt.tokenVolume && dlt.tokenVolume.prior))} | ${execDeltaPctStr(dlt.tokenVolume && dlt.tokenVolume.deltaPct)} |`,
+    `| Avg Latency | ${execMsStr(cur.avgLatencyMs)} | ${execMsStr(dlt.avgLatencyMs && dlt.avgLatencyMs.prior)} | ${execDeltaPctStr(dlt.avgLatencyMs && dlt.avgLatencyMs.deltaPct)} |`,
+    '',
+    '## Workspace Leaderboard',
+    '',
+  ];
+
+  if (!wss.length) {
+    lines.push('_No active workspaces in this period._');
+  } else {
+    lines.push('| Workspace | Spend USD | Cloud Savings | Offload % | Dominant Tier | Trend |');
+    lines.push('|---|---:|---:|---:|---|---|');
+    for (const w of wss.slice(0, EXEC_DIGEST_MAX_WORKSPACES)) {
+      if (!w || typeof w !== 'object') continue;
+      lines.push(
+        `| \`${execSafeCode(w.workspace || 'default')}\` | ${execUsd(w.spendUsd)} | ${execUsd(w.savingsUsd)} | ${execPctStr(w.offloadRatePct)} | \`${execSafeCode(w.dominantTier || 'local')}\` | \`${execSafeCode(w.trend || 'STEADY')}\` |`
+      );
+    }
+  }
+
+  lines.push('', '## Top Executive Action Items', '');
+  for (const a of actions.slice(0, EXEC_DIGEST_MAX_ACTIONS)) {
+    if (!a || typeof a !== 'object') continue;
+    lines.push(`- [\`${execSafeCode(a.priority || 'LOW')}\`] **${execMd(a.title)}** — ${execMd(a.detail)} _(${execMd(a.impact)})_`);
+  }
+  lines.push('');
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Build a pure, read-only Slack / Discord / Generic webhook JSON preview payload.
+ * NEVER sends any HTTP request or performs any DNS lookup; all strings are secret-scrubbed and URL-defanged.
+ */
+export function buildDigestWebhookPayload(report) {
+  const r = report && typeof report === 'object' ? report : computeExecutiveDigest();
+  const sc = r.scorecard && typeof r.scorecard === 'object' ? r.scorecard : {};
+  const cur = sc.current && typeof sc.current === 'object' ? sc.current : {};
+  const dlt = sc.deltas && typeof sc.deltas === 'object' ? sc.deltas : {};
+  const hs = r.healthSynthesis && typeof r.healthSynthesis === 'object' ? r.healthSynthesis : {};
+  const fc = hs.forecast && typeof hs.forecast === 'object' ? hs.forecast : {};
+  const adv = hs.advisor && typeof hs.advisor === 'object' ? hs.advisor : {};
+  const ano = hs.anomalies && typeof hs.anomalies === 'object' ? hs.anomalies : {};
+
+  const status = EXEC_DIGEST_STATUSES.includes(String(r.executiveStatus)) ? String(r.executiveStatus) : 'HEALTHY';
+  const period = EXEC_DIGEST_PERIODS.includes(String(r.period)) ? String(r.period) : 'weekly';
+  const cleanStr = (v) => defangUrls(cleanSecretSafe(v));
+
+  const topWorkspaces = (Array.isArray(r.workspaces) ? r.workspaces : [])
+    .filter((w) => w && typeof w === 'object')
+    .slice(0, 10)
+    .map((w) => ({
+      workspace: cleanStr(w.workspace || 'default'),
+      spendUsd: execRound6(w.spendUsd),
+      savingsUsd: execRound6(w.savingsUsd),
+      offloadRatePct: execRound2(w.offloadRatePct),
+      dominantTier: Object.hasOwn(EXEC_TIER_ALIASES, String(w.dominantTier)) ? String(w.dominantTier) : 'local',
+      trend: EXEC_DIGEST_TRENDS.includes(String(w.trend)) ? String(w.trend) : 'STEADY',
+    }));
+
+  const actionItems = (Array.isArray(r.actionItems) ? r.actionItems : [])
+    .filter((a) => a && typeof a === 'object')
+    .slice(0, EXEC_DIGEST_MAX_ACTIONS)
+    .map((a) => ({
+      priority: Object.hasOwn(EXEC_PRIORITY_RANK, String(a.priority)) ? String(a.priority) : 'LOW',
+      title: cleanStr(a.title || ''),
+      detail: cleanStr(a.detail || ''),
+      impact: cleanStr(a.impact || ''),
+    }));
+
+  const headline = `AgentRelay Executive Digest (${period}) — ${status}`;
+  const summaryLine = cleanStr(
+    `Spend ${execUsd(cur.spendUsd)} (${execDeltaPctStr(dlt.spendUsd && dlt.spendUsd.deltaPct)}) · Saved ${execUsd(cur.savingsUsd)} · Offload ${execPctStr(cur.offloadRatePct)} (${execPpStr(dlt.offloadRatePct && dlt.offloadRatePct.deltaPp)}) · Forecast ${fc.status || 'ON_TRACK'} · Advisor ${adv.grade || 'OPTIMAL'} · Breaker ${ano.status || 'CLOSED'}`
+  );
+  const discordColor = status === 'ACTION_REQUIRED' ? 0xdc2626 : status === 'ATTENTION' ? 0xd97706 : 0x16a34a;
+
+  return {
+    format: 'agentrelay-digest-webhook-payload',
+    schemaVersion: 1,
+    readOnlyPreview: true,
+    networkSent: false,
+    generatedAt: cleanStr(r.generatedAt || new Date().toISOString()),
+    executiveStatus: status,
+    period,
+    generic: {
+      event: 'agentrelay.executive_digest',
+      executiveStatus: status,
+      period,
+      workspace: cleanStr(r.workspace || 'all'),
+      summary: summaryLine,
+      scorecard: {
+        spendUsd: execRound6(cur.spendUsd),
+        savingsUsd: execRound6(cur.savingsUsd),
+        offloadRatePct: execRound2(cur.offloadRatePct),
+        requests: Math.max(0, Math.round(execFiniteNum(cur.requests))),
+        tokenVolume: Math.max(0, Math.round(execFiniteNum(cur.tokenVolume))),
+        avgLatencyMs: cur.avgLatencyMs === null || cur.avgLatencyMs === undefined ? null : execRound2(cur.avgLatencyMs),
+      },
+      healthSynthesis: {
+        forecast: cleanStr(fc.status || 'ON_TRACK'),
+        advisor: cleanStr(adv.grade || 'OPTIMAL'),
+        circuitBreaker: cleanStr(ano.status || 'CLOSED'),
+      },
+      topWorkspaces,
+      actionItems,
+    },
+    slack: {
+      text: `${headline}: ${summaryLine}`,
+      blocks: [
+        { type: 'header', text: { type: 'plain_text', text: headline } },
+        { type: 'section', text: { type: 'mrkdwn', text: summaryLine } },
+        {
+          type: 'section',
+          fields: [
+            { type: 'mrkdwn', text: `*Spend:*\n${execUsd(cur.spendUsd)}` },
+            { type: 'mrkdwn', text: `*Cloud Savings:*\n${execUsd(cur.savingsUsd)}` },
+            { type: 'mrkdwn', text: `*Offload Rate:*\n${execPctStr(cur.offloadRatePct)}` },
+            { type: 'mrkdwn', text: `*Health:*\n${cleanStr(`${fc.status || 'ON_TRACK'} / ${adv.grade || 'OPTIMAL'} / ${ano.status || 'CLOSED'}`)}` },
+          ],
+        },
+        ...(actionItems.length
+          ? [
+              {
+                type: 'section',
+                text: {
+                  type: 'mrkdwn',
+                  text: `*Top Actions:*\n${actionItems.map((a) => `• [${a.priority}] ${a.title}`).join('\n')}`,
+                },
+              },
+            ]
+          : []),
+      ],
+    },
+    discord: {
+      content: headline,
+      embeds: [
+        {
+          title: headline,
+          description: summaryLine,
+          color: discordColor,
+          fields: [
+            { name: 'Spend USD', value: execUsd(cur.spendUsd), inline: true },
+            { name: 'Cloud Savings', value: execUsd(cur.savingsUsd), inline: true },
+            { name: 'Offload Rate', value: execPctStr(cur.offloadRatePct), inline: true },
+            {
+              name: 'Health Synthesis',
+              value: cleanStr(`Forecast ${fc.status || 'ON_TRACK'} · Advisor ${adv.grade || 'OPTIMAL'} · Breaker ${ano.status || 'CLOSED'}`),
+              inline: false,
+            },
+            ...(actionItems.length
+              ? [
+                  {
+                    name: 'Executive Action Items',
+                    value: actionItems.map((a) => `[${a.priority}] ${a.title}`).join('\n').slice(0, 1000),
+                    inline: false,
+                  },
+                ]
+              : []),
+          ],
+        },
+      ],
+    },
+  };
+}
+
+/** Pretty-printed JSON string of the read-only Slack/Discord/generic webhook payload preview. */
+export function formatDigestWebhookPayload(report) {
+  return `${JSON.stringify(buildDigestWebhookPayload(report), null, 2)}\n`;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Standalone Airgapped Dark-Mode Executive SVG HTML Report                  */
+/* ------------------------------------------------------------------------- */
+
+export const EXEC_DIGEST_HTML_CSS = `
+:root {
+  color-scheme: dark;
+  --bg: #070b14;
+  --surface: #0f172a;
+  --surface-2: #162033;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --line: #23304a;
+  --accent: #6366f1;
+  --green: #34d399;
+  --green-soft: rgba(52, 211, 153, 0.16);
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.16);
+  --red: #f87171;
+  --red-soft: rgba(248, 113, 113, 0.16);
+  --cyan: #38bdf8;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--font); }
+main { max-width: 1120px; margin: 0 auto; padding: 28px 24px 40px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; border-bottom: 2px solid var(--accent); padding-bottom: 14px; margin-bottom: 20px; }
+h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.02em; }
+h2 { margin: 0 0 10px; font-size: 16px; letter-spacing: 0.01em; color: var(--ink); }
+.meta { margin: 0; color: var(--muted); font-size: 13px; }
+.badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font: 800 12px/1.5 var(--mono); letter-spacing: 0.05em; border: 1px solid currentColor; }
+.b-healthy, .b-improving, .b-low { color: var(--green); background: var(--green-soft); }
+.b-attention, .b-steady, .b-medium { color: var(--amber); background: var(--amber-soft); }
+.b-action_required, .b-drifting, .b-critical, .b-high { color: var(--red); background: var(--red-soft); }
+.b-info { color: var(--cyan); background: rgba(56, 189, 248, 0.14); }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin: 0 0 18px; break-inside: avoid; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 10px; }
+.kpi { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.kpi-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.kpi-value { font: 700 19px/1.3 var(--mono); margin-top: 2px; }
+.kpi-note { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.pillars { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 12px; }
+.pillar { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.pillar-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+.chart-wrap { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+.chart-title { font-weight: 700; font-size: 13px; margin: 0 0 4px; }
+.chart-sub { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+svg.chart { width: 100%; max-width: 1040px; height: auto; display: block; }
+.svg-grid { stroke: #23304a; stroke-width: 1; }
+.svg-axis { stroke: #475569; stroke-width: 1.2; }
+.svg-label { fill: #94a3b8; font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 10.5px; }
+.svg-val { fill: #e2e8f0; font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; }
+.bar-spend { fill: #f87171; fill-opacity: 0.88; }
+.bar-savings { fill: #34d399; fill-opacity: 0.88; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.leg-item { display: inline-flex; align-items: center; gap: 6px; }
+.leg-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.sw-spend { background: #f87171; }
+.sw-savings { background: #34d399; }
+table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+th, td { border-bottom: 1px solid var(--line); padding: 7px 8px; text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+.sub { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 20px; }
+@media print {
+  :root { color-scheme: light; --bg: #ffffff; --surface: #ffffff; --surface-2: #f8fafc; --ink: #0f172a; --muted: #475569; --line: #cbd5e1; }
+  body { font-size: 10.5pt; }
+  main { max-width: none; padding: 0; }
+}
+`;
+
+export const EXEC_DIGEST_HTML_STYLE_HASH = `sha256-${crypto.createHash('sha256').update(EXEC_DIGEST_HTML_CSS, 'utf8').digest('base64')}`;
+export const EXEC_DIGEST_HTML_CSP = `default-src 'none'; style-src '${EXEC_DIGEST_HTML_STYLE_HASH}'; img-src 'none'; font-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+
+const ALLOWED_DIGEST_HTML_STATUSES = Object.assign(Object.create(null), {
+  HEALTHY: 'healthy',
+  ATTENTION: 'attention',
+  ACTION_REQUIRED: 'action_required',
+});
+
+const ALLOWED_DIGEST_HTML_TRENDS = Object.assign(Object.create(null), {
+  IMPROVING: 'improving',
+  STEADY: 'steady',
+  DRIFTING: 'drifting',
+});
+
+const ALLOWED_DIGEST_HTML_PRIORITIES = Object.assign(Object.create(null), {
+  CRITICAL: 'critical',
+  HIGH: 'high',
+  MEDIUM: 'medium',
+  LOW: 'low',
+});
+
+export const escDigestHtml = (v) => escHtml(defangUrls(cleanSecretSafe(v)));
+
+const execStatusBadgeHtml = (s) => {
+  const k = String(s ?? '').toUpperCase();
+  const safeKey = Object.hasOwn(ALLOWED_DIGEST_HTML_STATUSES, k) ? k : 'HEALTHY';
+  return `<span class="badge b-${ALLOWED_DIGEST_HTML_STATUSES[safeKey]}">${escDigestHtml(safeKey)}</span>`;
+};
+
+const execTrendBadgeHtml = (s) => {
+  const k = String(s ?? '').toUpperCase();
+  const safeKey = Object.hasOwn(ALLOWED_DIGEST_HTML_TRENDS, k) ? k : 'STEADY';
+  return `<span class="badge b-${ALLOWED_DIGEST_HTML_TRENDS[safeKey]}">${escDigestHtml(safeKey)}</span>`;
+};
+
+const execPriorityBadgeHtml = (s) => {
+  const k = String(s ?? '').toUpperCase();
+  const safeKey = Object.hasOwn(ALLOWED_DIGEST_HTML_PRIORITIES, k) ? k : 'LOW';
+  return `<span class="badge b-${ALLOWED_DIGEST_HTML_PRIORITIES[safeKey]}">${escDigestHtml(safeKey)}</span>`;
+};
+
+const fmtSvgCoord = (n) => (Number.isFinite(n) ? n.toFixed(1) : '0.0');
+
+function renderWorkspaceComparisonChartSvg(report) {
+  const W = 960;
+  const H = 270;
+  const padL = 68;
+  const padR = 24;
+  const padT = 22;
+  const padB = 48;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const list = (Array.isArray(report && report.workspaces) ? report.workspaces : [])
+    .filter((w) => w && typeof w === 'object')
+    .slice(0, 10);
+
+  const maxVal = Math.max(
+    1,
+    ...list.flatMap((w) => [
+      execSafeNonNeg(w.spendUsd, EXEC_MAX_TOTAL_COST_USD),
+      execSafeNonNeg(w.savingsUsd, EXEC_MAX_TOTAL_COST_USD),
+    ])
+  );
+
+  const gridLines = [];
+  for (let i = 0; i <= 4; i++) {
+    const val = (maxVal * (4 - i)) / 4;
+    const y = padT + (plotH * i) / 4;
+    gridLines.push(
+      `<line class="svg-grid" x1="${fmtSvgCoord(padL)}" y1="${fmtSvgCoord(y)}" x2="${fmtSvgCoord(W - padR)}" y2="${fmtSvgCoord(y)}"/>` +
+        `<text class="svg-label" x="${fmtSvgCoord(padL - 8)}" y="${fmtSvgCoord(y + 4)}" text-anchor="end">$${val.toFixed(2)}</text>`
+    );
+  }
+
+  const bars = [];
+  if (list.length === 0) {
+    bars.push(
+      `<text class="svg-label" x="${fmtSvgCoord(padL + plotW / 2)}" y="${fmtSvgCoord(padT + plotH / 2)}" text-anchor="middle">No active workspaces in this period</text>`
+    );
+  } else {
+    const slotW = plotW / list.length;
+    const pairGap = 4;
+    const barW = Math.max(8, Math.min(34, (slotW * 0.72 - pairGap) / 2));
+
+    list.forEach((w, idx) => {
+      const spend = execSafeNonNeg(w.spendUsd, EXEC_MAX_TOTAL_COST_USD);
+      const savings = execSafeNonNeg(w.savingsUsd, EXEC_MAX_TOTAL_COST_USD);
+      const spendH = Math.max(2, Math.min(plotH, (spend / maxVal) * plotH));
+      const savH = Math.max(2, Math.min(plotH, (savings / maxVal) * plotH));
+      const cx = padL + idx * slotW + slotW / 2;
+      const x1 = cx - barW - pairGap / 2;
+      const x2 = cx + pairGap / 2;
+      const y1 = padT + plotH - spendH;
+      const y2 = padT + plotH - savH;
+
+      bars.push(
+        `<rect class="bar-spend" x="${fmtSvgCoord(x1)}" y="${fmtSvgCoord(y1)}" width="${fmtSvgCoord(barW)}" height="${fmtSvgCoord(spendH)}" rx="2"/>` +
+          `<rect class="bar-savings" x="${fmtSvgCoord(x2)}" y="${fmtSvgCoord(y2)}" width="${fmtSvgCoord(barW)}" height="${fmtSvgCoord(savH)}" rx="2"/>`
+      );
+      const wsLabel = cleanSecretSafe(String(w.workspace || 'default')).slice(0, 14);
+      bars.push(
+        `<text class="svg-label" x="${fmtSvgCoord(cx)}" y="${fmtSvgCoord(H - 18)}" text-anchor="middle">${escDigestHtml(wsLabel)}</text>`
+      );
+    });
+  }
+
+  return `<svg class="chart" id="digestWorkspaceChart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Workspace Actual Spend USD vs Cloud Savings USD grouped bar comparison chart">
+${gridLines.join('\n')}
+<line class="svg-axis" x1="${fmtSvgCoord(padL)}" y1="${fmtSvgCoord(padT)}" x2="${fmtSvgCoord(padL)}" y2="${fmtSvgCoord(padT + plotH)}"/>
+<line class="svg-axis" x1="${fmtSvgCoord(padL)}" y1="${fmtSvgCoord(padT + plotH)}" x2="${fmtSvgCoord(W - padR)}" y2="${fmtSvgCoord(padT + plotH)}"/>
+${bars.join('\n')}
+</svg>`;
+}
+
+/**
+ * Render a standalone, 100% airgapped dark-mode executive SVG HTML report
+ * with inline SVG Workspace Spend vs Savings Comparison Chart (`#digestWorkspaceChart`).
+ * Zero <script>, zero on*=, zero inline style=, zero <form>, zero external URLs.
+ */
+export function formatDigestHtml(report) {
+  const r = report && typeof report === 'object' ? report : computeExecutiveDigest();
+  const sc = r.scorecard && typeof r.scorecard === 'object' ? r.scorecard : {};
+  const cur = sc.current && typeof sc.current === 'object' ? sc.current : {};
+  const dlt = sc.deltas && typeof sc.deltas === 'object' ? sc.deltas : {};
+  const hs = r.healthSynthesis && typeof r.healthSynthesis === 'object' ? r.healthSynthesis : {};
+  const fc = hs.forecast && typeof hs.forecast === 'object' ? hs.forecast : {};
+  const adv = hs.advisor && typeof hs.advisor === 'object' ? hs.advisor : {};
+  const ano = hs.anomalies && typeof hs.anomalies === 'object' ? hs.anomalies : {};
+
+  const rawStatus = String(r.executiveStatus ?? '').toUpperCase();
+  const safeStatus = Object.hasOwn(ALLOWED_DIGEST_HTML_STATUSES, rawStatus) ? rawStatus : 'HEALTHY';
+  const safeDays = Math.max(1, Math.round(execFiniteNum(r.periodDays || 7)));
+  const safeGenAt = cleanSecretSafe(String(r.generatedAt || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC'));
+
+  const kpi = (label, value, note = '') =>
+    `<div class="kpi"><div class="kpi-label">${escDigestHtml(label)}</div><div class="kpi-value">${escDigestHtml(value)}</div>${note ? `<div class="kpi-note">${escDigestHtml(note)}</div>` : ''}</div>`;
+
+  const wss = (Array.isArray(r.workspaces) ? r.workspaces : []).filter((w) => w && typeof w === 'object');
+  const wsRows = wss.length
+    ? wss
+        .slice(0, EXEC_DIGEST_MAX_WORKSPACES)
+        .map(
+          (w) =>
+            `<tr><td><strong>${escDigestHtml(w.workspace || 'default')}</strong><span class="sub">${escDigestHtml(String(Math.max(0, Math.round(execFiniteNum(w.requests)))))} reqs · ${escDigestHtml(String(Math.max(0, Math.round(execFiniteNum(w.tokenVolume)))))} tokens</span></td>` +
+            `<td class="num">${escDigestHtml(execUsd(execSafeNonNeg(w.spendUsd, EXEC_MAX_TOTAL_COST_USD)))}</td>` +
+            `<td class="num">${escDigestHtml(execUsd(execSafeNonNeg(w.savingsUsd, EXEC_MAX_TOTAL_COST_USD)))}</td>` +
+            `<td class="num">${escDigestHtml(execPctStr(w.offloadRatePct))}</td>` +
+            `<td><strong>${escDigestHtml(w.dominantTier || 'local')}</strong></td>` +
+            `<td>${execTrendBadgeHtml(w.trend)}</td></tr>`
+        )
+        .join('\n')
+    : '<tr><td colspan="6">No active workspaces recorded in this period.</td></tr>';
+
+  const actions = (Array.isArray(r.actionItems) ? r.actionItems : []).filter((a) => a && typeof a === 'object');
+  const actionRows = actions.length
+    ? actions
+        .slice(0, EXEC_DIGEST_MAX_ACTIONS)
+        .map(
+          (a) =>
+            `<tr><td>${execPriorityBadgeHtml(a.priority)}</td>` +
+            `<td><strong>${escDigestHtml(a.source || 'digest')}</strong></td>` +
+            `<td><strong>${escDigestHtml(a.title || '')}</strong><span class="sub">${escDigestHtml(a.detail || '')}</span></td>` +
+            `<td class="num">${escDigestHtml(a.impact || '')}</td></tr>`
+        )
+        .join('\n')
+    : '<tr><td colspan="4">No action items — routing and quota pacing are healthy.</td></tr>';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${EXEC_DIGEST_HTML_CSP}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>AgentRelay Executive Digest · ${escDigestHtml(safeStatus)}</title>
+<style>${EXEC_DIGEST_HTML_CSS}</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>AgentRelay Multi-Workspace Executive Digest</h1>
+    <p class="meta">Period: ${escDigestHtml(r.period || 'weekly')} (${escDigestHtml(String(safeDays))}d vs prior) · Profile: ${escDigestHtml(r.profile || 'ledger')} · Workspace: ${escDigestHtml(r.workspace || 'all')} · Budget: $${escDigestHtml(execRound2(r.monthlyBudgetUsd).toFixed(2))}/mo · Generated ${escDigestHtml(safeGenAt)}${r.appVersion ? ` · AgentRelay v${escDigestHtml(r.appVersion)}` : ''}</p>
+  </div>
+  <div>${execStatusBadgeHtml(safeStatus)}</div>
+</header>
+
+<section id="scorecard">
+  <h2>Period-over-Period Executive Scorecard</h2>
+  <p class="meta">${escDigestHtml(r.advice || EXEC_STATUS_ADVICE[safeStatus])}</p>
+  <div class="kpis">
+    ${kpi('Spend USD', execUsd(execSafeNonNeg(cur.spendUsd, EXEC_MAX_TOTAL_COST_USD)), `vs ${execUsd(execSafeNonNeg(dlt.spendUsd && dlt.spendUsd.prior, EXEC_MAX_TOTAL_COST_USD))} (${execDeltaPctStr(dlt.spendUsd && dlt.spendUsd.deltaPct)})`)}
+    ${kpi('Cloud Savings USD', execUsd(execSafeNonNeg(cur.savingsUsd, EXEC_MAX_TOTAL_COST_USD)), `vs ${execUsd(execSafeNonNeg(dlt.savingsUsd && dlt.savingsUsd.prior, EXEC_MAX_TOTAL_COST_USD))} (${execDeltaPctStr(dlt.savingsUsd && dlt.savingsUsd.deltaPct)})`)}
+    ${kpi('Offload Rate', execPctStr(cur.offloadRatePct), `Prior ${execPctStr(dlt.offloadRatePct && dlt.offloadRatePct.prior)} (${execPpStr(dlt.offloadRatePct && dlt.offloadRatePct.deltaPp)})`)}
+    ${kpi('Request Count', String(Math.max(0, Math.round(execFiniteNum(cur.requests)))), `Prior ${Math.max(0, Math.round(execFiniteNum(dlt.requests && dlt.requests.prior)))} (${execDeltaPctStr(dlt.requests && dlt.requests.deltaPct)})`)}
+    ${kpi('Token Volume', String(Math.max(0, Math.round(execFiniteNum(cur.tokenVolume)))), `Prior ${Math.max(0, Math.round(execFiniteNum(dlt.tokenVolume && dlt.tokenVolume.prior)))} (${execDeltaPctStr(dlt.tokenVolume && dlt.tokenVolume.deltaPct)})`)}
+    ${kpi('Avg Latency', execMsStr(cur.avgLatencyMs), `Prior ${execMsStr(dlt.avgLatencyMs && dlt.avgLatencyMs.prior)} (${execDeltaPctStr(dlt.avgLatencyMs && dlt.avgLatencyMs.deltaPct)})`)}
+  </div>
+  <div class="pillars">
+    <div class="pillar">
+      <div class="pillar-title">Budget Forecast Pacing</div>
+      <div><strong>${escDigestHtml(fc.status || 'ON_TRACK')}</strong></div>
+      <span class="sub">EOM ${escDigestHtml(execUsd(execSafeNonNeg(fc.projectedMonthEndUsd, EXEC_MAX_TOTAL_COST_USD), 2))} / $${escDigestHtml(execRound2(r.monthlyBudgetUsd).toFixed(2))} (${escDigestHtml(execPctStr(fc.budgetUtilizationPct))})</span>
+    </div>
+    <div class="pillar">
+      <div class="pillar-title">Routing Policy Advisor</div>
+      <div><strong>${escDigestHtml(adv.grade || 'OPTIMAL')}</strong></div>
+      <span class="sub">Health ${escDigestHtml(String(Math.max(0, Math.min(100, Math.round(execFiniteNum(adv.healthScore))))))} / 100 · Est. save ${escDigestHtml(execUsd(execSafeNonNeg(adv.projectedMonthlySavingsUsd, EXEC_MAX_TOTAL_COST_USD), 2))}/mo</span>
+    </div>
+    <div class="pillar">
+      <div class="pillar-title">Anomaly Circuit-Breaker</div>
+      <div><strong>${escDigestHtml(ano.status || 'CLOSED')}</strong></div>
+      <span class="sub">Risk ${escDigestHtml(String(Math.max(0, Math.min(100, Math.round(execFiniteNum(ano.riskScore))))))} / 100 · ${escDigestHtml(String(Math.max(0, Math.round(execFiniteNum(ano.counts && ano.counts.total)))))} finding(s)</span>
+    </div>
+  </div>
+</section>
+
+<section id="chartSection">
+  <h2>Workspace Spend vs. Cloud Savings Comparison</h2>
+  <div class="chart-wrap">
+    <p class="chart-title">Top Workspaces — Actual Spend USD vs. Cloud Savings USD (${escDigestHtml(r.period || 'weekly')})</p>
+    <p class="chart-sub">Red bars show actual paid spend; green bars show estimated cloud savings achieved via Tier 1 local and Tier 2 overflow offload.</p>
+    ${renderWorkspaceComparisonChartSvg(r)}
+    <div class="legend">
+      <span class="leg-item"><span class="leg-swatch sw-spend"></span>Actual Spend (USD)</span>
+      <span class="leg-item"><span class="leg-swatch sw-savings"></span>Cloud Savings (USD)</span>
+    </div>
+  </div>
+</section>
+
+<section id="leaderboard">
+  <h2>Workspace Leaderboard (${escDigestHtml(String(wss.length))} of ${escDigestHtml(String(Math.max(wss.length, Math.round(execFiniteNum(r.totalWorkspaces)))))})</h2>
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Workspace</th>
+        <th scope="col" class="num">Spend USD</th>
+        <th scope="col" class="num">Cloud Savings</th>
+        <th scope="col" class="num">Offload %</th>
+        <th scope="col">Dominant Tier</th>
+        <th scope="col">PoP Trend</th>
+      </tr>
+    </thead>
+    <tbody>
+${wsRows}
+    </tbody>
+  </table>
+</section>
+
+<section id="actions">
+  <h2>Top Executive Action Items</h2>
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Priority</th>
+        <th scope="col">Source</th>
+        <th scope="col">Action &amp; Rationale</th>
+        <th scope="col" class="num">Impact</th>
+      </tr>
+    </thead>
+    <tbody>
+${actionRows}
+    </tbody>
+  </table>
+</section>
+
+<footer>Generated offline by AgentRelay: 100% airgapped zero-CDN HTML with inline SVG chart, zero JavaScript, zero inline style attributes, secrets scrubbed and URLs defanged.</footer>
+</main>
+</body>
+</html>
+`;
+}
+
+/** Convenience wrapper: build executive digest + render standalone airgapped dark-mode HTML report. */
+export function buildDigestHtmlReport(source, options = {}, extra = {}) {
+  return formatDigestHtml(buildExecutiveDigest(source, options, extra));
 }

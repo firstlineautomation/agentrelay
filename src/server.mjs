@@ -18,7 +18,7 @@ import { buildCompareMatrix, parseCompareQuery } from './compare.mjs';
 import { buildPostureAudit, parseAuditQuery } from './audit.mjs';
 import { buildRoutingExplanation, parseExplainQuery } from './explain.mjs';
 import { exportBundle, formatBundleJson, parseBundleQuery } from './bundle.mjs';
-import { buildSpendDigest, parseDigestQuery } from './digest.mjs';
+import { buildExecutiveDigest, buildSpendDigest, parseDigestQuery, parseExecDigestQuery } from './digest.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
@@ -999,13 +999,26 @@ export async function startServer({
         return;
       }
 
-      // v1.7.0 — Daily spend digest & anomaly detector (read-only JSON; auth-gated above; strict query allowlist → 400)
+      // v2.8.0 Executive Multi-Workspace Digest & v1.7.0 Daily Spend Digest (read-only JSON; auth-gated above; strict query allowlist → 400; static 500)
       if (method === 'GET' && pathname === '/api/digest') {
+        const isExecDigest =
+          url.searchParams.has('period') ||
+          url.searchParams.has('profile') ||
+          url.searchParams.has('monthlyBudgetUsd');
         let digest;
         try {
-          digest = buildSpendDigest(hub, parseDigestQuery(url.searchParams));
+          if (isExecDigest) {
+            const opts = parseExecDigestQuery(url.searchParams);
+            digest = buildExecutiveDigest(hub, { ...opts, appVersion: APP_VERSION });
+          } else {
+            digest = buildSpendDigest(hub, parseDigestQuery(url.searchParams));
+          }
         } catch (err) {
-          sendJson(res, 400, { error: err.statusCode === 400 ? err.message : 'invalid digest request' });
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal digest error' });
+          }
           return;
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');

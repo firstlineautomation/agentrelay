@@ -77,7 +77,20 @@ import {
 import { formatFailoverReportText, verifyFailoverChain } from '../src/failover.mjs';
 import { buildPostureAudit, formatAuditCsv, formatAuditJson, formatAuditMarkdown } from '../src/audit.mjs';
 import { buildRoutingExplanation, formatExplainJson, formatExplainMarkdown } from '../src/explain.mjs';
-import { buildSpendDigest, formatDigestCsv, formatDigestJson, formatDigestMarkdown } from '../src/digest.mjs';
+import {
+  buildExecutiveDigest,
+  buildSpendDigest,
+  computeExecutiveDigest,
+  computeSpendDigest,
+  formatDigestCsv,
+  formatDigestHtml,
+  formatDigestJson,
+  formatDigestMarkdown,
+  formatDigestText,
+  formatDigestWebhookPayload,
+  normalizeDigestOptions,
+  normalizeExecDigestOptions,
+} from '../src/digest.mjs';
 import { buildCompareMatrix, formatCompareCsv, formatCompareJson, formatCompareMarkdown } from '../src/compare.mjs';
 import { buildPaceForecast, formatPaceCsv, formatPaceJson, formatPaceMarkdown } from '../src/pace.mjs';
 import { buildExecutiveReport, normalizeReportFormat, renderExecutiveReport } from '../src/report.mjs';
@@ -220,6 +233,9 @@ Usage:
                      (model cost & latency matrix per tier/provider/model: p50/p95, success, $/1M, what-if replay savings)
   agentrelay digest [--days 14] [--workspace <w>] [--json | --markdown | --csv] [--out file]
                     (daily spend digest & anomaly detector: UTC daily rollup, HEALTHY/WATCH/ALERT, spikes, recommendations)
+  agentrelay digest --period daily|weekly|monthly [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--monthly-budget <usd>]
+                    [--text | --json | --markdown | --webhook-json] [--html <path> | --out file] [--strict]
+                    (v2.8.0 multi-workspace executive digest & quota-pacing rollup + airgapped dark-mode SVG HTML report; --strict exits 2 on ACTION_REQUIRED)
   agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]
                    (security & routing policy posture audit: 10 checks, 0-100 score, A-F grade; read-only, no network;
                     --strict exits 2 on any FAIL; dashboard auth read from AGENTRELAY_PASSWORD)
@@ -774,6 +790,127 @@ async function main() {
     return;
   }
 
+  // v2.8.0 — Multi-Workspace Executive Digest & Quota-Pacing Rollup (and v1.7.0 daily spend digest).
+  // Dispatched BEFORE createHub() so invalid flags, synthetic profiles, and read-only SQLite files
+  // never create or write to a database file.
+  if (command === 'digest') {
+    const execTriggerFlags = ['period', 'profile', 'monthly-budget', 'text', 'webhook-json', 'html', 'strict'];
+    const isExecMode = execTriggerFlags.some((f) => Object.hasOwn(flags, f));
+
+    if (isExecMode) {
+      const valueFlags = ['period', 'profile', 'workspace', 'monthly-budget', 'html', 'out', 'db'];
+      const boolFlags = ['text', 'json', 'markdown', 'webhook-json', 'strict'];
+      const allowed = new Set([...valueFlags, ...boolFlags]);
+      const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+      if (unknown.length) throw new Error(`Unknown flag(s) for digest: ${unknown.map((f) => `--${f}`).join(', ')}`);
+      if (positional.length) throw new Error(`Unexpected argument(s) for digest: ${positional.join(' ')}`);
+      for (const name of valueFlags) {
+        if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+          throw new Error(`--${name} must be given a value`);
+        }
+      }
+      for (const name of boolFlags) {
+        if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+      }
+      const formats = ['text', 'json', 'markdown', 'webhook-json'].filter((f) => flags[f]);
+      if (formats.length > 1) throw new Error('Choose only one of --text, --json, --markdown or --webhook-json');
+      if (flags.html !== undefined && flags.out !== undefined) {
+        throw new Error('Specify either --html <path> or --out <path>, not both');
+      }
+
+      const execOpts = {
+        period: flags.period,
+        profile: flags.profile,
+        workspace: flags.workspace,
+        monthlyBudgetUsd: flags['monthly-budget'],
+        appVersion: APP_VERSION,
+      };
+      const normalizedOpts = normalizeExecDigestOptions(execOpts);
+      const candidateDbPath = resolveDbPathNoCreate(dbPath);
+      const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+      let report;
+      if (hasExistingDb) {
+        report = buildExecutiveDigest(candidateDbPath, execOpts);
+      } else if (normalizedOpts.profile !== 'ledger') {
+        report = buildExecutiveDigest(null, execOpts);
+      } else {
+        report = computeExecutiveDigest({ ...normalizedOpts, rows: [], appVersion: APP_VERSION });
+      }
+
+      const renderStructured = () =>
+        flags.json
+          ? formatDigestJson(report)
+          : flags.markdown
+            ? formatDigestMarkdown(report)
+            : flags['webhook-json']
+              ? formatDigestWebhookPayload(report)
+              : formatDigestText(report);
+
+      if (typeof flags.html === 'string' && flags.html.trim()) {
+        const htmlPath = path.resolve(flags.html.trim());
+        const htmlDoc = formatDigestHtml(report);
+        writeFileSecureNoFollow(htmlPath, htmlDoc);
+        if (formats.length === 0) {
+          console.log(
+            `Wrote ${htmlPath} (Status ${report.executiveStatus}, ${report.period}, ${report.workspaces.length} workspaces, 0 external URLs)`
+          );
+        } else {
+          process.stdout.write(renderStructured());
+        }
+      } else {
+        const output = renderStructured();
+        if (typeof flags.out === 'string' && flags.out.trim()) {
+          const outPath = path.resolve(flags.out.trim());
+          writeFileSecureNoFollow(outPath, output);
+          console.log(`Wrote ${outPath} (Status ${report.executiveStatus}, ${report.period}, ${report.workspaces.length} workspaces)`);
+        } else {
+          process.stdout.write(output);
+        }
+      }
+      if (flags.strict && report.executiveStatus === 'ACTION_REQUIRED') process.exitCode = 2;
+      return;
+    }
+
+    // v1.7.0 — daily spend digest & anomaly detector (read-only); bad / unknown / conflicting flags exit 1 before DB creation
+    const allowed = new Set(['days', 'workspace', 'json', 'markdown', 'csv', 'out', 'db']);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for digest: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for digest: ${positional.join(' ')}`);
+    for (const name of ['days', 'workspace', 'out', 'db']) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of ['json', 'markdown', 'csv']) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['json', 'csv', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --json, --markdown or --csv');
+    const legacyOpts = normalizeDigestOptions({ days: flags.days, workspace: flags.workspace });
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    let digest;
+    if (hasExistingDb) {
+      const legacyHub = createHub({ dbPath: candidateDbPath });
+      try {
+        digest = buildSpendDigest(legacyHub, legacyOpts);
+      } finally {
+        legacyHub.close();
+      }
+    } else {
+      digest = computeSpendDigest({ ...legacyOpts, rows: [] });
+    }
+    const output = flags.json ? formatDigestJson(digest) : flags.csv ? formatDigestCsv(digest) : formatDigestMarkdown(digest);
+    if (typeof flags.out === 'string' && flags.out.trim()) {
+      const outPath = path.resolve(flags.out.trim());
+      writeFileSecureNoFollow(outPath, output);
+      console.log(`Wrote ${outPath}`);
+    } else {
+      process.stdout.write(output);
+    }
+    return;
+  }
+
   const hub = createHub({ dbPath });
 
   if (command === 'mcp') {
@@ -1208,32 +1345,6 @@ async function main() {
           workspace: flagValue('workspace'),
         });
         const output = flags.json ? formatPaceJson(forecast) : flags.csv ? formatPaceCsv(forecast) : formatPaceMarkdown(forecast);
-        if (typeof flags.out === 'string' && flags.out.trim()) {
-          const outPath = path.resolve(flags.out.trim());
-          fs.writeFileSync(outPath, output, 'utf8');
-          console.log(`Wrote ${outPath}`);
-        } else {
-          process.stdout.write(output);
-        }
-        break;
-      }
-
-      case 'digest': {
-        // v1.7.0 — daily spend digest & anomaly detector (read-only); bad / unknown / conflicting flags exit 1
-        const allowed = new Set(['days', 'workspace', 'json', 'markdown', 'csv', 'out', 'db']);
-        const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
-        if (unknown.length) throw new Error(`Unknown flag(s) for digest: ${unknown.map((f) => `--${f}`).join(', ')}`);
-        if (positional.length) throw new Error(`Unexpected argument(s) for digest: ${positional.join(' ')}`);
-        for (const name of ['days', 'workspace', 'out']) {
-          if (flags[name] === true) throw new Error(`--${name} must be given a value`);
-        }
-        for (const name of ['json', 'markdown', 'csv']) {
-          if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
-        }
-        const formats = ['json', 'csv', 'markdown'].filter((f) => flags[f]);
-        if (formats.length > 1) throw new Error('Choose only one of --json, --markdown or --csv');
-        const digest = buildSpendDigest(hub, { days: flags.days, workspace: flags.workspace });
-        const output = flags.json ? formatDigestJson(digest) : flags.csv ? formatDigestCsv(digest) : formatDigestMarkdown(digest);
         if (typeof flags.out === 'string' && flags.out.trim()) {
           const outPath = path.resolve(flags.out.trim());
           fs.writeFileSync(outPath, output, 'utf8');

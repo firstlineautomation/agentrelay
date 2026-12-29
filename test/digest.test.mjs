@@ -1,23 +1,56 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import {
   DIGEST_ANOMALY_CODES,
   DIGEST_FORMAT,
   DIGEST_THRESHOLDS,
+  EXEC_DIGEST_DEFAULT_PERIOD,
+  EXEC_DIGEST_DEFAULT_PROFILE,
+  EXEC_DIGEST_FORMAT,
+  EXEC_DIGEST_HTML_CSP,
+  EXEC_DIGEST_HTML_CSS,
+  EXEC_DIGEST_HTML_STYLE_HASH,
+  EXEC_DIGEST_MAX_ACTIONS,
+  EXEC_DIGEST_MAX_BUDGET_USD,
+  EXEC_DIGEST_MAX_ROWS,
+  EXEC_DIGEST_MAX_WORKSPACES,
+  EXEC_DIGEST_MAX_WORKSPACE_LENGTH,
+  EXEC_DIGEST_MIN_BUDGET_USD,
+  EXEC_DIGEST_PERIODS,
+  EXEC_DIGEST_PERIOD_DAYS,
+  EXEC_DIGEST_PROFILES,
+  EXEC_DIGEST_QUERY_PARAMS,
+  EXEC_DIGEST_SCHEMA_VERSION,
+  EXEC_DIGEST_STATUSES,
+  EXEC_DIGEST_TRENDS,
+  buildDigestHtmlReport,
+  buildDigestWebhookPayload,
+  buildExecutiveDigest,
   buildSpendDigest,
+  computeExecutiveDigest,
   computeSpendDigest,
+  escDigestHtml,
   formatDigestCsv,
+  formatDigestHtml,
   formatDigestJson,
   formatDigestMarkdown,
+  formatDigestText,
+  formatDigestWebhookPayload,
+  formatExecDigestMarkdown,
+  generateSyntheticExecDigestRows,
   normalizeDigestOptions,
+  normalizeExecDigestOptions,
   parseDigestQuery,
+  parseExecDigestQuery,
 } from '../src/digest.mjs';
 import { APP_VERSION, createHub } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
@@ -1174,4 +1207,1064 @@ test('v1.7.0 release: version 1.7.0 everywhere, zero runtime dependencies, READM
   const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
   assert.match(changelog, /## \[1\.7\.0\]/);
   assert.ok(changelog.indexOf('[1.7.0]') < changelog.indexOf('[1.6.0]'));
+});
+
+/* ========================================================================= */
+/* v2.8.0 — Multi-Workspace Executive Digest & Quota-Pacing Rollup Tests     */
+/* ========================================================================= */
+
+const V280_NOW = Date.parse('2026-12-29T18:00:00.000Z');
+const V280_SECTION = 'v280DigestSection';
+const V280_SCRIPT_ID = 'v280DigestPanelScript';
+const V280_SECRET = 'sk-or-v1-a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0';
+const V280_EVIL = '<img src=x onerror="window.__xss=(window.__xss||0)+1">';
+const v280PanelScript = scriptBlocks.find((s) => new RegExp(`id="${V280_SCRIPT_ID}"`).test(s.attrs));
+
+function withV280TempDb(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v280-'));
+  const dbPath = path.join(dir, 'relay.db');
+  try {
+    return fn(dir, dbPath);
+  } finally {
+    try {
+      if (fs.existsSync(dbPath)) fs.chmodSync(dbPath, 0o600);
+    } catch {
+      /* ignore */
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runV280Cli(args = [], extraEnv = {}) {
+  return spawnSync(process.execPath, [CLI_PATH, 'digest', ...args], {
+    encoding: 'utf8',
+    timeout: 25_000,
+    env: { ...process.env, AGENTRELAY_PASSWORD: '', ...extraEnv },
+  });
+}
+
+test('v2.8.0 digest: exported vocabulary, bounds, and SHA-256 CSP hash match', () => {
+  assert.equal(EXEC_DIGEST_FORMAT, 'agentrelay-executive-digest');
+  assert.equal(EXEC_DIGEST_SCHEMA_VERSION, 1);
+  assert.deepEqual(EXEC_DIGEST_PERIODS, ['daily', 'weekly', 'monthly']);
+  assert.equal(EXEC_DIGEST_DEFAULT_PERIOD, 'weekly');
+  assert.deepEqual(EXEC_DIGEST_PERIOD_DAYS, { daily: 1, weekly: 7, monthly: 30 });
+  assert.deepEqual(EXEC_DIGEST_PROFILES, ['ledger', 'balanced', 'bulk-heavy', 'deep-review']);
+  assert.equal(EXEC_DIGEST_DEFAULT_PROFILE, 'ledger');
+  assert.deepEqual(EXEC_DIGEST_STATUSES, ['HEALTHY', 'ATTENTION', 'ACTION_REQUIRED']);
+  assert.deepEqual(EXEC_DIGEST_TRENDS, ['IMPROVING', 'STEADY', 'DRIFTING']);
+  assert.deepEqual(EXEC_DIGEST_QUERY_PARAMS, ['period', 'profile', 'workspace', 'monthlyBudgetUsd']);
+  assert.equal(EXEC_DIGEST_MAX_WORKSPACES, 50);
+  assert.equal(EXEC_DIGEST_MAX_ACTIONS, 5);
+  assert.equal(EXEC_DIGEST_MAX_ROWS, 250_000);
+  assert.equal(EXEC_DIGEST_MIN_BUDGET_USD, 0.01);
+  assert.equal(EXEC_DIGEST_MAX_BUDGET_USD, 1_000_000);
+  assert.equal(EXEC_DIGEST_MAX_WORKSPACE_LENGTH, 128);
+
+  const hash = `sha256-${crypto.createHash('sha256').update(EXEC_DIGEST_HTML_CSS, 'utf8').digest('base64')}`;
+  assert.equal(EXEC_DIGEST_HTML_STYLE_HASH, hash);
+  assert.ok(EXEC_DIGEST_HTML_CSP.includes(`style-src '${hash}'`));
+  assert.ok(EXEC_DIGEST_HTML_CSP.includes("script-src 'none'"));
+  assert.ok(EXEC_DIGEST_HTML_CSP.includes("default-src 'none'"));
+});
+
+test('v2.8.0 digest: normalizeExecDigestOptions & parseExecDigestQuery strict 4-param allowlist (400 zero reflection)', () => {
+  assert.deepEqual(normalizeExecDigestOptions(), {
+    period: 'weekly',
+    periodDays: 7,
+    profile: 'ledger',
+    workspace: null,
+    monthlyBudgetUsd: null,
+  });
+
+  assert.deepEqual(
+    parseExecDigestQuery(new URLSearchParams('period=monthly&profile=balanced&workspace=hq&monthlyBudgetUsd=42.5')),
+    {
+      period: 'monthly',
+      periodDays: 30,
+      profile: 'balanced',
+      workspace: 'hq',
+      monthlyBudgetUsd: 42.5,
+    }
+  );
+
+  // Unknown, prototype, and v1.7.0 days params rejected without reflection
+  for (const qs of ['evilXssKey=1', '__proto__=1', 'constructor=1', 'period=weekly&days=14']) {
+    assert.throws(
+      () => parseExecDigestQuery(new URLSearchParams(qs)),
+      (err) => err.statusCode === 400 && !err.message.includes('evilXssKey') && !err.message.includes('__proto__'),
+      qs
+    );
+  }
+  // Duplicates rejected
+  assert.throws(() => parseExecDigestQuery(new URLSearchParams('period=daily&period=weekly')), (e) => e.statusCode === 400);
+  // Blank non-workspace rejected
+  for (const p of ['period', 'profile', 'monthlyBudgetUsd']) {
+    assert.throws(() => parseExecDigestQuery(new URLSearchParams(`${p}=`)), (e) => e.statusCode === 400, p);
+  }
+  // Out-of-bounds & sub-cent monthlyBudgetUsd rejected
+  for (const tiny of [0, -5, 0.0000001, 0.00001, 0.0099, 1_000_001]) {
+    assert.throws(() => normalizeExecDigestOptions({ monthlyBudgetUsd: tiny }), (e) => e.statusCode === 400, String(tiny));
+  }
+  assert.equal(normalizeExecDigestOptions({ monthlyBudgetUsd: 0.01 }).monthlyBudgetUsd, 0.01);
+  assert.throws(() => normalizeExecDigestOptions({ period: 'quarterly_bad' }), (e) => e.statusCode === 400 && !e.message.includes('quarterly_bad'));
+  assert.throws(() => normalizeExecDigestOptions({ profile: 'evil_prof' }), (e) => e.statusCode === 400 && !e.message.includes('evil_prof'));
+  assert.throws(() => normalizeExecDigestOptions({ workspace: 'x'.repeat(129) }), (e) => e.statusCode === 400);
+  assert.throws(() => normalizeExecDigestOptions({ workspace: 'bad\u0007ws' }), (e) => e.statusCode === 400);
+});
+
+test('v2.8.0 synthetic profiles: balanced -> HEALTHY, bulk-heavy -> ATTENTION, deep-review -> ACTION_REQUIRED across daily/weekly/monthly', () => {
+  for (const period of ['daily', 'weekly', 'monthly']) {
+    const balA = computeExecutiveDigest({ profile: 'balanced', period, nowMs: V280_NOW, appVersion: APP_VERSION });
+    const balB = computeExecutiveDigest({ profile: 'balanced', period, nowMs: V280_NOW, appVersion: APP_VERSION });
+    assert.deepEqual(balA, balB, `balanced ${period} is deterministic`);
+    assert.equal(balA.executiveStatus, 'HEALTHY', `balanced ${period} -> HEALTHY`);
+    assert.equal(balA.healthSynthesis.forecast.status, 'ON_TRACK');
+    assert.equal(balA.healthSynthesis.advisor.grade, 'OPTIMAL');
+    assert.equal(balA.healthSynthesis.anomalies.status, 'CLOSED');
+    assert.ok(balA.scorecard.current.savingsUsd > 0);
+
+    const bulk = computeExecutiveDigest({ profile: 'bulk-heavy', period, nowMs: V280_NOW, appVersion: APP_VERSION });
+    assert.equal(bulk.executiveStatus, 'ATTENTION', `bulk-heavy ${period} -> ATTENTION`);
+    assert.equal(bulk.healthSynthesis.advisor.grade, 'TUNABLE');
+
+    const deep = computeExecutiveDigest({ profile: 'deep-review', period, nowMs: V280_NOW, appVersion: APP_VERSION });
+    assert.equal(deep.executiveStatus, 'ACTION_REQUIRED', `deep-review ${period} -> ACTION_REQUIRED`);
+    assert.equal(deep.healthSynthesis.forecast.status, 'OVER_BUDGET');
+    assert.equal(deep.healthSynthesis.anomalies.status, 'OPEN');
+    assert.ok(deep.actionItems.length >= 1 && deep.actionItems.length <= EXEC_DIGEST_MAX_ACTIONS);
+  }
+  assert.equal(generateSyntheticExecDigestRows('unknown', { period: 'weekly', nowMs: V280_NOW }).length, 0);
+});
+
+test('v2.8.0 scorecard: exact Period-over-Period deltas across all 6 metrics & null deltaPct when prior is 0', () => {
+  const rows = [
+    // Prior 7d (8 days ago): 2 cloud requests, $2.00 spend, $2.00 baseline, 1000 tokens each, 1000ms latency -> 0% offload
+    { workspace: 'hq', tier: 'cloud', inputTokens: 800, outputTokens: 200, actualCostUsd: 1.0, estimatedCloudCostUsd: 1.0, latencyMs: 1000, createdAt: V280_NOW - 8 * DAY },
+    { workspace: 'hq', tier: 'cloud', inputTokens: 800, outputTokens: 200, actualCostUsd: 1.0, estimatedCloudCostUsd: 1.0, latencyMs: 1000, createdAt: V280_NOW - 9 * DAY },
+    // Current 7d (1 day ago): 3 local ($0, $0.50 baseline, 200ms) + 1 cloud ($0.50, $0.50 baseline, 800ms) -> 75% offload, $0.50 spend, $1.50 savings
+    { workspace: 'hq', tier: 'local', inputTokens: 800, outputTokens: 200, actualCostUsd: 0, estimatedCloudCostUsd: 0.5, latencyMs: 200, createdAt: V280_NOW - 1 * DAY },
+    { workspace: 'hq', tier: 'local', inputTokens: 800, outputTokens: 200, actualCostUsd: 0, estimatedCloudCostUsd: 0.5, latencyMs: 200, createdAt: V280_NOW - 2 * DAY },
+    { workspace: 'hq', tier: 'local', inputTokens: 800, outputTokens: 200, actualCostUsd: 0, estimatedCloudCostUsd: 0.5, latencyMs: 200, createdAt: V280_NOW - 3 * DAY },
+    { workspace: 'hq', tier: 'cloud', inputTokens: 800, outputTokens: 200, actualCostUsd: 0.5, estimatedCloudCostUsd: 0.5, latencyMs: 800, createdAt: V280_NOW - 4 * DAY },
+  ];
+
+  const r = computeExecutiveDigest({ rows, period: 'weekly', monthlyBudgetUsd: 50, nowMs: V280_NOW });
+  assert.equal(r.scorecard.current.spendUsd, 0.5);
+  assert.equal(r.scorecard.prior.spendUsd, 2.0);
+  assert.equal(r.scorecard.deltas.spendUsd.delta, -1.5);
+  assert.equal(r.scorecard.deltas.spendUsd.deltaPct, -75);
+
+  assert.equal(r.scorecard.current.savingsUsd, 1.5);
+  assert.equal(r.scorecard.prior.savingsUsd, 0);
+  assert.equal(r.scorecard.deltas.savingsUsd.deltaPct, null, 'prior=0 yields null deltaPct, never Infinity');
+
+  assert.equal(r.scorecard.current.offloadRatePct, 75);
+  assert.equal(r.scorecard.prior.offloadRatePct, 0);
+  assert.equal(r.scorecard.deltas.offloadRatePct.deltaPp, 75);
+
+  assert.equal(r.scorecard.deltas.requests.current, 4);
+  assert.equal(r.scorecard.deltas.requests.prior, 2);
+  assert.equal(r.scorecard.deltas.requests.deltaPct, 100);
+
+  assert.equal(r.scorecard.deltas.tokenVolume.current, 4000);
+  assert.equal(r.scorecard.deltas.tokenVolume.prior, 2000);
+  assert.equal(r.scorecard.deltas.tokenVolume.deltaPct, 100);
+
+  assert.equal(r.scorecard.current.avgLatencyMs, 350);
+  assert.equal(r.scorecard.prior.avgLatencyMs, 1000);
+  assert.equal(r.scorecard.deltas.avgLatencyMs.delta, -650);
+  assert.equal(r.scorecard.deltas.avgLatencyMs.deltaPct, -65);
+
+  assert.equal(r.workspaces[0].trend, 'IMPROVING');
+  assert.equal(r.workspaces[0].dominantTier, 'local');
+});
+
+test('v2.8.0 leaderboard: caps workspaces at 50 with workspacesTruncated: true and exact totalWorkspaces', () => {
+  const rows = [];
+  for (let i = 0; i < 65; i++) {
+    rows.push({
+      workspace: `ws-${String(i).padStart(3, '0')}`,
+      tier: i % 3 === 0 ? 'cloud' : 'local',
+      inputTokens: 800,
+      outputTokens: 200,
+      actualCostUsd: i % 3 === 0 ? (i + 1) * 0.01 : 0,
+      estimatedCloudCostUsd: 0.05 + i * 0.01,
+      latencyMs: 300,
+      createdAt: V280_NOW - DAY,
+    });
+  }
+  const r = computeExecutiveDigest({ rows, period: 'weekly', monthlyBudgetUsd: 500, nowMs: V280_NOW });
+  assert.equal(r.workspaces.length, EXEC_DIGEST_MAX_WORKSPACES);
+  assert.equal(r.totalWorkspaces, 65);
+  assert.equal(r.workspacesTruncated, true);
+  // Sorted descending by spendUsd
+  for (let i = 1; i < r.workspaces.length; i++) {
+    assert.ok(r.workspaces[i - 1].spendUsd >= r.workspaces[i].spendUsd);
+  }
+});
+
+test('v2.8.0 workspace filter: isolates single workspace across synthetic & ledger rows', () => {
+  const billingOnly = computeExecutiveDigest({ profile: 'deep-review', period: 'weekly', workspace: 'billing', nowMs: V280_NOW });
+  assert.equal(billingOnly.workspace, 'billing');
+  assert.equal(billingOnly.workspaces.length, 1);
+  assert.equal(billingOnly.workspaces[0].workspace, 'billing');
+  assert.equal(billingOnly.executiveStatus, 'ACTION_REQUIRED');
+
+  const hqBal = computeExecutiveDigest({ profile: 'balanced', period: 'weekly', workspace: 'hq', nowMs: V280_NOW });
+  assert.equal(hqBal.workspace, 'hq');
+  assert.equal(hqBal.workspaces.length, 1);
+  assert.equal(hqBal.executiveStatus, 'HEALTHY');
+});
+
+test('v2.8.0 security #1: ANSI-split secrets scrubbed BEFORE truncation across Text, JSON, Markdown, Webhook JSON, and HTML', () => {
+  const splitSecret = `sk-or-v1-\u001b[31mabc123def456\u001b[0mghi789jkl012\u001b]52;c;Zm9v\u0007mno345pqr678`;
+  const dirtyWs = `${splitSecret}_${'x'.repeat(140)}`;
+  const rows = [
+    { workspace: dirtyWs, tier: 'cloud', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0.4, estimatedCloudCostUsd: 0.4, latencyMs: 500, createdAt: V280_NOW - HOUR },
+  ];
+  const r = computeExecutiveDigest({ rows, period: 'weekly', nowMs: V280_NOW, appVersion: APP_VERSION });
+
+  const outputs = [
+    formatDigestJson(r),
+    formatDigestText(r),
+    formatDigestMarkdown(r),
+    formatExecDigestMarkdown(r),
+    formatDigestWebhookPayload(r),
+    formatDigestHtml(r),
+  ];
+  for (const out of outputs) {
+    assert.ok(!out.includes('abc123def456'), 'ANSI-split secret body must not leak');
+    assert.ok(!out.includes('ghi789jkl012'), 'ANSI-split secret tail must not leak');
+    assert.ok(!out.includes('\u001b['), 'ANSI CSI stripped');
+    assert.ok(!out.includes('\u001b]'), 'ANSI OSC stripped');
+  }
+});
+
+test('v2.8.0 security #2: null/non-object rows, Infinity/NaN bounds, pipe-stripped Markdown, bounded nowMs & malformed direct renderer calls', () => {
+  const r = computeExecutiveDigest({
+    rows: [
+      null,
+      undefined,
+      'bad',
+      { createdAt: 'not-a-date', tier: 'cloud', actualCostUsd: 5 },
+      { createdAt: V280_NOW - HOUR, tier: '__proto__', actualCostUsd: 5 },
+      { createdAt: V280_NOW - HOUR, tier: 'cloud', workspace: 'ws|pipe|col', inputTokens: Infinity, outputTokens: NaN, actualCostUsd: 1e18, latencyMs: 9e9 },
+    ],
+    period: 'weekly',
+    monthlyBudgetUsd: 50,
+    nowMs: V280_NOW,
+  });
+  assert.equal(r.scorecard.current.requests, 1);
+  assert.ok(Number.isFinite(r.scorecard.current.spendUsd) && r.scorecard.current.spendUsd <= 1e9);
+
+  // Out-of-range nowMs never throws RangeError
+  assert.doesNotThrow(() => computeExecutiveDigest({ profile: 'balanced', period: 'monthly', nowMs: 1e20 }));
+  assert.doesNotThrow(() => computeExecutiveDigest({ profile: 'balanced', period: 'monthly', nowMs: -1e20 }));
+
+  // Markdown pipe injection check
+  const mdOut = formatExecDigestMarkdown({
+    ...r,
+    executiveStatus: 'HEALTHY|INJECT',
+    workspaces: [null, { workspace: 'a|b|c', spendUsd: 1, savingsUsd: 2, offloadRatePct: 50, dominantTier: 'cloud|x', trend: 'DRIFTING|y' }],
+  });
+  const wsRow = mdOut.split('\n').find((l) => l.startsWith('| `abc`'));
+  assert.ok(wsRow, 'pipe chars stripped inside safeCode');
+  assert.equal((wsRow.match(/(?<!\\)\|/g) || []).length, 7, 'exact 6 columns (7 unescaped pipes)');
+
+  // Malformed direct HTML call
+  const htmlOut = formatDigestHtml({
+    period: 'weekly',
+    profile: 'ledger',
+    workspace: `https://evil.example/?k=${V280_SECRET} ${V280_EVIL}`,
+    executiveStatus: 'BOGUS_STATUS',
+    monthlyBudgetUsd: Infinity,
+    scorecard: { current: { spendUsd: Infinity, savingsUsd: NaN }, deltas: {} },
+    healthSynthesis: { forecast: { status: 'ON_TRACK' }, advisor: { grade: 'OPTIMAL' }, anomalies: { status: 'CLOSED' } },
+    workspaces: [null, { workspace: `https://phish.example/a ${V280_EVIL}`, spendUsd: Infinity, savingsUsd: NaN, offloadRatePct: Infinity, dominantTier: 'cloud', trend: 'BOGUS' }],
+    actionItems: [null, { priority: 'BOGUS', source: 'digest', title: V280_EVIL, detail: `See https://leak.example/${V280_SECRET}`, impact: 'high' }],
+  });
+  assert.ok(htmlOut.includes('class="badge b-healthy">HEALTHY</span>'), 'unknown status falls back to HEALTHY');
+  assert.ok(htmlOut.includes('class="badge b-steady">STEADY</span>'), 'unknown trend falls back to STEADY');
+  assert.ok(htmlOut.includes('class="badge b-low">LOW</span>'), 'unknown priority falls back to LOW');
+  assert.ok(!htmlOut.includes('https://'), 'all URLs defanged');
+  assert.ok(htmlOut.includes('https[:]//'));
+  assert.ok(!htmlOut.includes(V280_SECRET));
+  assert.ok(!htmlOut.includes('<img src=x'));
+  assert.ok(!htmlOut.includes('NaN'));
+  assert.ok(!htmlOut.includes('Infinity'));
+
+  // Non-object guards on all formatters
+  for (const bad of [null, undefined, 'str', 42, true]) {
+    assert.match(formatDigestText(bad), /AgentRelay Executive Multi-Workspace Digest/);
+    assert.match(formatExecDigestMarkdown(bad), /# AgentRelay Executive Multi-Workspace Digest/);
+    assert.match(formatDigestHtml(bad), /id="digestWorkspaceChart"/);
+    const wh = JSON.parse(formatDigestWebhookPayload(bad));
+    assert.equal(wh.readOnlyPreview, true);
+    assert.equal(wh.networkSent, false);
+  }
+  assert.equal(escDigestHtml(`https://a.test/${V280_SECRET} <b>x</b>`), 'https[:]//a.test/[REDACTED] &lt;b&gt;x&lt;/b&gt;');
+});
+
+test('v2.8.0 webhook preview: pure offline read-only Slack/Discord/generic payload with zero outbound requests', () => {
+  const report = computeExecutiveDigest({ profile: 'deep-review', period: 'weekly', nowMs: V280_NOW });
+  const payload = buildDigestWebhookPayload(report);
+  assert.equal(payload.format, 'agentrelay-digest-webhook-payload');
+  assert.equal(payload.readOnlyPreview, true);
+  assert.equal(payload.networkSent, false);
+  assert.equal(payload.executiveStatus, 'ACTION_REQUIRED');
+  assert.equal(payload.generic.event, 'agentrelay.executive_digest');
+  assert.ok(Array.isArray(payload.slack.blocks) && payload.slack.blocks.length >= 3);
+  assert.ok(Array.isArray(payload.discord.embeds) && payload.discord.embeds.length === 1);
+  assert.equal(payload.discord.embeds[0].color, 0xdc2626);
+  const str = formatDigestWebhookPayload(report);
+  assert.deepEqual(JSON.parse(str), payload);
+});
+
+test('v2.8.0 SQLite loader: handles minimal legacy table, clamps extreme monthlyCapUsd, restores PRAGMA query_only & reads chmod 444 DB', () => {
+  assert.throws(() => buildExecutiveDigest(null, { profile: 'ledger' }), /requires an AgentRelay hub/);
+
+  withV280TempDb((dir, dbPath) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT);
+      CREATE TABLE savings_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace TEXT,
+        tier TEXT,
+        input_tokens_est INTEGER,
+        output_tokens_est INTEGER,
+        actual_cost_usd REAL,
+        created_at TEXT
+      );
+    `);
+    db.prepare('INSERT INTO settings (key, value_json) VALUES (?, ?)').run('budget', JSON.stringify({ monthlyCapUsd: 99_999_999 }));
+    db.prepare(
+      'INSERT INTO savings_ledger (workspace, tier, input_tokens_est, output_tokens_est, actual_cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('legacy-ws', 'local', 1000, 200, 0, new Date(V280_NOW - HOUR).toISOString());
+
+    const rMem = buildExecutiveDigest(db, { profile: 'ledger', period: 'weekly' }, { now: () => V280_NOW });
+    assert.equal(rMem.monthlyBudgetUsd, EXEC_DIGEST_MAX_BUDGET_USD);
+    assert.equal(rMem.scorecard.current.requests, 1);
+    const qRow = db.prepare('PRAGMA query_only;').get();
+    assert.equal(Number(qRow.query_only ?? Object.values(qRow)[0]), 0, 'PRAGMA query_only restored');
+    db.close();
+
+    // chmod 444 read-only file
+    fs.chmodSync(dbPath, 0o444);
+    const rRo = buildExecutiveDigest(dbPath, { profile: 'ledger', period: 'weekly' }, { now: () => V280_NOW });
+    assert.equal(rRo.scorecard.current.requests, 1);
+    assert.equal(rRo.workspaces[0].workspace, 'legacy-ws');
+    assert.equal(rRo.executiveStatus, 'HEALTHY');
+  });
+});
+
+test('v2.8.0 CLI security: rejects blank =-syntax on EVERY valueFlag, conflicts, symlinks (O_NOFOLLOW) & never creates DB', () => {
+  withV280TempDb((dir, missingDb) => {
+    const valueFlags = ['period', 'profile', 'workspace', 'monthly-budget', 'html', 'out', 'db'];
+    for (const f of valueFlags) {
+      const args =
+        f === 'db'
+          ? ['--period', 'weekly', '--db=']
+          : f === 'period'
+            ? ['--period=', '--db', missingDb]
+            : ['--period', 'weekly', `--${f}=`, '--db', missingDb];
+      const r = runV280Cli(args);
+      assert.equal(r.status, 1, `blank --${f}= must exit 1`);
+      assert.match(r.stderr, /must be given a value/);
+      assert.equal(fs.existsSync(missingDb), false, `blank --${f}= must never create DB`);
+    }
+
+    assert.equal(runV280Cli(['--period', 'weekly', '--days', '14', '--db', missingDb]).status, 1);
+    assert.equal(runV280Cli(['--period', 'weekly', '--json', '--webhook-json', '--db', missingDb]).status, 1);
+    assert.equal(runV280Cli(['--period', 'weekly', '--strict=yes', '--db', missingDb]).status, 1);
+    assert.equal(
+      runV280Cli(['--period', 'weekly', '--profile', 'balanced', '--html', path.join(dir, 'a.html'), '--out', path.join(dir, 'a.txt'), '--db', missingDb]).status,
+      1
+    );
+    assert.equal(fs.existsSync(missingDb), false, 'invalid runs never create DB');
+
+    // Synthetic profile never creates DB
+    const rSyn = runV280Cli(['--period', 'weekly', '--profile', 'balanced', '--json', '--db', missingDb]);
+    assert.equal(rSyn.status, 0, rSyn.stderr);
+    assert.equal(fs.existsSync(missingDb), false);
+
+    // Symlink target rejected via O_NOFOLLOW
+    const targetFile = path.join(dir, 'sentinel.txt');
+    const symLink = path.join(dir, 'link.html');
+    fs.writeFileSync(targetFile, 'SENTINEL', 'utf8');
+    fs.symlinkSync(targetFile, symLink);
+    const rSym = runV280Cli(['--period', 'weekly', '--profile', 'balanced', '--html', symLink, '--db', missingDb]);
+    assert.equal(rSym.status, 1, 'O_NOFOLLOW rejects symlink output');
+    assert.equal(fs.readFileSync(targetFile, 'utf8'), 'SENTINEL');
+  });
+});
+
+test('v2.8.0 CLI: --text/--json/--markdown/--webhook-json/--html/--out/--strict (exit 0 & 2) & chmod 444 read-only DB', () => {
+  withV280TempDb((dir, dbPath) => {
+    const seed = createHub({ dbPath });
+    seed.logSavings({ workspace: 'prod', tier: 'local', inputTokens: 800, outputTokens: 150, actualCostUsd: 0 });
+    seed.close();
+    fs.chmodSync(dbPath, 0o444);
+
+    // Read-only DB executive digest succeeds
+    const rRo = runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'ledger', '--json']);
+    assert.equal(rRo.status, 0, rRo.stderr);
+    const parsedRo = JSON.parse(rRo.stdout);
+    assert.equal(parsedRo.format, EXEC_DIGEST_FORMAT);
+    assert.equal(parsedRo.scorecard.current.requests, 1);
+    assert.equal(parsedRo.executiveStatus, 'HEALTHY');
+
+    // --strict exit codes: HEALTHY -> 0, ATTENTION -> 0, ACTION_REQUIRED -> 2
+    assert.equal(runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'balanced', '--strict']).status, 0);
+    assert.equal(runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'bulk-heavy', '--strict']).status, 0);
+    assert.equal(runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'deep-review', '--strict']).status, 2);
+
+    // --webhook-json
+    const rWh = runV280Cli(['--db', dbPath, '--period', 'monthly', '--profile', 'deep-review', '--webhook-json']);
+    assert.equal(rWh.status, 0, rWh.stderr);
+    const wh = JSON.parse(rWh.stdout);
+    assert.equal(wh.readOnlyPreview, true);
+    assert.equal(wh.networkSent, false);
+    assert.equal(wh.executiveStatus, 'ACTION_REQUIRED');
+
+    // --html (0o600) + paired with --json
+    const htmlOut = path.join(dir, 'digest.html');
+    const rHtml = runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'deep-review', '--html', htmlOut, '--json']);
+    assert.equal(rHtml.status, 0, rHtml.stderr);
+    assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
+    const htmlDoc = fs.readFileSync(htmlOut, 'utf8');
+    assert.ok(htmlDoc.includes('id="digestWorkspaceChart"'));
+    assert.ok(htmlDoc.includes(EXEC_DIGEST_HTML_CSP));
+    assert.equal(JSON.parse(rHtml.stdout).executiveStatus, 'ACTION_REQUIRED');
+
+    // --markdown --out (0o600) and --text --out (0o600)
+    const mdOut = path.join(dir, 'digest.md');
+    assert.equal(runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'balanced', '--markdown', '--out', mdOut]).status, 0);
+    assert.equal(fs.statSync(mdOut).mode & 0o777, 0o600);
+    assert.match(fs.readFileSync(mdOut, 'utf8'), /# AgentRelay Executive Multi-Workspace Digest/);
+
+    const txtOut = path.join(dir, 'digest.txt');
+    assert.equal(runV280Cli(['--db', dbPath, '--period', 'daily', '--profile', 'balanced', '--text', '--out', txtOut]).status, 0);
+    assert.equal(fs.statSync(txtOut).mode & 0o777, 0o600);
+    assert.match(fs.readFileSync(txtOut, 'utf8'), /AgentRelay Executive Multi-Workspace Digest \[HEALTHY\]/);
+  });
+});
+
+test('v2.8.0 REST: GET /api/digest executive mode auth, Host guard, security headers, 4-param allowlist & static 500', async () => {
+  await withServer({ password: 'pw-v280' }, async (srv, hub) => {
+    // 1. Unauthenticated -> 401
+    assert.equal((await fetch(`${srv.url}/api/digest?period=weekly&profile=balanced`)).status, 401);
+    // 2. Evil Host header -> 403
+    assert.equal((await rawRequest(srv, { path: '/api/digest?period=weekly&profile=balanced', host: 'evil.example' })).status, 403);
+
+    // 3. Authenticated with all 4 allowlisted params -> 200 + security headers
+    const authHeaders = { Authorization: 'Bearer pw-v280' };
+    const ok = await fetch(
+      `${srv.url}/api/digest?period=weekly&profile=deep-review&workspace=billing&monthlyBudgetUsd=25`,
+      { headers: authHeaders }
+    );
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(ok.headers.get('cache-control') || '', /no-store/);
+    assert.equal(ok.headers.get('x-frame-options'), 'DENY');
+    assert.equal(ok.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(ok.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'none'");
+    const data = await ok.json();
+    assert.equal(data.format, EXEC_DIGEST_FORMAT);
+    assert.equal(data.appVersion, APP_VERSION);
+    assert.equal(data.period, 'weekly');
+    assert.equal(data.profile, 'deep-review');
+    assert.equal(data.workspace, 'billing');
+    assert.equal(data.monthlyBudgetUsd, 25);
+    assert.equal(data.executiveStatus, 'ACTION_REQUIRED');
+
+    // 4. Bad params -> 400 zero reflection
+    for (const qs of [
+      'period=bad_period_xyz',
+      'period=&profile=balanced',
+      'period=weekly&unknownParamInject=1',
+      'period=weekly&__proto__=1',
+      'period=weekly&days=14',
+      'period=weekly&monthlyBudgetUsd=0.00001',
+    ]) {
+      const res = await fetch(`${srv.url}/api/digest?${qs}`, { headers: authHeaders });
+      assert.equal(res.status, 400, `expected 400 for ?${qs}`);
+      const txt = await res.text();
+      assert.ok(!txt.includes('bad_period_xyz'));
+      assert.ok(!txt.includes('unknownParamInject'));
+      assert.ok(!txt.includes('__proto__'));
+    }
+
+    // 5. Internal failure -> static 500 without leaking internal path/message
+    const orig = hub.getLedgerCompareRows;
+    hub.getLedgerCompareRows = () => {
+      throw new Error('SECRET_INTERNAL_DB_PATH_/var/private/relay.db');
+    };
+    try {
+      const failRes = await fetch(`${srv.url}/api/digest?period=weekly&profile=ledger`, { headers: authHeaders });
+      assert.equal(failRes.status, 500);
+      assert.deepEqual(await failRes.json(), { error: 'internal digest error' });
+    } finally {
+      hub.getLedgerCompareRows = orig;
+    }
+  });
+});
+
+test('v2.8.0 HTML & CSP: #v280DigestSection has zero <form>, zero style=, zero on*=, zero innerHTML, still 13 forms, nonce-free on disk', async () => {
+  assert.ok(v280PanelScript, `#${V280_SCRIPT_ID} script exists`);
+  const snippet = sectionHtml(V280_SECTION);
+  assert.doesNotMatch(snippet, /<form\b/i);
+  assert.doesNotMatch(snippet, /\sstyle\s*=/i);
+  assert.doesNotMatch(snippet, /\son[a-z]+\s*=/i);
+  assert.doesNotMatch(v280PanelScript.body, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/i);
+  assert.doesNotMatch(v280PanelScript.attrs, /\bnonce\s*=/i);
+  assert.equal((html.match(/<form\s[^>]*>/gi) || []).length, 13, 'still 13 <form> tags total (12 delegated + cold-start)');
+
+  await withServer({}, async (srv) => {
+    const res = await fetch(`${srv.url}/`);
+    assert.equal(res.status, 200);
+    const csp = res.headers.get('content-security-policy') || '';
+    const nonce = (csp.match(/'nonce-([A-Za-z0-9+/]+={0,2})'/) || [])[1];
+    assert.ok(nonce);
+    const body = await res.text();
+    assert.ok(body.includes(`<script nonce="${nonce}" id="${V280_SCRIPT_ID}">`));
+  });
+});
+
+function createV280MockDom() {
+  const byId = new Map();
+  const listeners = { click: [], change: [] };
+  class MockClassList {
+    constructor(el) {
+      this.el = el;
+      this.set = new Set();
+    }
+    add(...cls) {
+      for (const c of cls) this.set.add(c);
+      this.el._className = [...this.set].join(' ');
+    }
+    toggle(c, force) {
+      if (force === undefined) {
+        if (this.set.has(c)) this.set.delete(c);
+        else this.set.add(c);
+      } else if (force) this.set.add(c);
+      else this.set.delete(c);
+      this.el._className = [...this.set].join(' ');
+    }
+    contains(c) {
+      return this.set.has(c);
+    }
+  }
+  class MockElement {
+    constructor(tag, id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.textContent = '';
+      this.children = [];
+      this.attrs = new Map();
+      this.dataset = {};
+      this.value = '';
+      this._className = '';
+      this.classList = new MockClassList(this);
+    }
+    get className() {
+      return this._className;
+    }
+    set className(v) {
+      this._className = String(v || '');
+      this.classList.set = new Set(this._className.split(/\s+/).filter(Boolean));
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.get(k) ?? null;
+    }
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    }
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
+    }
+    contains() {
+      return true;
+    }
+    closest() {
+      return this;
+    }
+  }
+  const ids = [
+    V280_SECTION,
+    'v280DigestPeriod',
+    'v280DigestProfile',
+    'v280DigestRefreshBtn',
+    'v280DigestError',
+    'v280DigestStatus',
+    'v280DigestForecastPill',
+    'v280DigestAdvisorPill',
+    'v280DigestBreakerPill',
+    'v280DigestMeta',
+    'v280KpiSpend',
+    'v280KpiSpendDelta',
+    'v280KpiSavings',
+    'v280KpiSavingsDelta',
+    'v280KpiOffload',
+    'v280KpiOffloadDelta',
+    'v280KpiRequests',
+    'v280KpiRequestsDelta',
+    'v280KpiTokens',
+    'v280KpiTokensDelta',
+    'v280KpiLatency',
+    'v280KpiLatencyDelta',
+    'v280DigestWsRows',
+    'v280DigestActionRows',
+  ];
+  for (const id of ids) byId.set(id, new MockElement('div', id));
+  byId.get('v280DigestError').classList.add('hidden');
+  const document = {
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => new MockElement(tag),
+    addEventListener: (ev, fn) => {
+      if (listeners[ev]) listeners[ev].push(fn);
+    },
+  };
+  return { document, byId, listeners };
+}
+
+test('v2.8.0 VM sandbox: #v280DigestPanelScript neutralizes prototype keys, clamps NaN/Infinity/null, drops stale responses, clears error on 401 & coerces controls', async () => {
+  const { document, byId, listeners } = createV280MockDom();
+  const queue = [];
+  const urls = [];
+  vm.runInNewContext(v280PanelScript.body, {
+    document,
+    fetch: (url) => {
+      urls.push(url);
+      return new Promise((resolve) => queue.push(resolve));
+    },
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+
+  const btn = byId.get('v280DigestRefreshBtn');
+  btn.dataset.action = 'v280-digest-refresh';
+  listeners.click[0]({ target: btn });
+  assert.equal(queue.length, 2);
+
+  // Resolve #2 first with hostile payload
+  queue[1]({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        format: EXEC_DIGEST_FORMAT,
+        period: '__proto__',
+        profile: 'constructor',
+        executiveStatus: '__proto__',
+        monthlyBudgetUsd: null,
+        scorecard: {
+          current: { spendUsd: NaN, savingsUsd: -5, offloadRatePct: Infinity, requests: null, tokenVolume: '', avgLatencyMs: null },
+          deltas: { spendUsd: { deltaPct: null }, offloadRatePct: { deltaPp: Infinity } },
+        },
+        healthSynthesis: {
+          forecast: { status: '__proto__' },
+          advisor: { grade: 'constructor', healthScore: Infinity },
+          anomalies: { status: 'prototype', riskScore: NaN },
+        },
+        workspaces: [null, { workspace: V280_EVIL, spendUsd: Infinity, savingsUsd: NaN, offloadRatePct: -5, dominantTier: '__proto__', trend: 'constructor' }],
+        actionItems: [null, { priority: '__proto__', source: 'constructor', title: V280_EVIL, detail: 'd', impact: 'i' }],
+      }),
+  });
+  await flush();
+  assert.equal(byId.get('v280DigestStatus').className, 'v280-status healthy');
+  assert.equal(byId.get('v280KpiSpend').textContent, '$0.0000');
+  assert.equal(byId.get('v280KpiSpendDelta').textContent, 'PoP n/a');
+  assert.equal(byId.get('v280KpiLatency').textContent, 'n/a');
+  assert.equal(byId.get('v280DigestWsRows').children[0].getAttribute('data-digest-trend'), 'STEADY');
+  assert.equal(byId.get('v280DigestActionRows').children[0].getAttribute('data-digest-action-source'), 'digest');
+  assert.match(byId.get('v280DigestMeta').textContent, /budget \$10\.00\/mo/);
+
+  // Resolve stale #1 -> ignored
+  queue[0]({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ format: EXEC_DIGEST_FORMAT, executiveStatus: 'ACTION_REQUIRED' }),
+  });
+  await flush();
+  assert.equal(byId.get('v280DigestStatus').className, 'v280-status healthy');
+
+  // 500 shows error, then 401 clears stale error
+  listeners.click[0]({ target: btn });
+  queue[2]({ ok: false, status: 500, text: async () => JSON.stringify({ error: 'internal digest error' }) });
+  await flush();
+  assert.equal(byId.get('v280DigestError').classList.contains('hidden'), false);
+
+  listeners.click[0]({ target: btn });
+  queue[3]({ ok: false, status: 401, text: async () => JSON.stringify({ error: 'unauthorized' }) });
+  await flush();
+  assert.equal(byId.get('v280DigestError').classList.contains('hidden'), true, '401 clears stale error');
+  assert.match(byId.get('v280DigestMeta').textContent, /Unlock the board/);
+
+  // Tampered period/profile coerced back to defaults
+  const perSel = byId.get('v280DigestPeriod');
+  perSel.dataset.changeAction = 'v280-digest-period';
+  perSel.value = 'yearly-bad';
+  listeners.change[0]({ target: perSel });
+  assert.equal(perSel.value, 'weekly');
+  assert.equal(urls.at(-1), '/api/digest?period=weekly&profile=ledger');
+
+  const profSel = byId.get('v280DigestProfile');
+  profSel.dataset.changeAction = 'v280-digest-profile';
+  profSel.value = 'evil-profile';
+  listeners.change[0]({ target: profSel });
+  assert.equal(profSel.value, 'ledger');
+  assert.equal(urls.at(-1), '/api/digest?period=weekly&profile=ledger');
+});
+
+test('v2.8.0 headless Chrome: Executive Multi-Workspace Digest card — HEALTHY, ATTENTION, ACTION_REQUIRED, zero CSP/console/404/third-party/XSS', { timeout: 90_000 }, async (t) => {
+  const chromePath = findChrome();
+  if (!chromePath) {
+    t.diagnostic('Chrome not found (set CHROME_PATH); browser verification skipped');
+    return;
+  }
+  t.diagnostic(`using ${chromePath}`);
+  await withServer({}, async (srv) => {
+    await withChromePage(chromePath, `${srv.url}/`, async ({ evaluate, until, errors, responses }) => {
+      const waitLoaded = async (expectedUrl, label) => {
+        await until(`document.getElementById('${V280_SECTION}').dataset.loaded === ${JSON.stringify(expectedUrl)}`, label);
+        return evaluate(`({
+          status: document.getElementById('v280DigestStatus').textContent,
+          statusClass: document.getElementById('v280DigestStatus').className,
+          spend: document.getElementById('v280KpiSpend').textContent,
+          wsRows: document.querySelectorAll('#v280DigestWsRows tr[data-digest-trend]').length,
+          actionRows: document.querySelectorAll('#v280DigestActionRows tr[data-digest-action-source]').length,
+          errorHidden: document.getElementById('v280DigestError').classList.contains('hidden'),
+          noFormsOrStyle: document.querySelectorAll('#${V280_SECTION} form, #${V280_SECTION} [style]').length,
+          noInjectedImg: document.querySelectorAll('#${V280_SECTION} img').length,
+        })`);
+      };
+
+      const initial = await waitLoaded('/api/digest?period=weekly&profile=ledger', 'initial v2.8.0 digest load');
+      assert.equal(initial.errorHidden, true);
+      assert.equal(initial.noFormsOrStyle, 0);
+      assert.equal(initial.noInjectedImg, 0);
+
+      // Balanced -> HEALTHY
+      await evaluate(`(() => { const s = document.getElementById('v280DigestProfile'); s.value = 'balanced'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      const bal = await waitLoaded('/api/digest?period=weekly&profile=balanced', 'balanced load');
+      assert.equal(bal.status, 'HEALTHY');
+      assert.equal(bal.statusClass, 'v280-status healthy');
+      assert.ok(bal.wsRows >= 4);
+
+      // Bulk-heavy -> ATTENTION
+      await evaluate(`(() => { const s = document.getElementById('v280DigestProfile'); s.value = 'bulk-heavy'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      const bulk = await waitLoaded('/api/digest?period=weekly&profile=bulk-heavy', 'bulk-heavy load');
+      assert.equal(bulk.status, 'ATTENTION');
+      assert.equal(bulk.statusClass, 'v280-status attention');
+
+      // Deep-review -> ACTION_REQUIRED
+      await evaluate(`(() => { const s = document.getElementById('v280DigestProfile'); s.value = 'deep-review'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      const deep = await waitLoaded('/api/digest?period=weekly&profile=deep-review', 'deep-review load');
+      assert.equal(deep.status, 'ACTION_REQUIRED');
+      assert.equal(deep.statusClass, 'v280-status action_required');
+      assert.ok(deep.actionRows >= 2);
+
+      // Switch period to monthly + click Refresh Digest
+      await evaluate(`(() => { const s = document.getElementById('v280DigestPeriod'); s.value = 'monthly'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await waitLoaded('/api/digest?period=monthly&profile=deep-review', 'monthly deep-review load');
+      await evaluate(`document.getElementById('v280DigestRefreshBtn').click()`);
+      await new Promise((r) => setTimeout(r, 300));
+
+      assert.ok(responses.some((r) => r.url.includes('/api/digest?period=monthly&profile=deep-review') && r.status === 200));
+      assert.ok(!responses.some((r) => r.status === 404));
+      assert.deepEqual(await evaluate('window.__cspViolations'), [], 'zero CSP violations');
+      assert.equal(await evaluate('window.__xss'), 0, 'zero XSS');
+      assert.deepEqual(errors, [], 'zero console/network errors');
+      assert.equal(await evaluate(`[...document.scripts].every((s) => s.nonce && s.nonce.length > 0)`), true);
+    });
+  });
+});
+
+test('v2.8.0 headless Chrome: standalone file:// airgapped dark-mode SVG HTML report renders #digestWorkspaceChart with zero CSP violations & zero external requests', { timeout: 90_000 }, async (t) => {
+  const chromePath = findChrome();
+  if (!chromePath) {
+    t.diagnostic('Chrome not found (set CHROME_PATH); file:// HTML verification skipped');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v280-html-'));
+  try {
+    const file = path.join(dir, 'executive-digest.html');
+    const htmlDoc = buildDigestHtmlReport(
+      null,
+      { period: 'weekly', profile: 'deep-review', appVersion: APP_VERSION },
+      { now: () => V280_NOW }
+    );
+    fs.writeFileSync(file, htmlDoc, 'utf8');
+    const fileUrl = pathToFileURL(file).href;
+    await withChromePage(chromePath, fileUrl, async ({ evaluate, errors, responses }) => {
+      await new Promise((r) => setTimeout(r, 300));
+      const state = await evaluate(`({
+        title: document.title,
+        scripts: document.scripts.length,
+        forms: document.forms.length,
+        chartRect: document.getElementById('digestWorkspaceChart').getBoundingClientRect().toJSON(),
+        spendBars: document.querySelectorAll('#digestWorkspaceChart .bar-spend').length,
+        savingsBars: document.querySelectorAll('#digestWorkspaceChart .bar-savings').length,
+        bg: getComputedStyle(document.body).backgroundColor,
+        handlersOrStyle: [...document.querySelectorAll('*')].filter((el) => [...el.attributes].some((a) => /^on/i.test(a.name) || a.name === 'style')).length,
+        injected: document.querySelectorAll('img, script, iframe, link, object, embed').length,
+      })`);
+      assert.match(state.title, /^AgentRelay Executive Digest · ACTION_REQUIRED/);
+      assert.equal(state.scripts, 0);
+      assert.equal(state.forms, 0);
+      assert.ok(state.chartRect.width > 200 && state.chartRect.height > 80, '#digestWorkspaceChart rendered');
+      assert.ok(state.spendBars >= 4);
+      assert.ok(state.savingsBars >= 4);
+      assert.equal(state.bg, 'rgb(7, 11, 20)', 'dark-mode hashed <style> applied');
+      assert.equal(state.handlersOrStyle, 0);
+      assert.equal(state.injected, 0);
+      assert.ok(!responses.some((r) => r.status >= 400));
+      assert.deepEqual(errors, [], 'zero console/CSP errors');
+      assert.deepEqual(await evaluate('window.__cspViolations'), [], 'zero CSP violations');
+      assert.equal(await evaluate('window.__xss'), 0);
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.8.0 release: version 2.8.0 everywhere, zero runtime & dev dependencies, README + CHANGELOG updated', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, '2.8.0');
+  assert.equal(APP_VERSION, '2.8.0');
+  assert.deepEqual(pkg.dependencies ?? {}, {});
+  assert.deepEqual(pkg.devDependencies ?? {}, {});
+
+  const hub = createHub({ dbPath: ':memory:' });
+  try {
+    const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+    assert.equal(init.result.serverInfo.version, '2.8.0');
+  } finally {
+    hub.close();
+  }
+
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /## What's new in v2\.8\.0/);
+  assert.match(readme, /#v280DigestSection/);
+  assert.match(readme, /agentrelay digest --period/);
+
+  const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
+  assert.match(changelog, /## \[2\.8\.0\]/);
+  assert.ok(changelog.indexOf('[2.8.0]') < changelog.indexOf('[2.7.0]'));
+});
+
+test('v2.8.0 edge #1: empty ledger across daily/weekly/monthly stays HEALTHY with DIGEST:NO_DATA and zero NaN/Infinity across all renderers', () => {
+  for (const period of ['daily', 'weekly', 'monthly']) {
+    const r = computeExecutiveDigest({ rows: [], period, nowMs: V280_NOW, appVersion: APP_VERSION });
+    assert.equal(r.executiveStatus, 'HEALTHY');
+    assert.equal(r.workspaces.length, 0);
+    assert.equal(r.workspacesTruncated, false);
+    assert.equal(r.actionItems[0].id, 'DIGEST:NO_DATA');
+    for (const out of [
+      formatDigestJson(r),
+      formatDigestText(r),
+      formatDigestMarkdown(r),
+      formatDigestWebhookPayload(r),
+      formatDigestHtml(r),
+    ]) {
+      assert.ok(!out.includes('NaN'), `no NaN in ${period}`);
+      assert.ok(!out.includes('Infinity'), `no Infinity in ${period}`);
+    }
+  }
+});
+
+test('v2.8.0 edge #2: workspace trend badges classify IMPROVING, STEADY, and DRIFTING accurately', () => {
+  const rows = [
+    // ws-improve: prior cloud $1.00 (0% offload) -> current local $0 (100% offload) => IMPROVING
+    { workspace: 'ws-improve', tier: 'cloud', inputTokens: 1000, outputTokens: 200, actualCostUsd: 1.0, estimatedCloudCostUsd: 1.0, createdAt: V280_NOW - 10 * DAY },
+    { workspace: 'ws-improve', tier: 'local', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0, estimatedCloudCostUsd: 1.0, createdAt: V280_NOW - 2 * DAY },
+    // ws-steady: identical prior & current => STEADY
+    { workspace: 'ws-steady', tier: 'overflow', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0.2, estimatedCloudCostUsd: 0.8, createdAt: V280_NOW - 10 * DAY },
+    { workspace: 'ws-steady', tier: 'overflow', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0.2, estimatedCloudCostUsd: 0.8, createdAt: V280_NOW - 2 * DAY },
+    // ws-drift: prior local $0 (100% offload) -> current cloud $0.80 (0% offload) => DRIFTING
+    { workspace: 'ws-drift', tier: 'local', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0, estimatedCloudCostUsd: 0.8, createdAt: V280_NOW - 10 * DAY },
+    { workspace: 'ws-drift', tier: 'cloud', inputTokens: 1000, outputTokens: 200, actualCostUsd: 0.8, estimatedCloudCostUsd: 0.8, createdAt: V280_NOW - 2 * DAY },
+  ];
+  const r = computeExecutiveDigest({ rows, period: 'weekly', monthlyBudgetUsd: 500, nowMs: V280_NOW });
+  const byName = Object.fromEntries(r.workspaces.map((w) => [w.workspace, w]));
+  assert.equal(byName['ws-improve'].trend, 'IMPROVING');
+  assert.equal(byName['ws-steady'].trend, 'STEADY');
+  assert.equal(byName['ws-drift'].trend, 'DRIFTING');
+});
+
+test('v2.8.0 edge #3: unified health synthesis escalates cleanly on AT_RISK, OVER_BUDGET, HALF_OPEN, and OPEN signals', () => {
+  // Steady moderate overflow burn ($0.40/day -> $2.80 in 7d > $2.00 budget) -> OVER_BUDGET -> ACTION_REQUIRED
+  const overRows = [];
+  for (let d = 13; d >= 0; d--) {
+    overRows.push({
+      workspace: 'steady-over',
+      tier: 'overflow',
+      inputTokens: 3000,
+      outputTokens: 300,
+      actualCostUsd: 0.4,
+      estimatedCloudCostUsd: 0.8,
+      latencyMs: 600,
+      createdAt: V280_NOW - d * DAY - HOUR,
+    });
+  }
+  const rOver = computeExecutiveDigest({ rows: overRows, period: 'weekly', monthlyBudgetUsd: 2.0, nowMs: V280_NOW });
+  assert.equal(rOver.healthSynthesis.forecast.status, 'OVER_BUDGET');
+  assert.equal(rOver.executiveStatus, 'ACTION_REQUIRED');
+  assert.ok(rOver.actionItems.some((a) => a.source === 'forecast'));
+
+  // Local 10-req burst in 2m -> HALF_OPEN circuit breaker -> ATTENTION (with large budget so forecast is ON_TRACK)
+  const burstLocal = Array.from({ length: 10 }, (_, i) => ({
+    workspace: 'local-burst',
+    tier: 'local',
+    inputTokens: 800,
+    outputTokens: 160,
+    actualCostUsd: 0,
+    estimatedCloudCostUsd: 0.05,
+    latencyMs: 300,
+    createdAt: V280_NOW - 3 * 60_000 + i * 10_000,
+  }));
+  const rHalf = computeExecutiveDigest({ rows: burstLocal, period: 'weekly', monthlyBudgetUsd: 500, nowMs: V280_NOW });
+  assert.equal(rHalf.healthSynthesis.anomalies.status, 'HALF_OPEN');
+  assert.equal(rHalf.executiveStatus, 'ATTENTION');
+});
+
+test('v2.8.0 edge #4: CLI missing DB with --period weekly --profile ledger returns clean HEALTHY without creating DB', () => {
+  withV280TempDb((dir, missingDb) => {
+    const r = runV280Cli(['--db', missingDb, '--period', 'weekly', '--profile', 'ledger', '--json']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(missingDb), false);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.executiveStatus, 'HEALTHY');
+    assert.equal(parsed.scorecard.current.requests, 0);
+  });
+});
+
+test('v2.8.0 edge #5: CLI --workspace, --monthly-budget, and standalone --html summary message', () => {
+  withV280TempDb((dir, missingDb) => {
+    const r = runV280Cli([
+      '--db',
+      missingDb,
+      '--period',
+      'monthly',
+      '--profile',
+      'deep-review',
+      '--workspace',
+      'billing',
+      '--monthly-budget',
+      '150',
+      '--json',
+    ]);
+    assert.equal(r.status, 0, r.stderr);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.period, 'monthly');
+    assert.equal(parsed.workspace, 'billing');
+    assert.equal(parsed.monthlyBudgetUsd, 150);
+
+    const htmlPath = path.join(dir, 'standalone.html');
+    const rHtml = runV280Cli(['--db', missingDb, '--period', 'weekly', '--profile', 'balanced', '--html', htmlPath]);
+    assert.equal(rHtml.status, 0, rHtml.stderr);
+    assert.match(rHtml.stdout, /0 external URLs/);
+    assert.equal(fs.existsSync(missingDb), false);
+  });
+});
+
+test('v2.8.0 edge #6: agentrelay help documents v2.8.0 executive digest flags alongside v1.7.0 daily digest', () => {
+  const help = spawnSync(process.execPath, [CLI_PATH, 'help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /agentrelay digest --period daily\|weekly\|monthly/);
+  assert.match(help.stdout, /--webhook-json/);
+  assert.match(help.stdout, /--strict exits 2 on ACTION_REQUIRED/);
+});
+
+test('v2.8.0 edge #7: buildExecutiveDigest(hub) reads live Hub ledger read-only and honours hub budget', () => {
+  const { hub, clock } = makeHub();
+  try {
+    seedLedger(hub, clock);
+    const before = hub.getLedgerCompareRows({ days: 365 }).rows.length;
+    const r = buildExecutiveDigest(hub, { period: 'weekly', profile: 'ledger', appVersion: APP_VERSION });
+    assert.equal(r.format, EXEC_DIGEST_FORMAT);
+    assert.equal(r.appVersion, APP_VERSION);
+    assert.ok(r.scorecard.current.requests >= 1);
+    assert.equal(hub.getLedgerCompareRows({ days: 365 }).rows.length, before, '100% read-only');
+  } finally {
+    hub.close();
+  }
+});
+
+test('v2.8.0 edge #8: webhook payload colors map HEALTHY->green, ATTENTION->amber, ACTION_REQUIRED->red and scrub secrets/URLs', () => {
+  const h = buildDigestWebhookPayload(computeExecutiveDigest({ profile: 'balanced', period: 'weekly', nowMs: V280_NOW }));
+  const a = buildDigestWebhookPayload(computeExecutiveDigest({ profile: 'bulk-heavy', period: 'weekly', nowMs: V280_NOW }));
+  const c = buildDigestWebhookPayload(computeExecutiveDigest({ profile: 'deep-review', period: 'weekly', nowMs: V280_NOW }));
+  assert.equal(h.discord.embeds[0].color, 0x16a34a);
+  assert.equal(a.discord.embeds[0].color, 0xd97706);
+  assert.equal(c.discord.embeds[0].color, 0xdc2626);
+
+  const leaky = buildDigestWebhookPayload({
+    executiveStatus: 'ATTENTION',
+    period: 'weekly',
+    workspace: `https://leak.test/?key=${V280_SECRET}`,
+    workspaces: [{ workspace: `https://ws.test/${V280_SECRET}`, spendUsd: 1, savingsUsd: 2, offloadRatePct: 80, dominantTier: 'local', trend: 'STEADY' }],
+    actionItems: [{ priority: 'HIGH', title: `Check https://phish.test/${V280_SECRET}`, detail: 'ok', impact: 'high' }],
+  });
+  const txt = JSON.stringify(leaky);
+  assert.ok(!txt.includes(V280_SECRET));
+  assert.ok(!txt.includes('https://'));
+  assert.ok(txt.includes('https[:]//'));
+});
+
+test('v2.8.0 edge #9: HTML report empty-workspace fallback renders #digestWorkspaceChart cleanly with version tag', () => {
+  const r = computeExecutiveDigest({ rows: [], period: 'monthly', nowMs: V280_NOW, appVersion: APP_VERSION });
+  const doc = formatDigestHtml(r);
+  assert.ok(doc.includes('id="digestWorkspaceChart"'));
+  assert.ok(doc.includes('No active workspaces in this period'));
+  assert.ok(doc.includes(`AgentRelay v${APP_VERSION}`));
+  assert.ok(!doc.includes('NaN'));
+  assert.ok(!doc.includes('Infinity'));
+});
+
+test('v2.8.0 edge #10: VM sandbox #v280DigestPanelScript handles JSON null response & empty workspaces cleanly', async () => {
+  const { document, byId, listeners } = createV280MockDom();
+  const queue = [];
+  vm.runInNewContext(v280PanelScript.body, {
+    document,
+    fetch: () => new Promise((resolve) => queue.push(resolve)),
+    URLSearchParams,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Error,
+  });
+
+  // Initial load: JSON null -> error shown
+  queue[0]({ ok: true, status: 200, text: async () => 'null' });
+  await flush();
+  assert.equal(byId.get('v280DigestError').classList.contains('hidden'), false);
+
+  // Refresh with empty workspaces -> error cleared & empty row shown
+  const btn = byId.get('v280DigestRefreshBtn');
+  btn.dataset.action = 'v280-digest-refresh';
+  listeners.click[0]({ target: btn });
+  queue[1]({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(computeExecutiveDigest({ rows: [], period: 'weekly', nowMs: V280_NOW })),
+  });
+  await flush();
+  assert.equal(byId.get('v280DigestError').classList.contains('hidden'), true);
+  assert.match(byId.get('v280DigestWsRows').children[0].children[0].textContent, /No active workspaces/);
 });

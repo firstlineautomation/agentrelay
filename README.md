@@ -22,6 +22,19 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.8.0
+
+**Multi-Workspace Executive Digest & Quota-Pacing Rollup + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **Multi-Workspace Executive Digest & Quota-Pacing Rollup** (`src/digest.mjs`). Pure, zero-dependency, read-only FinOps Executive Digest engine synthesizing a unified Period-over-Period scorecard (`--period daily|weekly|monthly` = `1d` / `7d` / `30d` vs exact prior period) across all workspaces:
+  - **Period-over-Period Scorecard:** compares Current vs Prior period across `Spend USD`, `Cloud Savings USD`, `Offload Rate %`, `Request Count`, `Token Volume`, and `Avg Latency ms`.
+  - **Workspace Leaderboard:** per-workspace spend, cloud savings, offload %, dominant tier, and PoP trend badge (`IMPROVING` / `STEADY` / `DRIFTING`), capped at top `50` with `workspacesTruncated`.
+  - **Unified Executive Health Synthesis:** combines read-only evaluations from **Budget Forecast** (`ON_TRACK`/`AT_RISK`/`OVER_BUDGET`), **Policy Advisor** (`OPTIMAL`/`TUNABLE`/`UNDER_OPTIMIZED`), and **Anomaly Circuit-Breaker** (`CLOSED`/`HALF_OPEN`/`OPEN`) into ONE **Executive Status** (`HEALTHY` / `ATTENTION` / `ACTION_REQUIRED`) + top `5` prioritized executive action items.
+  - **Renderers:** `formatDigestText()`, `formatDigestJson()`, `formatDigestMarkdown()`, `formatDigestWebhookPayload()` (read-only Slack/Discord/generic JSON payload preview — never sends outbound HTTP requests), and **Standalone Airgapped Dark-Mode Executive SVG HTML Report** `formatDigestHtml()` with inline SVG **Workspace Spend vs Savings Comparison Chart** (`#digestWorkspaceChart`), exact SHA-256 `<meta>` CSP, and zero external URLs.
+  - **CLI:** `agentrelay digest --period daily|weekly|monthly [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <name>] [--monthly-budget <usd>] [--text|--json|--markdown|--webhook-json] [--html <path>|--out <path>] [--strict]`. `--strict` exits **2** on `ACTION_REQUIRED`; `--html`/`--out` write via `O_NOFOLLOW` + `0o600`; invalid/synthetic runs and `chmod 444` read-only DBs never write to disk.
+  - **REST:** read-only `GET /api/digest?period=weekly&profile=ledger`, behind dashboard auth, loopback Host protection, and strict 4-param query allowlisting (`period`, `profile`, `workspace`, `monthlyBudgetUsd`).
+- **Executive Multi-Workspace Digest dashboard card** (`#v280DigestSection`). Dark-mode card with Period & Profile controls, Refresh button, Executive Status badge (`HEALTHY`/`ATTENTION`/`ACTION_REQUIRED`), 6 PoP KPI tiles, Workspace Leaderboard, and Top Executive Action Items built 100% with safe DOM APIs (zero `innerHTML`).
+
 ## What's new in v2.7.0
 
 **Spend Spike & Quota Anomaly Detector + Circuit-Breaker Evaluator + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.

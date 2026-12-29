@@ -2,6 +2,25 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.8.0] — 2026-12-29 — Multi-Workspace Executive Digest & Quota-Pacing Rollup, Airgapped Dark-Mode SVG HTML Report, `GET /api/digest` Executive Mode, and Executive Digest dashboard card
+
+### Added
+- **Multi-Workspace Executive Digest & Quota-Pacing Rollup** (`src/digest.mjs`). Pure, zero-dependency, read-only FinOps Executive Digest engine (`computeExecutiveDigest()`, `buildExecutiveDigest()`, `buildDigestHtmlReport()`, `buildDigestWebhookPayload()`) synthesizing a unified Period-over-Period scorecard (`--period daily|weekly|monthly` = `1d` / `7d` / `30d` vs exact prior period) across all workspaces while preserving 100% backwards compatibility with the v1.7.0 daily spend digest API:
+  - **Period-over-Period Scorecard:** compares Current vs Prior period across `Spend USD`, `Cloud Savings USD`, `Offload Rate %`, `Request Count`, `Token Volume`, and `Avg Latency ms` with bounded finite deltas.
+  - **Multi-Workspace Leaderboard:** ranks per-workspace spend, cloud savings, offload %, dominant tier (`local`/`overflow`/`cloud`), and PoP trend badge (`IMPROVING` / `STEADY` / `DRIFTING`), capped at top `50` with `workspacesTruncated: boolean` and exact `totalWorkspaces`.
+  - **Unified Executive Health Synthesis:** pulls read-only evaluations from **Budget Forecast** (`ON_TRACK` / `AT_RISK` / `OVER_BUDGET`), **Policy Advisor** (`OPTIMAL` / `TUNABLE` / `UNDER_OPTIMIZED`), and **Anomaly Circuit-Breaker** (`CLOSED` / `HALF_OPEN` / `OPEN`) into one **Executive Status** (`HEALTHY` / `ATTENTION` / `ACTION_REQUIRED`) plus up to `5` prioritized executive action items.
+  - **Renderers:** `formatDigestText()`, `formatDigestJson()`, `formatDigestMarkdown()` / `formatExecDigestMarkdown()`, `formatDigestWebhookPayload()` (pure read-only Slack/Discord/generic JSON payload preview — NEVER sends outbound HTTP requests), and **Standalone Airgapped Dark-Mode Executive SVG HTML Report** `formatDigestHtml()` with exact SHA-256 `<meta>` CSP (`default-src 'none'; script-src 'none'; ...`), inline SVG **Workspace Spend vs Savings Comparison Chart** (`#digestWorkspaceChart`), zero external URLs, `escDigestHtml = (v) => escHtml(defangUrls(cleanSecretSafe(v)))`, and strict badge allowlists.
+- CLI `agentrelay digest [--period daily|weekly|monthly] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <name>] [--monthly-budget <usd>] [--text|--json|--markdown|--webhook-json] [--html <path>|--out <path>] [--strict]`. Dispatched BEFORE `createHub()` so invalid flags, blank `=`-syntax values, synthetic profiles, and `chmod 444` read-only SQLite files never create or write a database; writes files via `O_NOFOLLOW` + `0o600`; exits `2` on `--strict` + `ACTION_REQUIRED`. Legacy v1.7.0 `agentrelay digest [--days 14] [--csv]` remains 100% backwards compatible.
+- REST `GET /api/digest` executive mode (triggered by `period`, `profile`, or `monthlyBudgetUsd`) behind `isAuthorized(req)` + loopback Host guard, strict 4-param allowlist (`period`, `profile`, `workspace`, `monthlyBudgetUsd`; `400` zero reflection, static `500` `{ error: 'internal digest error' }`), and full security headers.
+- **Executive Multi-Workspace Digest dashboard card** (`#v280DigestSection`, script `#v280DigestPanelScript`). Dark-mode card with Period & Profile controls, Refresh button (zero new `<form>` — still `13` total / `12` delegated), Executive Status badge (`HEALTHY`/`ATTENTION`/`ACTION_REQUIRED`), Forecast/Advisor/Breaker pills, 6 PoP KPI tiles, Workspace Leaderboard, and Top Executive Action Items built 100% with safe DOM APIs (zero `innerHTML`, zero `style=`, zero `on*=`, zero CDNs).
+- Expanded `test/digest.test.mjs` with comprehensive v2.8.0 unit, security, CLI, REST, `vm` sandbox, and real headless `google-chrome` UI + `file://` HTML report verification tests.
+
+### Security
+- Hardened `v2.7.0` Anomaly Detector (`src/anomalies.mjs` & `src/ui/index.html`) across all 5 audit findings (`F-01..F-05`): `ANOMALIES_MIN_BUDGET_USD = 0.01`, unrounded `rawDailyPace` velocity ratio clamped to `1e6`, `configuredMonthly`/SQLite `monthlyCapUsd` clamped to `<= 1_000_000`, `detectRunawayRetryLoops()` & `report.anomalies` capped at `50` with exact `circuitBreaker.counts` + `anomaliesTruncated`, `spendSpikeCutoffUsd` threshold monotonicity fix, overflow-safe `computeMedian()`, finite `computeRobustZ()`, bounded `nowMs`, UI `zThreshold` null/blank guard, and HTTP 401 stale error clearing.
+
+### Changed
+- Version bumped to **2.8.0** (`package.json`, `APP_VERSION`, MCP `serverInfo.version`). Zero runtime & dev dependencies preserved.
+
 ## [2.7.0] — 2026-12-29 — Spend Spike & Quota Anomaly Detector + Circuit-Breaker Evaluator, Airgapped Dark-Mode SVG HTML Report, `GET /api/anomalies`, and Spend Anomaly Monitor dashboard card
 
 ### Added
