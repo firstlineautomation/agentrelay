@@ -12569,6 +12569,56 @@
           `Profile ${safeProfile} · ${fmtInt(s.totalRequests)} req(s) · Grade ${gm.label} (risk ${score}/100) · Spend HHI ${spendHhi} · Top ${String(s.topProvider || 'none').slice(0, 32)} (${fmtPct(s.topProviderSharePct, 1)}) · Local ${fmtPct(s.localIndependencePct, 1)}.`;
       }
 
+      function clearLockedState() {
+        const badge = $('v360VrGradeBadge');
+        if (badge) {
+          badge.textContent = 'LOCKED';
+          badge.className = 'v360-grade-badge g-info';
+        }
+        const scorePill = $('v360VrScorePill');
+        if (scorePill) {
+          scorePill.textContent = 'Risk: —';
+          scorePill.className = 'v080-pill ok';
+        }
+        const spendHhiPill = $('v360VrSpendHhiPill');
+        if (spendHhiPill) {
+          spendHhiPill.textContent = 'Spend HHI: —';
+          spendHhiPill.className = 'v080-pill ok';
+        }
+        const reqHhiPill = $('v360VrReqHhiPill');
+        if (reqHhiPill) {
+          reqHhiPill.textContent = 'Req HHI: —';
+          reqHhiPill.className = 'v080-pill ok';
+        }
+        const recPill = $('v360VrReconPill');
+        if (recPill) {
+          recPill.textContent = 'Math: —';
+          recPill.className = 'v080-pill ok';
+        }
+        for (const id of [
+          'v360KpiSpendHhi',
+          'v360KpiSpendHhiNote',
+          'v360KpiTopProv',
+          'v360KpiTopProvNote',
+          'v360KpiLocal',
+          'v360KpiLocalNote',
+          'v360KpiZdr',
+          'v360KpiZdrNote',
+          'v360KpiPortable',
+          'v360KpiPortableNote',
+          'v360KpiNonPort',
+          'v360KpiNonPortNote',
+        ]) {
+          const el = $(id);
+          if (el) el.textContent = '—';
+        }
+        const tbody = $('v360VrRows');
+        if (tbody) tbody.replaceChildren();
+        const recUl = $('v360VrRecs');
+        if (recUl) recUl.replaceChildren();
+        delete section.dataset.loaded;
+      }
+
       async function loadVendorRisk() {
         const mine = ++seq;
         const url = vendorRiskUrl();
@@ -12596,6 +12646,7 @@
         } catch (err) {
           if (mine !== seq) return;
           if (err.status === 401) {
+            clearLockedState();
             showError('');
             $('v360VrMeta').textContent = 'Unlock the board to audit provider concentration (HHI) & vendor lock-in risk.';
             return;
@@ -12633,7 +12684,7 @@
       }
 
       document.addEventListener('click', (event) => {
-        const el = event.target.closest('[data-action]');
+        const el = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-action]') : null;
         if (!el || !section.contains(el)) return;
         if (el.dataset.action === 'v360-vr-run') {
           const sEl = $('v360VrMaxShare');
@@ -12645,7 +12696,7 @@
       });
 
       document.addEventListener('change', (event) => {
-        const el = event.target.closest('[data-change-action]');
+        const el = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-change-action]') : null;
         if (!el || !section.contains(el)) return;
         const action = el.dataset.changeAction;
         if (action === 'v360-vr-profile' || action === 'v360-vr-max-share' || action === 'v360-vr-max-hhi') {

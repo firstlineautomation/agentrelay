@@ -113,7 +113,7 @@ const MAX_SAFE_DATE_MS = 8.64e15;
 const MAX_MODEL_LEN = 128;
 
 // eslint-disable-next-line no-control-regex
-const VR_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const VR_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
 const STRICT_INT_RE = /^\s*-?\d+\s*$/;
 const STRICT_DEC_RE = /^\s*\d+(?:\.\d+)?\s*$/;
 const WINDOW_STR_RE = /^\s*(\d+)(?:d|days?)?\s*$/i;
@@ -273,27 +273,79 @@ export function classifyHhiBand(hhi) {
 /**
  * Compute exact integer HHI (`0–10,000`) from an array of non-negative numeric or BigInt weights.
  * Formula: `round(10000 * sum(w_i^2) / (sum(w_i))^2)` using exact BigInt arithmetic (zero float drift).
+ * Skips booleans/non-finite/non-positive entries and scales fractional positive finite float arrays cleanly.
  */
 export function computeHhi(weights) {
   if (!Array.isArray(weights) || weights.length === 0) return 0;
+  const bigWeights = [];
+  const numWeights = [];
+  let hasFractional = false;
+  let maxNum = 0;
+
+  for (const raw of weights) {
+    if (raw === null || raw === undefined || typeof raw === 'boolean' || typeof raw === 'symbol') {
+      continue;
+    }
+    if (typeof raw === 'bigint') {
+      if (raw > 0n) bigWeights.push(raw);
+      continue;
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    numWeights.push(n);
+    if (!Number.isInteger(n)) hasFractional = true;
+    if (n > maxNum) maxNum = n;
+  }
+
   let total = 0n;
   let sumSq = 0n;
-  for (const raw of weights) {
-    let w = 0n;
-    if (typeof raw === 'bigint') {
-      w = raw > 0n ? raw : 0n;
-    } else {
-      const n = Number(raw);
-      if (Number.isFinite(n) && n > 0) {
-        w = BigInt(Math.round(n));
-      }
+  if (!hasFractional) {
+    for (const w of bigWeights) {
+      total += w;
+      sumSq += w * w;
     }
-    if (w <= 0n) continue;
-    total += w;
-    sumSq += w * w;
+    for (const n of numWeights) {
+      const w = BigInt(Math.round(n));
+      if (w <= 0n) continue;
+      total += w;
+      sumSq += w * w;
+    }
+  } else if (bigWeights.length === 0 && maxNum > 0) {
+    // Normalize fractional float weights relative to maxNum so sub-unit/tiny floats never round to 0
+    for (const n of numWeights) {
+      const w = BigInt(Math.round((n / maxNum) * 1e12));
+      if (w <= 0n) continue;
+      total += w;
+      sumSq += w * w;
+    }
+  } else {
+    const MIXED_SCALE_BIG = 1_000_000_000n;
+    for (const bw of bigWeights) {
+      const w = bw * MIXED_SCALE_BIG;
+      total += w;
+      sumSq += w * w;
+    }
+    for (const n of numWeights) {
+      const w = BigInt(Math.round(n * 1e9));
+      if (w <= 0n) continue;
+      total += w;
+      sumSq += w * w;
+    }
   }
+
   if (total <= 0n) return 0;
   const denom = total * total;
+  const hhiBig = (sumSq * 10_000n + denom / 2n) / denom;
+  return Math.max(0, Math.min(10_000, Number(hhiBig)));
+}
+
+function computeHhiFromKnownAndTail(knownWeightsBig, totalWeightBig, tailSumSqBig = 0n) {
+  if (totalWeightBig <= 0n) return 0;
+  let sumSq = tailSumSqBig > 0n ? tailSumSqBig : 0n;
+  for (const w of knownWeightsBig) {
+    if (w > 0n) sumSq += w * w;
+  }
+  const denom = totalWeightBig * totalWeightBig;
   const hhiBig = (sumSq * 10_000n + denom / 2n) / denom;
   return Math.max(0, Math.min(10_000, Number(hhiBig)));
 }
@@ -302,6 +354,13 @@ function hhiShareContribution(partBig, totalBig) {
   if (totalBig <= 0n || partBig <= 0n) return 0;
   const denom = totalBig * totalBig;
   const contrib = (partBig * partBig * 10_000n + denom / 2n) / denom;
+  return Math.max(0, Math.min(10_000, Number(contrib)));
+}
+
+function hhiTailContribution(tailSumSqBig, totalBig) {
+  if (totalBig <= 0n || tailSumSqBig <= 0n) return 0;
+  const denom = totalBig * totalBig;
+  const contrib = (tailSumSqBig * 10_000n + denom / 2n) / denom;
   return Math.max(0, Math.min(10_000, Number(contrib)));
 }
 
@@ -851,7 +910,7 @@ function computeLockInScoreAndGrade({
   maxProviderShare,
   maxHhi,
 }) {
-  if (totalRequests <= 0) {
+  if (totalRequests <= 0 || (localIndependencePct === 100 && totalSpendMicroBig === 0n)) {
     return { lockInRiskScore: 0, grade: 'DIVERSIFIED' };
   }
 
@@ -903,6 +962,18 @@ function buildVendorRiskRecommendations({ summary, breakdowns, thresholds }) {
       title: 'No AI spend recorded in window — ready for multi-provider routing',
       action:
         'Configure Tier 1 local (LM Studio/Ollama), Tier 2 ZDR OpenRouter overflow, and at least two Tier 3 cloud providers before scaling traffic.',
+    });
+    return recs;
+  }
+
+  if (summary.localIndependencePct === 100 && String(summary.totalSpendMicroUsd || '0') === '0') {
+    recs.push({
+      id: 'VENDOR_MAINTAIN_DIVERSIFICATION',
+      priority: 'LOW',
+      category: 'healthy',
+      title: '100% free local self-hosted fleet — zero cloud vendor lock-in',
+      action:
+        'All requests run locally at $0.00 spend with 100% ZDR privacy and portable open-weights independence. Add a ZDR Tier 2 overflow route only if you need burst cloud capacity.',
     });
     return recs;
   }
@@ -1079,8 +1150,12 @@ export function computeVendorRiskAudit({
   let cloudRequests = 0;
   let zdrCoveredRequests = 0;
   let portableRequests = 0;
-  let totalSpendMicroBig = 0n;
-  let nonPortableSpendMicroBig = 0n;
+  let rawTotalSpendMicroBig = 0n;
+  let rawNonPortableSpendMicroBig = 0n;
+  let provOtherReqSumSqBig = 0n;
+  let provOtherSpendSumSqBig = 0n;
+  let modelOtherReqSumSqBig = 0n;
+  let modelOtherSpendSumSqBig = 0n;
 
   for (const rawRow of boundedInput) {
     const r = normalizeVendorRiskRow(rawRow, privacyCtx);
@@ -1103,9 +1178,9 @@ export function computeVendorRiskAudit({
 
     if (r.zdrCovered) zdrCoveredRequests += 1;
     if (r.portable) portableRequests += 1;
-    else nonPortableSpendMicroBig += r.actualCostMicroUsd;
+    else rawNonPortableSpendMicroBig += r.actualCostMicroUsd;
 
-    totalSpendMicroBig += r.actualCostMicroUsd;
+    rawTotalSpendMicroBig += r.actualCostMicroUsd;
 
     tierMap[r.tier].requests += 1;
     tierMap[r.tier].spendMicroUsd += r.actualCostMicroUsd;
@@ -1123,6 +1198,10 @@ export function computeVendorRiskAudit({
     }));
     pb.requests += 1;
     pb.spendMicroUsd += r.actualCostMicroUsd;
+    if (pb.provider === OTHER_BUCKET_KEY) {
+      provOtherReqSumSqBig += 1n;
+      provOtherSpendSumSqBig += r.actualCostMicroUsd * r.actualCostMicroUsd;
+    }
     if (r.tier === 'local') pb.localRequests += 1;
     if (r.zdrCovered) pb.zdrCoveredRequests += 1;
     if (r.portable) pb.portableRequests += 1;
@@ -1141,6 +1220,10 @@ export function computeVendorRiskAudit({
     }));
     mb.requests += 1;
     mb.spendMicroUsd += r.actualCostMicroUsd;
+    if (mb.model === OTHER_BUCKET_KEY) {
+      modelOtherReqSumSqBig += 1n;
+      modelOtherSpendSumSqBig += r.actualCostMicroUsd * r.actualCostMicroUsd;
+    }
     if (r.zdrCovered) mb.zdrCoveredRequests += 1;
     if (r.portable) mb.portableRequests += 1;
     if (Object.hasOwn(mb.tierCounts, r.tier)) mb.tierCounts[r.tier] += 1;
@@ -1161,6 +1244,8 @@ export function computeVendorRiskAudit({
       providerReqs: Object.create(null),
       providerSpend: Object.create(null),
       providerCount: 0,
+      otherReqSumSqBig: 0n,
+      otherSpendSumSqBig: 0n,
     }));
     wb.requests += 1;
     wb.spendMicroUsd += r.actualCostMicroUsd;
@@ -1180,34 +1265,65 @@ export function computeVendorRiskAudit({
     wb.providerReqs[wsProvKey] = (Object.hasOwn(wb.providerReqs, wsProvKey) ? wb.providerReqs[wsProvKey] : 0) + 1;
     wb.providerSpend[wsProvKey] =
       (Object.hasOwn(wb.providerSpend, wsProvKey) ? wb.providerSpend[wsProvKey] : 0n) + r.actualCostMicroUsd;
+    if (wsProvKey === OTHER_BUCKET_KEY) {
+      wb.otherReqSumSqBig += 1n;
+      wb.otherSpendSumSqBig += r.actualCostMicroUsd * r.actualCostMicroUsd;
+    }
   }
 
-  // Clamp total spend and micro-USD weights to safe penny bounds
-  totalSpendMicroBig = clampBig(totalSpendMicroBig, 0n, MAX_SAFE_CENTS_MICRO_BIG);
-  nonPortableSpendMicroBig = clampBig(nonPortableSpendMicroBig, 0n, totalSpendMicroBig);
+  // Keep unclamped rawTotalSpendMicroBig & rawNonPortableSpendMicroBig for ALL BigInt HHI, pctBig & hhiSpendContribution.
+  // Scale cents/micro display totals proportionally when rawTotalSpendMicroBig > MAX_SAFE_CENTS_MICRO_BIG.
+  const isSpendClamped = rawTotalSpendMicroBig > MAX_SAFE_CENTS_MICRO_BIG;
+  const totalSpendMicroBig = clampBig(rawTotalSpendMicroBig, 0n, MAX_SAFE_CENTS_MICRO_BIG);
+  const totalSpendCentsBig = microBigToCentsBig(totalSpendMicroBig);
+  const scaleMicroToClampedCents = (rawMicroBig) => {
+    if (rawMicroBig <= 0n || totalSpendCentsBig <= 0n) return 0n;
+    if (!isSpendClamped) {
+      return clampBig(microBigToCentsBig(rawMicroBig), 0n, totalSpendCentsBig);
+    }
+    const scaled = (rawMicroBig * totalSpendCentsBig + rawTotalSpendMicroBig / 2n) / rawTotalSpendMicroBig;
+    return clampBig(scaled, 0n, totalSpendCentsBig);
+  };
+  const scaleMicroToClampedMicro = (rawMicroBig) => {
+    if (rawMicroBig <= 0n || totalSpendMicroBig <= 0n) return 0n;
+    if (!isSpendClamped) {
+      return clampBig(rawMicroBig, 0n, totalSpendMicroBig);
+    }
+    const scaled = (rawMicroBig * totalSpendMicroBig + rawTotalSpendMicroBig / 2n) / rawTotalSpendMicroBig;
+    return clampBig(scaled, 0n, totalSpendMicroBig);
+  };
+  const nonPortableSpendMicroBig = scaleMicroToClampedMicro(rawNonPortableSpendMicroBig);
 
-  // Provider concentration & HHI
+  // Provider concentration & HHI (never square synthetic '(other)' bucket as a monolithic vendor)
   const provKeys = Object.keys(providerMap);
   const provMeta = providerMap[BUCKET_META];
-  const provReqWeights = [];
-  const provSpendWeights = [];
+  const provKnownReqWeights = [];
+  const provKnownSpendWeights = [];
+  const totalReqBig = BigInt(totalRequests);
   const provRawEntries = provKeys.map((k) => {
     const b = providerMap[k];
-    const spendMicro = clampBig(b.spendMicroUsd, 0n, totalSpendMicroBig);
-    provReqWeights.push(BigInt(b.requests));
-    provSpendWeights.push(spendMicro);
-    const spendCentsBig = microBigToCentsBig(spendMicro);
+    const isOther = b.provider === OTHER_BUCKET_KEY;
+    const rawSpendMicro = b.spendMicroUsd;
+    if (!isOther) {
+      provKnownReqWeights.push(BigInt(b.requests));
+      provKnownSpendWeights.push(rawSpendMicro);
+    }
+    const spendCentsBig = scaleMicroToClampedCents(rawSpendMicro);
     return {
       provider: b.provider,
       requests: b.requests,
       requestSharePct: pct(b.requests, totalRequests),
-      spendMicro,
+      spendMicro: rawSpendMicro,
       spendCentsBig,
       spendCents: Number(spendCentsBig),
       spendUsd: centsBigToUsd(spendCentsBig),
-      spendSharePct: pctBig(spendMicro, totalSpendMicroBig),
-      hhiRequestContribution: hhiShareContribution(BigInt(b.requests), BigInt(totalRequests)),
-      hhiSpendContribution: hhiShareContribution(spendMicro, totalSpendMicroBig),
+      spendSharePct: pctBig(rawSpendMicro, rawTotalSpendMicroBig),
+      hhiRequestContribution: isOther
+        ? hhiTailContribution(provOtherReqSumSqBig, totalReqBig)
+        : hhiShareContribution(BigInt(b.requests), totalReqBig),
+      hhiSpendContribution: isOther
+        ? hhiTailContribution(provOtherSpendSumSqBig, rawTotalSpendMicroBig)
+        : hhiShareContribution(rawSpendMicro, rawTotalSpendMicroBig),
       distinctModels: b.modelsSet.size,
       localRequests: b.localRequests,
       zdrCoveredRequests: b.zdrCoveredRequests,
@@ -1218,8 +1334,12 @@ export function computeVendorRiskAudit({
     };
   });
 
-  const providerRequestHhi = computeHhi(provReqWeights);
-  const providerSpendHhi = computeHhi(provSpendWeights);
+  const providerRequestHhi = computeHhiFromKnownAndTail(provKnownReqWeights, totalReqBig, provOtherReqSumSqBig);
+  const providerSpendHhi = computeHhiFromKnownAndTail(
+    provKnownSpendWeights,
+    rawTotalSpendMicroBig,
+    provOtherSpendSumSqBig
+  );
   const providerRequestHhiBand = classifyHhiBand(providerRequestHhi);
   const providerSpendHhiBand = classifyHhiBand(providerSpendHhi);
 
@@ -1230,10 +1350,11 @@ export function computeVendorRiskAudit({
     return cmpStr(a.provider, b.provider);
   });
 
-  // Top provider by spend vs requests
-  let topProvBySpendEntry = provRawEntries[0] || null;
+  // Top provider by spend vs requests (exclude synthetic '(other)' overflow bucket)
+  const realProvEntries = provRawEntries.filter((e) => e.provider !== OTHER_BUCKET_KEY);
+  const topProvBySpendEntry = realProvEntries[0] || null;
   let topProvByReqEntry = null;
-  for (const e of provRawEntries) {
+  for (const e of realProvEntries) {
     if (
       !topProvByReqEntry ||
       e.requests > topProvByReqEntry.requests ||
@@ -1243,16 +1364,14 @@ export function computeVendorRiskAudit({
     }
   }
 
-  const topProviderSpendMicroBig =
-    topProvBySpendEntry && totalSpendMicroBig > 0n
-      ? clampBig(topProvBySpendEntry.spendMicro, 0n, totalSpendMicroBig)
-      : 0n;
+  const rawTopProviderSpendMicroBig =
+    topProvBySpendEntry && rawTotalSpendMicroBig > 0n ? topProvBySpendEntry.spendMicro : 0n;
+  const topProviderSpendMicroBig = scaleMicroToClampedMicro(rawTopProviderSpendMicroBig);
 
-  // Exact BigInt penny reconciliation
-  const totalSpendCentsBig = microBigToCentsBig(totalSpendMicroBig);
-  const topProviderSpendCentsBig = clampBig(microBigToCentsBig(topProviderSpendMicroBig), 0n, totalSpendCentsBig);
+  // Exact BigInt penny reconciliation (proportionally scaled when clamped)
+  const topProviderSpendCentsBig = scaleMicroToClampedCents(rawTopProviderSpendMicroBig);
   const otherProvidersSpendCentsBig = totalSpendCentsBig - topProviderSpendCentsBig;
-  const nonPortableSpendCentsBig = clampBig(microBigToCentsBig(nonPortableSpendMicroBig), 0n, totalSpendCentsBig);
+  const nonPortableSpendCentsBig = scaleMicroToClampedCents(rawNonPortableSpendMicroBig);
   const portableSpendCentsBig = totalSpendCentsBig - nonPortableSpendCentsBig;
 
   const reconciliationOk =
@@ -1261,39 +1380,52 @@ export function computeVendorRiskAudit({
     topProviderSpendCentsBig <= totalSpendCentsBig &&
     nonPortableSpendCentsBig <= totalSpendCentsBig;
 
-  const topProviderBySpend = topProvBySpendEntry && totalSpendMicroBig > 0n ? topProvBySpendEntry.provider : 'none';
+  const topProviderBySpend = topProvBySpendEntry && rawTotalSpendMicroBig > 0n ? topProvBySpendEntry.provider : 'none';
   const topProviderSpendSharePct =
-    topProvBySpendEntry && totalSpendMicroBig > 0n ? pctBig(topProviderSpendMicroBig, totalSpendMicroBig) : 0;
+    topProvBySpendEntry && rawTotalSpendMicroBig > 0n
+      ? pctBig(rawTopProviderSpendMicroBig, rawTotalSpendMicroBig)
+      : 0;
   const topProviderByRequests = topProvByReqEntry ? topProvByReqEntry.provider : 'none';
   const topProviderRequestSharePct = topProvByReqEntry ? topProvByReqEntry.requestSharePct : 0;
 
   const topProvider =
-    totalSpendMicroBig > 0n && topProviderSpendSharePct >= topProviderRequestSharePct
+    rawTotalSpendMicroBig > 0n && topProviderSpendSharePct >= topProviderRequestSharePct
       ? topProviderBySpend
       : topProviderByRequests;
   const topProviderSharePct =
-    totalSpendMicroBig > 0n && topProviderSpendSharePct >= topProviderRequestSharePct
+    rawTotalSpendMicroBig > 0n && topProviderSpendSharePct >= topProviderRequestSharePct
       ? topProviderSpendSharePct
       : topProviderRequestSharePct;
 
-  const providerItems = provRawEntries.slice(0, VENDOR_RISK_MAX_BUCKETS).map(({ spendMicro: _sm, spendCentsBig: _sc, ...rest }) => {
-    const domShare = totalSpendMicroBig > 0n ? Math.max(rest.spendSharePct, rest.requestSharePct) : rest.requestSharePct;
-    const concentrationLevel =
-      domShare > 70 ? 'CRITICAL' : domShare > opts.maxProviderShare ? 'HIGH' : domShare > 35 ? 'MODERATE' : 'LOW';
-    return { ...rest, concentrationLevel };
-  });
+  const isFullyLocalFree = totalRequests > 0 && localRequests === totalRequests && rawTotalSpendMicroBig === 0n;
 
-  // Model concentration & HHI
+  const providerItems = provRawEntries
+    .slice(0, VENDOR_RISK_MAX_BUCKETS)
+    .map(({ spendMicro: _sm, spendCentsBig: _sc, ...rest }) => {
+      if (rest.provider === OTHER_BUCKET_KEY || isFullyLocalFree) {
+        return { ...rest, concentrationLevel: 'LOW' };
+      }
+      const domShare =
+        rawTotalSpendMicroBig > 0n ? Math.max(rest.spendSharePct, rest.requestSharePct) : rest.requestSharePct;
+      const concentrationLevel =
+        domShare > 70 ? 'CRITICAL' : domShare > opts.maxProviderShare ? 'HIGH' : domShare > 35 ? 'MODERATE' : 'LOW';
+      return { ...rest, concentrationLevel };
+    });
+
+  // Model concentration & HHI (never square synthetic '(other)' bucket as a monolithic model)
   const modelKeys = Object.keys(modelMap);
   const modelMeta = modelMap[BUCKET_META];
-  const modelReqWeights = [];
-  const modelSpendWeights = [];
+  const modelKnownReqWeights = [];
+  const modelKnownSpendWeights = [];
   const modelRawEntries = modelKeys.map((k) => {
     const b = modelMap[k];
-    const spendMicro = clampBig(b.spendMicroUsd, 0n, totalSpendMicroBig);
-    modelReqWeights.push(BigInt(b.requests));
-    modelSpendWeights.push(spendMicro);
-    const spendCentsBig = microBigToCentsBig(spendMicro);
+    const isOther = b.model === OTHER_BUCKET_KEY;
+    const rawSpendMicro = b.spendMicroUsd;
+    if (!isOther) {
+      modelKnownReqWeights.push(BigInt(b.requests));
+      modelKnownSpendWeights.push(rawSpendMicro);
+    }
+    const spendCentsBig = scaleMicroToClampedCents(rawSpendMicro);
     const tier = dominantFromCounts(b.tierCounts, 'cloud');
     const provider = dominantFromCounts(b.providerCounts, tier === 'local' ? 'local' : 'anthropic');
     return {
@@ -1302,17 +1434,21 @@ export function computeVendorRiskAudit({
       tier,
       requests: b.requests,
       requestSharePct: pct(b.requests, totalRequests),
-      spendMicro,
+      spendMicro: rawSpendMicro,
       spendCents: Number(spendCentsBig),
       spendUsd: centsBigToUsd(spendCentsBig),
-      spendSharePct: pctBig(spendMicro, totalSpendMicroBig),
+      spendSharePct: pctBig(rawSpendMicro, rawTotalSpendMicroBig),
       portable: b.portableRequests >= b.requests / 2,
       zdrCovered: b.zdrCoveredRequests >= b.requests / 2,
     };
   });
 
-  const modelRequestHhi = computeHhi(modelReqWeights);
-  const modelSpendHhi = computeHhi(modelSpendWeights);
+  const modelRequestHhi = computeHhiFromKnownAndTail(modelKnownReqWeights, totalReqBig, modelOtherReqSumSqBig);
+  const modelSpendHhi = computeHhiFromKnownAndTail(
+    modelKnownSpendWeights,
+    rawTotalSpendMicroBig,
+    modelOtherSpendSumSqBig
+  );
   const modelRequestHhiBand = classifyHhiBand(modelRequestHhi);
   const modelSpendHhiBand = classifyHhiBand(modelSpendHhi);
 
@@ -1322,9 +1458,10 @@ export function computeVendorRiskAudit({
     return cmpStr(a.model, b.model);
   });
 
-  const topModelBySpend = modelRawEntries[0] || null;
+  const realModelEntries = modelRawEntries.filter((e) => e.model !== OTHER_BUCKET_KEY);
+  const topModelBySpend = realModelEntries[0] || null;
   let topModelByReq = null;
-  for (const e of modelRawEntries) {
+  for (const e of realModelEntries) {
     if (
       !topModelByReq ||
       e.requests > topModelByReq.requests ||
@@ -1334,13 +1471,13 @@ export function computeVendorRiskAudit({
     }
   }
   const topModelRequestSharePct = topModelByReq ? topModelByReq.requestSharePct : 0;
-  const topModelSpendSharePct = topModelBySpend && totalSpendMicroBig > 0n ? topModelBySpend.spendSharePct : 0;
+  const topModelSpendSharePct = topModelBySpend && rawTotalSpendMicroBig > 0n ? topModelBySpend.spendSharePct : 0;
   const topModel =
-    totalSpendMicroBig > 0n && topModelSpendSharePct >= topModelRequestSharePct
+    rawTotalSpendMicroBig > 0n && topModelSpendSharePct >= topModelRequestSharePct
       ? (topModelBySpend ? topModelBySpend.model : 'none')
       : (topModelByReq ? topModelByReq.model : 'none');
   const topModelSharePct =
-    totalSpendMicroBig > 0n && topModelSpendSharePct >= topModelRequestSharePct
+    rawTotalSpendMicroBig > 0n && topModelSpendSharePct >= topModelRequestSharePct
       ? topModelSpendSharePct
       : topModelRequestSharePct;
 
@@ -1351,20 +1488,29 @@ export function computeVendorRiskAudit({
   const wsMeta = workspaceMap[BUCKET_META];
   const wsEntries = wsKeys.map((k) => {
     const b = workspaceMap[k];
-    const wsSpendMicro = clampBig(b.spendMicroUsd, 0n, totalSpendMicroBig);
-    const wsSpendCents = microBigToCentsBig(wsSpendMicro);
-    const wsNonPortMicro = clampBig(b.nonPortableSpendMicroUsd, 0n, wsSpendMicro);
+    const wsRawSpendMicro = b.spendMicroUsd;
+    const wsSpendCents = scaleMicroToClampedCents(wsRawSpendMicro);
+    const wsRawNonPortMicro = b.nonPortableSpendMicroUsd;
     const wsProvKeys = Object.keys(b.providerReqs);
-    const wsReqHhi = computeHhi(wsProvKeys.map((pk) => BigInt(b.providerReqs[pk])));
-    const wsSpendHhi = computeHhi(wsProvKeys.map((pk) => b.providerSpend[pk] || 0n));
+    const wsRealProvKeys = wsProvKeys.filter((pk) => pk !== OTHER_BUCKET_KEY);
+    const wsReqHhi = computeHhiFromKnownAndTail(
+      wsRealProvKeys.map((pk) => BigInt(b.providerReqs[pk])),
+      BigInt(b.requests),
+      b.otherReqSumSqBig
+    );
+    const wsSpendHhi = computeHhiFromKnownAndTail(
+      wsRealProvKeys.map((pk) => b.providerSpend[pk] || 0n),
+      wsRawSpendMicro,
+      b.otherSpendSumSqBig
+    );
 
     let wsTopProv = 'none';
     let wsTopSpend = -1n;
     let wsTopReqs = -1;
-    for (const pk of wsProvKeys) {
+    for (const pk of wsRealProvKeys) {
       const sp = b.providerSpend[pk] || 0n;
       const rq = b.providerReqs[pk] || 0;
-      if (wsSpendMicro > 0n) {
+      if (wsRawSpendMicro > 0n) {
         if (sp > wsTopSpend || (sp === wsTopSpend && rq > wsTopReqs) || (sp === wsTopSpend && rq === wsTopReqs && cmpStr(pk, wsTopProv) < 0)) {
           wsTopSpend = sp;
           wsTopReqs = rq;
@@ -1376,17 +1522,17 @@ export function computeVendorRiskAudit({
       }
     }
     const wsTopSharePct =
-      wsSpendMicro > 0n
-        ? round2(Math.max(pctBig(wsTopSpend > 0n ? wsTopSpend : 0n, wsSpendMicro), pct(wsTopReqs > 0 ? wsTopReqs : 0, b.requests)))
+      wsRawSpendMicro > 0n
+        ? round2(Math.max(pctBig(wsTopSpend > 0n ? wsTopSpend : 0n, wsRawSpendMicro), pct(wsTopReqs > 0 ? wsTopReqs : 0, b.requests)))
         : pct(wsTopReqs > 0 ? wsTopReqs : 0, b.requests);
     const wsLocalPct = pct(b.localRequests, b.requests);
     const wsZdrPct = pct(b.zdrCoveredRequests, b.requests);
     const wsPortPct = pct(b.portableRequests, b.requests);
-    const wsNonPortSpendShare = pctBig(wsNonPortMicro, wsSpendMicro);
-    const wsDomHhi = wsSpendMicro > 0n ? Math.max(wsReqHhi, wsSpendHhi) : wsReqHhi;
+    const wsNonPortSpendShare = pctBig(wsRawNonPortMicro, wsRawSpendMicro);
+    const wsDomHhi = wsRawSpendMicro > 0n ? Math.max(wsReqHhi, wsSpendHhi) : wsReqHhi;
     const { grade: wsGrade } = computeLockInScoreAndGrade({
       totalRequests: b.requests,
-      totalSpendMicroBig: wsSpendMicro,
+      totalSpendMicroBig: wsRawSpendMicro,
       dominantHhi: wsDomHhi,
       dominantTopShare: wsTopSharePct,
       localIndependencePct: wsLocalPct,
@@ -1402,7 +1548,7 @@ export function computeVendorRiskAudit({
       requests: b.requests,
       spendCents: Number(wsSpendCents),
       spendUsd: centsBigToUsd(wsSpendCents),
-      distinctProviders: wsProvKeys.length,
+      distinctProviders: wsRealProvKeys.length,
       topProvider: wsTopProv,
       topProviderSharePct: wsTopSharePct,
       providerRequestHhi: wsReqHhi,
@@ -1412,7 +1558,7 @@ export function computeVendorRiskAudit({
       portableCoveragePct: wsPortPct,
       grade: wsGrade,
       _domHhi: wsDomHhi,
-      _spendMicro: wsSpendMicro,
+      _spendMicro: wsRawSpendMicro,
     };
   });
 
@@ -1430,40 +1576,43 @@ export function computeVendorRiskAudit({
   // Tier breakdown
   const tierItems = VENDOR_RISK_TIERS.map((t) => {
     const b = tierMap[t];
-    const spMicro = clampBig(b.spendMicroUsd, 0n, totalSpendMicroBig);
-    const spCents = microBigToCentsBig(spMicro);
+    const spCents = scaleMicroToClampedCents(b.spendMicroUsd);
     return {
       tier: t,
       requests: b.requests,
       requestSharePct: pct(b.requests, totalRequests),
       spendCents: Number(spCents),
       spendUsd: centsBigToUsd(spCents),
-      spendSharePct: pctBig(spMicro, totalSpendMicroBig),
+      spendSharePct: pctBig(b.spendMicroUsd, rawTotalSpendMicroBig),
     };
   });
 
   const distinctActiveTiers = tierItems.filter((t) => t.requests > 0).length;
-  const distinctProviders = provKeys.length;
-  const distinctModels = modelKeys.length;
+  const distinctProviders = provKeys.filter((k) => k !== OTHER_BUCKET_KEY).length;
+  const distinctModels = modelKeys.filter((k) => k !== OTHER_BUCKET_KEY).length;
+  const providersCapped = Boolean(provMeta && provMeta.overflowed);
+  const modelsCapped = Boolean(modelMeta && modelMeta.overflowed);
+  const workspacesCapped = Boolean(wsMeta && wsMeta.overflowed);
 
   const localIndependencePct = pct(localRequests, totalRequests);
   const zdrCoveragePct = pct(zdrCoveredRequests, totalRequests);
   const nonZdrCloudRequests = Math.max(0, totalRequests - zdrCoveredRequests);
   const portableFallbackCoveragePct = pct(portableRequests, totalRequests);
   const nonPortableRequests = Math.max(0, totalRequests - portableRequests);
-  const nonPortableSpendSharePct = pctBig(nonPortableSpendCentsBig, totalSpendCentsBig);
+  const nonPortableSpendSharePct = pctBig(rawNonPortableSpendMicroBig, rawTotalSpendMicroBig);
 
-  const dominantHhi = totalSpendMicroBig > 0n ? Math.max(providerRequestHhi, providerSpendHhi) : providerRequestHhi;
+  const dominantHhi = rawTotalSpendMicroBig > 0n ? Math.max(providerRequestHhi, providerSpendHhi) : providerRequestHhi;
   const dominantHhiBand = classifyHhiBand(dominantHhi);
   const effectiveProviderCount = providerRequestHhi > 0 ? round2(10_000 / providerRequestHhi) : 0;
   const effectiveSpendProviderCount = providerSpendHhi > 0 ? round2(10_000 / providerSpendHhi) : 0;
 
-  const providerShareThresholdMet = totalRequests === 0 ? true : topProviderSharePct <= opts.maxProviderShare;
-  const hhiThresholdMet = totalRequests === 0 ? true : dominantHhi <= opts.maxHhi;
+  const providerShareThresholdMet =
+    totalRequests === 0 || isFullyLocalFree ? true : topProviderSharePct <= opts.maxProviderShare;
+  const hhiThresholdMet = totalRequests === 0 || isFullyLocalFree ? true : dominantHhi <= opts.maxHhi;
 
   const { lockInRiskScore, grade } = computeLockInScoreAndGrade({
     totalRequests,
-    totalSpendMicroBig,
+    totalSpendMicroBig: rawTotalSpendMicroBig,
     dominantHhi,
     dominantTopShare: topProviderSharePct,
     localIndependencePct,
@@ -1482,11 +1631,14 @@ export function computeVendorRiskAudit({
   const breakdowns = {
     tiers: tierItems,
     providers: providerItems,
-    providersTruncated: Boolean(provRawEntries.length > VENDOR_RISK_MAX_BUCKETS || (provMeta && provMeta.overflowed)),
+    providersTruncated: Boolean(provRawEntries.length > VENDOR_RISK_MAX_BUCKETS || providersCapped),
+    providersCapped,
     models: modelItems,
-    modelsTruncated: Boolean(modelRawEntries.length > VENDOR_RISK_MAX_BUCKETS || (modelMeta && modelMeta.overflowed)),
+    modelsTruncated: Boolean(modelRawEntries.length > VENDOR_RISK_MAX_BUCKETS || modelsCapped),
+    modelsCapped,
     workspaces: workspaceItems,
-    workspacesTruncated: Boolean(wsEntries.length > VENDOR_RISK_MAX_BUCKETS || (wsMeta && wsMeta.overflowed)),
+    workspacesTruncated: Boolean(wsEntries.length > VENDOR_RISK_MAX_BUCKETS || workspacesCapped),
+    workspacesCapped,
   };
 
   const summary = {
@@ -1496,6 +1648,8 @@ export function computeVendorRiskAudit({
     cloudRequests,
     distinctProviders,
     distinctModels,
+    providersCapped,
+    modelsCapped,
     distinctActiveTiers,
     effectiveProviderCount,
     effectiveSpendProviderCount,
@@ -1766,10 +1920,12 @@ function assertNoSymlinkParent(resolvedPath, label) {
  * raw SQLite DatabaseSync, SQLite file path (opened read-only with O_NOFOLLOW | O_NONBLOCK),
  * or `null` (for synthetic profiles).
  */
-export function buildVendorRiskReport(source, options = {}, { now = () => Date.now() } = {}) {
+export function buildVendorRiskReport(source, options = {}, ctx = {}) {
+  const hasInjectedNow = Boolean(ctx && typeof ctx.now === 'function');
+  const nowFn = hasInjectedNow ? ctx.now : () => Date.now();
   const opts = normalizeVendorRiskOptions(options);
   const { appVersion = '' } = options || {};
-  const nowMs = resolveSafeNowMs(now(), opts.days);
+  const nowMs = resolveSafeNowMs(nowFn(), opts.days);
   const untilMs = opts.untilMs !== null ? opts.untilMs : nowMs;
   const sinceMs = opts.sinceMs !== null ? opts.sinceMs : untilMs - opts.days * DAY_MS;
   if (sinceMs > untilMs) {
@@ -1797,7 +1953,7 @@ export function buildVendorRiskReport(source, options = {}, { now = () => Date.n
       ...options,
       rows: snap.rows,
       privacyPolicy: snap.privacyPolicy ?? options.privacyPolicy ?? null,
-      nowMs: opts.untilMs !== null ? nowMs : snap.nowMs ?? nowMs,
+      nowMs: hasInjectedNow || opts.untilMs !== null ? nowMs : snap.nowMs ?? nowMs,
       truncated: snap.truncated,
       appVersion,
     });
@@ -1814,7 +1970,7 @@ export function buildVendorRiskReport(source, options = {}, { now = () => Date.n
       ...options,
       rows: snap.rows,
       privacyPolicy,
-      nowMs: snap.nowMs,
+      nowMs: hasInjectedNow || opts.untilMs !== null ? nowMs : snap.nowMs ?? nowMs,
       truncated: snap.truncated,
       appVersion,
     });
@@ -1875,7 +2031,7 @@ export function buildVendorRiskReport(source, options = {}, { now = () => Date.n
       }
 
       let hasWalSidecar = false;
-      for (const suffix of ['-wal', '-shm']) {
+      for (const suffix of ['-wal', '-shm', '-journal']) {
         try {
           const st = fs.lstatSync(`${resolvedDbPath}${suffix}`);
           if (st.isSymbolicLink() || !st.isFile()) {
@@ -1949,10 +2105,33 @@ const fmtHhi = (n) => String(Math.max(0, Math.min(10_000, Math.round(finiteNum(n
 const fmtInt = (n) => String(Math.max(0, Math.round(finiteNum(n))));
 
 const safeText = (s) => cleanWhitespaceSafe(s);
-const defangMdLinks = (s) =>
-  defangUrls(s).replace(/(?<![A-Za-z0-9_.-])(www)\.(?=[A-Za-z0-9-]+\.[A-Za-z0-9-])/gi, '$1[.]');
+const MD_DEFANG_COLON = '\u0000MDCOLON\u0000';
+const MD_DEFANG_DOT = '\u0000MDDOT\u0000';
+const MD_DEFANG_AT = '\u0000MDAT\u0000';
+
+const defangMdLinksCore = (s, { colon = '[:]', dot = '[.]', at = '[@]' } = {}) =>
+  String(s ?? '')
+    .replace(/(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*):\/\//gi, `$1${colon}//`)
+    .replace(/(?<![A-Za-z0-9+.-])(mailto|xmpp):(?=[^\s(])/gi, `$1${colon}`)
+    .replace(/(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)/g, `$1${at}$2`)
+    .replace(/(?<![A-Za-z0-9_.-])(www)\.(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/gi, `$1${dot}`);
+
+const defangMdLinks = (s) => defangMdLinksCore(s);
 const safeMd = (s) =>
-  cleanSecretSafe(defangMdLinks(cleanWhitespaceSafe(s).replace(/([\\|`*_[\]<>])/g, '\\$1')));
+  cleanSecretSafe(
+    defangMdLinksCore(cleanWhitespaceSafe(s), {
+      colon: MD_DEFANG_COLON,
+      dot: MD_DEFANG_DOT,
+      at: MD_DEFANG_AT,
+    })
+      .replace(/([\\|`*_[\]<>])/g, '\\$1')
+      .split(MD_DEFANG_COLON)
+      .join('[:]')
+      .split(MD_DEFANG_DOT)
+      .join('[.]')
+      .split(MD_DEFANG_AT)
+      .join('[@]')
+  );
 const safeMdCode = (s) => {
   const scrubbed = defangMdLinks(cleanSecretSafe(cleanWhitespaceSafe(s).replace(/`/g, '')));
   const escaped = scrubbed.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');

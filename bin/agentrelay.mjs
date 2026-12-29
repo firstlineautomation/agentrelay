@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -198,22 +199,51 @@ function resolveDbPathNoCreate(overridePath) {
   return path.join(os.homedir(), '.agentrelay', 'relay.db');
 }
 
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+
+function assertSafeTargetForAtomicWrite(targetPath) {
+  let st;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return;
+    throw new Error(`Unable to inspect output file (${err?.code || 'ERR'})`);
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error('Refusing to write to symlink');
+  }
+  if (!st.isFile()) {
+    throw new Error('Refusing to write to non-regular file');
+  }
+  if (typeof st.nlink === 'number' && st.nlink > 1) {
+    throw new Error('Refusing to write to hard-linked file');
+  }
+}
+
 function writeFileSecureNoFollow(targetPath, content) {
+  assertSafeTargetForAtomicWrite(targetPath);
+  const dir = path.dirname(targetPath);
+  const rand = crypto.randomBytes(12).toString('hex');
+  const tmpPath = path.join(dir, `.agentrelay-tmp-${process.pid}-${rand}`);
   const openFlags =
     fs.constants.O_WRONLY |
     fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
     (fs.constants.O_NOFOLLOW || 0) |
     (fs.constants.O_NONBLOCK || 0);
-  let fd;
+  let fd = -1;
+  let tmpCreated = false;
   try {
-    fd = fs.openSync(targetPath, openFlags, 0o600);
-  } catch (err) {
-    if (err && err.code === 'ELOOP') {
-      throw new Error('Refusing to write to symlink');
+    try {
+      fd = fs.openSync(tmpPath, openFlags, 0o600);
+      tmpCreated = true;
+    } catch (err) {
+      if (err && err.code === 'ELOOP') {
+        throw new Error('Refusing to write to symlink');
+      }
+      throw new Error(`Unable to open output file for writing (${err?.code || 'ERR'})`);
     }
-    throw new Error(`Unable to open output file for writing (${err?.code || 'ERR'})`);
-  }
-  try {
     if (!fs.fstatSync(fd).isFile()) {
       throw new Error('Refusing to write to non-regular file');
     }
@@ -230,8 +260,26 @@ function writeFileSecureNoFollow(targetPath, content) {
       if (written <= 0) throw new Error('Short write while writing output file');
       offset += written;
     }
-  } finally {
     fs.closeSync(fd);
+    fd = -1;
+    assertSafeTargetForAtomicWrite(targetPath);
+    fs.renameSync(tmpPath, targetPath);
+    tmpCreated = false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error on cleanup
+      }
+    }
+    if (tmpCreated) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup error
+      }
+    }
   }
 }
 
@@ -1405,8 +1453,7 @@ async function main() {
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
       const s = String(rawPath || '').trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
+      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1585,8 +1632,7 @@ async function main() {
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
       const s = String(rawPath || '').trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
+      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1772,8 +1818,7 @@ async function main() {
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
       const s = String(rawPath || '').trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
+      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {
@@ -1960,8 +2005,7 @@ async function main() {
     const assertSafeOutputPath = (rawPath, flagName, { allowMemory = false } = {}) => {
       const s = String(rawPath || '').trim();
       if (allowMemory && s === ':memory:') return ':memory:';
-      // eslint-disable-next-line no-control-regex
-      if (!s || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(s)) {
+      if (!s || UNSAFE_PATH_CHARS_RE.test(s)) {
         throw new Error(`--${flagName} must be a valid printable file path`);
       }
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) {

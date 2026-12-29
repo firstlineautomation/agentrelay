@@ -287,13 +287,13 @@ function scrubMalformedUrlToken(token, counter) {
   let queryPart = qIdx !== -1 ? beforeHash.slice(qIdx) : '';
 
   const schemeEnd = beforeQuery.indexOf('://');
-  const pathStart = schemeEnd !== -1 ? beforeQuery.indexOf('/', schemeEnd + 3) : -1;
-  if (pathStart !== -1 && beforeQuery.includes(';', pathStart)) {
-    const authority = beforeQuery.slice(0, pathStart);
-    const pathBody = beforeQuery.slice(pathStart);
-    const pRes = scrubMalformedPathMatrixParams(pathBody, counter);
+  const afterScheme = schemeEnd !== -1 ? schemeEnd + 3 : -1;
+  if (afterScheme !== -1 && beforeQuery.includes(';', afterScheme)) {
+    const schemePrefix = beforeQuery.slice(0, afterScheme);
+    const restBody = beforeQuery.slice(afterScheme);
+    const pRes = scrubMalformedPathMatrixParams(restBody, counter);
     if (pRes.changed) {
-      beforeQuery = authority + pRes.value;
+      beforeQuery = schemePrefix + pRes.value;
       changed = true;
     }
   }
@@ -337,6 +337,17 @@ function scrubMalformedUrlToken(token, counter) {
   return changed ? core + trail : token;
 }
 
+function hasAuthorityMatrixParam(urlStr) {
+  const se = urlStr.indexOf('://');
+  if (se === -1) return false;
+  let end = urlStr.length;
+  for (const ch of ['/', '?', '#']) {
+    const idx = urlStr.indexOf(ch, se + 3);
+    if (idx !== -1 && idx < end) end = idx;
+  }
+  return urlStr.slice(se + 3, end).includes(';');
+}
+
 /**
  * Redacts credentials (`user:pass@` and secret query params via `sanitizeUrl`) inside all
  * embedded URL tokens across any scheme (`http(s)://`, `postgres://`, `redis://`, `mongodb+srv://`, `wss://`, etc.).
@@ -344,6 +355,9 @@ function scrubMalformedUrlToken(token, counter) {
  */
 export function scrubUrlCredentials(str, counter = { count: 0 }) {
   return String(str ?? '').replace(EMBEDDED_URL_RE, (token) => {
+    if (hasAuthorityMatrixParam(token)) {
+      return scrubMalformedUrlToken(token, counter);
+    }
     let parsedOk = false;
     try {
       new URL(token);
@@ -383,24 +397,55 @@ export function scrubUrlCredentials(str, counter = { count: 0 }) {
   });
 }
 
-export const cleanSecretSafe = (s) => {
-  const pre = stripAnsiAndNonWsControl(s);
-  if (!/[\r\n\t]/.test(pre)) {
-    return scrubUrlCredentials(scrubSecrets(pre));
-  }
-  // Scrub on the control-collapsed string first so mid-token \r/\n/\t never truncates a secret or leaks its tail.
-  const collapsed = scrubUrlCredentials(scrubSecrets(collapseControlForScrub(pre)));
-  const spaced = scrubUrlCredentials(scrubSecrets(pre.replace(/[\r\n\t]+/g, ' ')));
+const scrubSinglePass = (str) => scrubUrlCredentials(scrubSecrets(str));
+
+function scrubControlSegment(seg) {
+  if (!/[\r\n\t]/.test(seg)) return scrubSinglePass(seg);
+  const collapsed = scrubSinglePass(collapseControlForScrub(seg));
+  const spaced = scrubSinglePass(seg.replace(/[\r\n\t]+/g, ' '));
   const collapsedNoSp = collapsed.replace(/ +/g, '');
   const spacedNoSp = spaced.replace(/ +/g, '');
   if (collapsedNoSp === spacedNoSp) {
     return collapsed;
   }
-  const rawNoSp = pre.replace(/[\r\n\t ]+/g, '');
+  let merged = collapsed;
+  let patched = false;
+  for (const piece of seg.split(/[\r\n\t]+/)) {
+    if (!piece) continue;
+    const scrubbedPiece = scrubSinglePass(piece);
+    if (scrubbedPiece !== piece && merged.includes(piece)) {
+      let candidate = scrubSinglePass(merged.split(piece).join(` ${piece}`));
+      if (candidate.includes(piece)) {
+        candidate = scrubSinglePass(merged.split(piece).join(` ${piece} `));
+      }
+      if (candidate.includes(piece)) {
+        candidate = scrubSinglePass(merged.split(piece).join(` ${scrubbedPiece} `));
+      }
+      merged = candidate;
+      patched = true;
+    }
+  }
+  if (patched) {
+    return merged.replace(/ {2,}/g, ' ').replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
+  }
+  const rawNoSp = seg.replace(/[\r\n\t ]+/g, '');
   if (collapsedNoSp === rawNoSp && spacedNoSp !== rawNoSp) {
     return spaced.replace(CONTROL_CHARS_GLOBAL_RE, '');
   }
   return collapsed;
+}
+
+export const cleanSecretSafe = (s) => {
+  const pre = stripAnsiAndNonWsControl(s);
+  if (!/[\r\n\t]/.test(pre)) {
+    return scrubSinglePass(pre);
+  }
+  // Preserve Bearer boundaries before scrubbing space-delimited segments independently,
+  // so boundary-delimited secrets (AKIA/ASIA/hf_) are always redacted alongside mid-token splits or URL creds.
+  const preBearer = pre.replace(BEARER_CTRL_BEFORE_RE, ' $2').replace(BEARER_CTRL_AFTER_RE, '$1 ');
+  const parts = preBearer.split(/( +)/);
+  const scrubbedParts = parts.map((part, idx) => (idx % 2 === 1 ? part : scrubControlSegment(part)));
+  return scrubSinglePass(scrubbedParts.join('')).replace(CONTROL_CHARS_GLOBAL_RE, '');
 };
 
 /**
@@ -410,9 +455,9 @@ export const cleanSecretSafe = (s) => {
  */
 export function cleanWhitespaceSafe(value) {
   const pre = stripAnsiAndNonWsControl(value);
-  if (!/[\r\n\t]/.test(pre)) return scrubUrlCredentials(scrubSecrets(pre));
+  if (!/[\r\n\t]/.test(pre)) return scrubSinglePass(pre);
   const collapsed = cleanSecretSafe(pre);
-  const spaced = scrubUrlCredentials(scrubSecrets(pre.replace(/[\r\n\t]+/g, ' ')));
+  const spaced = scrubSinglePass(pre.replace(/[\r\n\t]+/g, ' '));
   return spaced.replace(/ +/g, '') === collapsed.replace(/ +/g, '') ? spaced : collapsed;
 }
 

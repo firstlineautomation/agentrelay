@@ -42,6 +42,7 @@ import {
   sanitizeVendorRiskCsvCell,
   sanitizeVendorRiskLabel,
 } from '../src/vendor-risk.mjs';
+import { cleanSecretSafe, cleanWhitespaceSafe } from '../src/anomalies.mjs';
 import { csvCell, isFormulaLike, neutralizeFormula } from '../src/csv.mjs';
 import { APP_VERSION, createHub } from '../src/hub.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
@@ -963,7 +964,7 @@ test('v3.6.0 UI static & VM sandbox: #v360VendorRiskSection & #v360VendorRiskPan
   await flush();
   assert.equal(elements.get('v360VrError').classList.contains('hidden'), true);
 
-  // 401 clears error box & shows unlock prompt
+  // 401 clears error box, rows, recs, KPIs & shows unlock prompt
   changeHandler({ target: profEl });
   await flush();
   pendingFetches[2].resolve({ ok: false, status: 401, text: async () => '{"error":"Authentication required"}' });
@@ -971,6 +972,20 @@ test('v3.6.0 UI static & VM sandbox: #v360VendorRiskSection & #v360VendorRiskPan
   await flush();
   assert.equal(elements.get('v360VrError').classList.contains('hidden'), true);
   assert.match(elements.get('v360VrMeta').textContent, /Unlock the board/i);
+  assert.equal(elements.get('v360VrRows').children.length, 0, '401 clears #v360VrRows');
+  assert.equal(elements.get('v360VrRecs').children.length, 0, '401 clears #v360VrRecs');
+  assert.equal(elements.get('v360VrGradeBadge').textContent, 'LOCKED', '401 resets grade badge');
+  assert.equal(elements.get('v360KpiSpendHhi').textContent, '—', '401 clears KPI text');
+  assert.equal(elements.get('v360KpiTopProv').textContent, '—', '401 clears top provider KPI');
+  assert.equal(elements.get('v360KpiNonPort').textContent, '—', '401 clears non-portable KPI');
+  assert.equal(elements.get(SECTION).dataset.loaded, undefined, '401 clears loaded state');
+
+  // Non-Element event.target (null or text node without .closest) never throws
+  const clickHandler = listeners.get('click');
+  assert.doesNotThrow(() => clickHandler({ target: null }));
+  assert.doesNotThrow(() => clickHandler({ target: { nodeType: 3 } }));
+  assert.doesNotThrow(() => changeHandler({ target: null }));
+  assert.doesNotThrow(() => changeHandler({ target: { nodeType: 3 } }));
 });
 
 /* ========================================================================= */
@@ -1281,4 +1296,440 @@ test('v3.6.0 release: version 3.6.0 everywhere, zero runtime & dev dependencies,
   assert.equal(VENDOR_RISK_DEFAULT_PROFILE, 'ledger');
   assert.equal(sanitizeVendorRiskLabel('  clean-ws  '), 'clean-ws');
   assert.ok(generateSyntheticVendorRiskRows('balanced', { days: 7, nowMs: NOW }).length > 0);
+});
+
+/* ========================================================================= */
+/* 10. v3.6.0 Security Audit Regression Tests (ALL 10 Findings)              */
+/* ========================================================================= */
+
+test('v3.6.0 audit #1 (HIGH): multi-secret cleanSecretSafe bypass fixed for AKIA/ASIA/hf_ alongside URL creds & mid-token splits while preserving benign whitespace', () => {
+  const payloadA = 'ws\nAKIAIOSFODNN7EXAMPLE https://u:p@x.test';
+  const payloadA2 = 'ws\nASIAIOSFODNN7EXAMPLE https://admin:TOPSECRET99@x.test';
+  const payloadB = 'ws\nhf_abcdefghijklmnop1234 sk-proj-AAAA\nBBBB123456789012';
+  const payloadNoSpace = 'ws\nAKIAIOSFODNN7EXAMPLE\nsk-proj-AAAA\nBBBB123456789012';
+  const payloadMidLong = 'sk-proj-AAAAAAAAAAAA\nBBBB_MIDTOKEN_LEAK99';
+
+  for (const fn of [cleanSecretSafe, cleanWhitespaceSafe, sanitizeVendorRiskLabel]) {
+    const outA = fn(payloadA);
+    assert.ok(!outA.includes('AKIAIOSFODNN7EXAMPLE'), `${fn.name} scrubs AKIA alongside URL cred`);
+    assert.ok(!outA.includes('u:p@'), `${fn.name} scrubs URL cred alongside AKIA`);
+
+    const outA2 = fn(payloadA2);
+    assert.ok(!outA2.includes('ASIAIOSFODNN7EXAMPLE'), `${fn.name} scrubs ASIA alongside URL cred`);
+    assert.ok(!outA2.includes('TOPSECRET99'), `${fn.name} scrubs URL password alongside ASIA`);
+
+    const outB = fn(payloadB);
+    assert.ok(!outB.includes('hf_abcdefghijklmnop1234'), `${fn.name} scrubs hf_ alongside mid-token split`);
+    assert.ok(!outB.includes('BBBB123456789012'), `${fn.name} scrubs mid-token split tail alongside hf_`);
+
+    const outNoSp = fn(payloadNoSpace);
+    assert.ok(!outNoSp.includes('AKIAIOSFODNN7EXAMPLE'), `${fn.name} scrubs AKIA in no-space multi-secret`);
+    assert.ok(!outNoSp.includes('BBBB123456789012'), `${fn.name} scrubs split sk-proj in no-space multi-secret`);
+
+    const outMid = fn(payloadMidLong);
+    assert.ok(!outMid.includes('BBBB_MIDTOKEN_LEAK99'), `${fn.name} scrubs mid-token long-prefix tail`);
+  }
+
+  // Benign whitespace still normalizes cleanly to spaces
+  assert.equal(cleanWhitespaceSafe('  hello\tworld  ').trim(), 'hello world');
+  assert.equal(sanitizeVendorRiskLabel('  hello\tworld  '), 'hello world');
+
+  // Verify across all 5 renderers
+  const rep = computeVendorRiskAudit({
+    rows: [
+      {
+        workspace: payloadA,
+        tier: 'cloud',
+        provider: 'anthropic',
+        model: payloadB,
+        actualCostUsd: 0.1,
+        createdAt: NOW - HOUR,
+      },
+    ],
+    nowMs: NOW,
+  });
+  for (const [name, out] of [
+    ['text', formatVendorRiskText(rep)],
+    ['json', formatVendorRiskJson(rep)],
+    ['md', formatVendorRiskMarkdown(rep)],
+    ['csv', formatVendorRiskCsv(rep)],
+    ['html', formatVendorRiskHtml(rep)],
+  ]) {
+    assert.ok(!out.includes('AKIAIOSFODNN7EXAMPLE'), `${name} scrubs AKIA in multi-secret row`);
+    assert.ok(!out.includes('u:p@'), `${name} scrubs URL cred in multi-secret row`);
+    assert.ok(!out.includes('hf_abcdefghijklmnop1234'), `${name} scrubs hf_ in multi-secret row`);
+    assert.ok(!out.includes('BBBB123456789012'), `${name} scrubs split sk-proj tail in multi-secret row`);
+  }
+});
+
+test('v3.6.0 audit #2 (HIGH): >2,000 diversified providers never falsely report CRITICAL_LOCKIN or topProvider "(other)"', () => {
+  const rows = [];
+  for (let i = 0; i < 2_500; i++) {
+    rows.push({
+      workspace: i < 80 ? 'mega-ws' : `ws-${String(i).padStart(4, '0')}`,
+      tier: 'overflow',
+      provider: `prov-${String(i).padStart(4, '0')}`,
+      model: `mdl-${String(i).padStart(4, '0')}`,
+      actualCostUsd: 0.01,
+      zdr: true,
+      portable: true,
+      createdAt: NOW - HOUR,
+    });
+  }
+  const rep = computeVendorRiskAudit({ rows, nowMs: NOW });
+  assert.equal(rep.breakdowns.providersCapped, true);
+  assert.equal(rep.breakdowns.modelsCapped, true);
+  assert.equal(rep.summary.providersCapped, true);
+  assert.equal(rep.summary.modelsCapped, true);
+  assert.notEqual(rep.summary.topProvider, '(other)');
+  assert.notEqual(rep.summary.topModel, '(other)');
+  assert.notEqual(rep.summary.grade, 'CRITICAL_LOCKIN');
+  assert.equal(rep.summary.grade, 'DIVERSIFIED');
+  assert.ok(rep.summary.providerRequestHhi < 100, `expected tiny req HHI, got ${rep.summary.providerRequestHhi}`);
+  assert.ok(rep.summary.providerSpendHhi < 100, `expected tiny spend HHI, got ${rep.summary.providerSpendHhi}`);
+  assert.ok(rep.summary.modelRequestHhi < 100);
+  assert.ok(rep.summary.modelSpendHhi < 100);
+  assert.equal(rep.summary.reconciliationOk, true);
+
+  // Workspace with >64 distinct providers also excludes '(other)' from topProvider and HHI squaring
+  const megaWs = rep.breakdowns.workspaces.find((w) => w.workspace === 'mega-ws');
+  if (megaWs) {
+    assert.notEqual(megaWs.topProvider, '(other)');
+    assert.ok(megaWs.providerRequestHhi < 300, `mega-ws req HHI should stay low, got ${megaWs.providerRequestHhi}`);
+    assert.notEqual(megaWs.grade, 'CRITICAL_LOCKIN');
+  }
+});
+
+test('v3.6.0 audit #3 (MEDIUM): two $100T providers preserve exact 50%/50% share, HHI 5000 & penny reconciliation under BigInt clamp', () => {
+  // 100,000 rows x $1B = $100T for prov-a and $100T for prov-b ($200T total > MAX_SAFE_CENTS_MICRO_BIG ~$90.07T)
+  const rows = [];
+  for (let i = 0; i < 100_000; i++) {
+    rows.push({
+      workspace: 'whale-a',
+      tier: 'cloud',
+      provider: 'openai',
+      model: 'o3-pro',
+      actualCostUsd: 1e9,
+      portable: false,
+      createdAt: NOW - HOUR,
+    });
+    rows.push({
+      workspace: 'whale-b',
+      tier: 'overflow',
+      provider: 'openrouter',
+      model: 'qwen/qwen4-35b-a3b',
+      actualCostUsd: 1e9,
+      portable: true,
+      createdAt: NOW - HOUR,
+    });
+  }
+  const rep = computeVendorRiskAudit({ rows, nowMs: NOW });
+  assert.equal(rep.summary.providerSpendHhi, 5_000);
+  assert.equal(rep.summary.providerRequestHhi, 5_000);
+  assert.equal(rep.summary.topProviderSpendSharePct, 50);
+  assert.equal(rep.summary.nonPortableSpendSharePct, 50);
+  assert.equal(rep.breakdowns.providers.length, 2);
+  assert.equal(rep.breakdowns.providers[0].spendSharePct, 50);
+  assert.equal(rep.breakdowns.providers[1].spendSharePct, 50);
+  assert.equal(rep.breakdowns.providers[0].spendSharePct + rep.breakdowns.providers[1].spendSharePct, 100);
+  assert.equal(rep.breakdowns.providers[0].hhiSpendContribution, 2_500);
+  assert.equal(rep.breakdowns.providers[1].hhiSpendContribution, 2_500);
+  assert.equal(rep.summary.reconciliationOk, true);
+  assert.equal(rep.summary.topProviderSpendCents + rep.summary.otherProvidersSpendCents, rep.summary.totalSpendCents);
+  assert.equal(rep.summary.portableSpendCents + rep.summary.nonPortableSpendCents, rep.summary.totalSpendCents);
+  assert.ok(Math.abs(rep.summary.topProviderSpendCents - rep.summary.otherProvidersSpendCents) <= 1);
+  assert.ok(Math.abs(rep.summary.nonPortableSpendCents - rep.summary.portableSpendCents) <= 1);
+});
+
+test('v3.6.0 audit #4 (MEDIUM): Markdown defangs scheme://, mailto:/xmpp:, bare email autolinks & underscore www. domains BEFORE escaping', () => {
+  const md = formatVendorRiskMarkdown({
+    format: VENDOR_RISK_FORMAT,
+    profile: 'ledger',
+    workspace: 'www.phish_site.example mailto:ops@evil.example xmpp:bot@evil.example user@evil.example',
+    thresholds: { maxProviderShare: 60, maxHhi: 3500 },
+    summary: {
+      grade: 'DIVERSIFIED',
+      lockInRiskScore: 5,
+      reconciliationOk: true,
+      topProvider: 'www.phish_site.example',
+      topModel: 'mailto:mdl@evil.example',
+    },
+    breakdowns: {
+      providers: [
+        {
+          provider: 'www.phish_site.example',
+          concentrationLevel: 'LOW',
+          requests: 1,
+          requestSharePct: 100,
+          spendUsd: 0.01,
+          spendSharePct: 100,
+          hhiRequestContribution: 10000,
+          hhiSpendContribution: 10000,
+          zdrCoveragePct: 100,
+          portableCoveragePct: 100,
+        },
+      ],
+      models: [],
+      workspaces: [
+        {
+          workspace: 'contact user@evil.example or www.phish_site.example or mailto:a@b.example or xmpp:c@d.example',
+          grade: 'DIVERSIFIED',
+          requests: 1,
+          distinctProviders: 1,
+          topProvider: 'prov',
+          topProviderSharePct: 100,
+          providerRequestHhi: 10000,
+          providerSpendHhi: 10000,
+          localIndependencePct: 0,
+          zdrCoveragePct: 100,
+          spendUsd: 0.01,
+        },
+      ],
+    },
+    recommendations: [
+      {
+        id: 'R1',
+        priority: 'LOW',
+        title: 'Inspect www.phish_site.example and user@evil.example',
+        action: 'Never click mailto:ops@evil.example or xmpp:bot@evil.example or https://evil_host.example/x',
+      },
+    ],
+  });
+  assert.ok(!/\bmailto:/i.test(md), 'mailto: defanged');
+  assert.ok(!/\bxmpp:/i.test(md), 'xmpp: defanged');
+  assert.ok(!/user@evil\.example/i.test(md), 'bare email autolink defanged');
+  assert.ok(!/www\.phish/i.test(md), 'www. domain with underscore defanged before escaping');
+  assert.ok(!/https?:\/\//i.test(md), 'scheme:// defanged');
+  assert.ok(md.includes('www[.]phish_site.example'), 'code-cell www.phish_site.example defanged cleanly');
+  assert.ok(md.includes('www[.]phish\\_site.example'), 'prose www.phish_site.example defanged + underscore escaped');
+  assert.ok(md.includes('user[@]evil.example'), 'bare email rewritten to user[@]evil.example');
+  assert.ok(md.includes('mailto[:]ops[@]evil.example'), 'mailto: rewritten cleanly');
+  assert.ok(md.includes('xmpp[:]bot[@]evil.example'), 'xmpp: rewritten cleanly');
+});
+
+test('v3.6.0 audit #5 (MEDIUM): authority matrix params scrubbed across all 5 renderers (https:// & 1https://)', () => {
+  const authMatrix1 = 'https://api.example.test;api_key=MATRIXTKN77';
+  const authMatrix2 = '1https://api.example.test;api_key=MATRIXTKN77/run';
+  const authMatrix3 = 'custom://api.example.test;api_key=MATRIXTKN77';
+
+  for (const raw of [authMatrix1, authMatrix2, authMatrix3]) {
+    assert.ok(!cleanSecretSafe(raw).includes('MATRIXTKN77'), `cleanSecretSafe scrubs ${raw}`);
+    assert.ok(!cleanWhitespaceSafe(raw).includes('MATRIXTKN77'), `cleanWhitespaceSafe scrubs ${raw}`);
+  }
+
+  const rep = computeVendorRiskAudit({
+    rows: [
+      {
+        workspace: authMatrix1,
+        tier: 'cloud',
+        provider: 'anthropic',
+        model: `${authMatrix2} ${authMatrix3}`,
+        actualCostUsd: 0.05,
+        createdAt: NOW - HOUR,
+      },
+    ],
+    nowMs: NOW,
+  });
+  for (const [name, out] of [
+    ['text', formatVendorRiskText(rep)],
+    ['json', formatVendorRiskJson(rep)],
+    ['md', formatVendorRiskMarkdown(rep)],
+    ['csv', formatVendorRiskCsv(rep)],
+    ['html', formatVendorRiskHtml(rep)],
+  ]) {
+    assert.ok(!out.includes('MATRIXTKN77'), `${name} scrubs authority matrix ;api_key=MATRIXTKN77`);
+  }
+});
+
+test('v3.6.0 audit #6 (MEDIUM): invisible formatters rejected in paths/options & atomic 0o600 temp-rename rejects symlinks/hardlinks with zero leftover tmp files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v360-audit6-'));
+  try {
+    // Reject invisible formatters in workspace option, DB path, and CLI output flags
+    for (const ch of ['\u200f', '\u200b', '\u00ad', '\u034f', '\u061c', '\u2060', '\ufeff']) {
+      assert.throws(() => normalizeVendorRiskOptions({ workspace: `ws${ch}x` }), /printable characters only/i);
+      assert.throws(
+        () => buildVendorRiskReport(path.join(dir, `db${ch}x.db`), {}, { now: () => NOW }),
+        /valid printable file path/i
+      );
+      const rOut = runCli(['vendor-risk', '--profile', 'balanced', '--out', path.join(dir, `out${ch}.json`)]);
+      assert.equal(rOut.status, 1, `CLI --out rejects U+${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+      const rHtml = runCli(['vendor-risk', '--profile', 'balanced', '--html', path.join(dir, `rep${ch}.html`)]);
+      assert.equal(rHtml.status, 1, `CLI --html rejects U+${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+    }
+
+    if (process.platform !== 'win32') {
+      // Existing 0o644 regular file replaced atomically with 0o600 & zero leftover temp files
+      const target = path.join(dir, 'atomic-out.json');
+      fs.writeFileSync(target, 'old-content', { mode: 0o644 });
+      fs.chmodSync(target, 0o644);
+      const rAtomic = runCli(['vendor-risk', '--profile', 'balanced', '--json', '--out', target]);
+      assert.equal(rAtomic.status, 0, rAtomic.stderr);
+      assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+      assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).format, VENDOR_RISK_FORMAT);
+      assert.deepEqual(
+        fs.readdirSync(dir).filter((f) => f.startsWith('.agentrelay-tmp-')),
+        [],
+        'zero leftover temp files after atomic write'
+      );
+
+      // Symlink target rejected cleanly with zero leftover temp files
+      const victim = path.join(dir, 'victim.txt');
+      fs.writeFileSync(victim, 'DO_NOT_OVERWRITE', 'utf8');
+      const symTarget = path.join(dir, 'sym-out.json');
+      fs.symlinkSync(victim, symTarget);
+      const rSym = runCli(['vendor-risk', '--profile', 'balanced', '--json', '--out', symTarget]);
+      assert.equal(rSym.status, 1);
+      assert.match(rSym.stderr, /Refusing to write to symlink/);
+      assert.equal(fs.readFileSync(victim, 'utf8'), 'DO_NOT_OVERWRITE');
+      assert.deepEqual(
+        fs.readdirSync(dir).filter((f) => f.startsWith('.agentrelay-tmp-')),
+        []
+      );
+
+      // Hard-linked target (nlink > 1) rejected cleanly with zero leftover temp files
+      const hlSrc = path.join(dir, 'hl-src.txt');
+      const hlDst = path.join(dir, 'hl-dst.json');
+      fs.writeFileSync(hlSrc, 'HARDLINK_INTACT', 'utf8');
+      fs.linkSync(hlSrc, hlDst);
+      const rHl = runCli(['vendor-risk', '--profile', 'balanced', '--json', '--out', hlDst]);
+      assert.equal(rHl.status, 1);
+      assert.match(rHl.stderr, /hard-linked file/i);
+      assert.equal(fs.readFileSync(hlSrc, 'utf8'), 'HARDLINK_INTACT');
+      assert.deepEqual(
+        fs.readdirSync(dir).filter((f) => f.startsWith('.agentrelay-tmp-')),
+        []
+      );
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.6.0 audit #7 (LOW): computeHhi skips booleans & scales fractional positive finite float arrays cleanly', () => {
+  assert.equal(computeHhi([true]), 0);
+  assert.equal(computeHhi([true, false]), 0);
+  assert.equal(computeHhi([true, 50, 50]), 5_000);
+  assert.equal(computeHhi([0.4, 0.4, 0.2]), 3_600);
+  assert.equal(computeHhi([0.4, 0.6]), 5_200);
+  assert.equal(computeHhi([0.25, 0.25, 0.25, 0.25]), 2_500);
+  assert.equal(computeHhi([1e-12, 1e-12]), 5_000);
+});
+
+test('v3.6.0 audit #8 (LOW): -journal symlink sidecar rejected & injected { now } clock preserved over snap.nowMs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v360-audit8-'));
+  try {
+    if (process.platform !== 'win32') {
+      const jDb = path.join(dir, 'journal-target.db');
+      const h = createHub({ dbPath: jDb });
+      h.close();
+      fs.symlinkSync('/etc/hosts', `${jDb}-journal`);
+      assert.throws(() => buildVendorRiskReport(jDb, {}, { now: () => NOW }), /unsafe WAL sidecar/);
+    }
+
+    // Injected { now } must win over snap.nowMs from hub
+    const fixedNow = Date.UTC(2025, 5, 15, 12, 0, 0);
+    const differentSnapNow = Date.UTC(2026, 11, 29, 18, 0, 0);
+    const fakeHubV36 = {
+      getLedgerVendorRiskRows: () => ({
+        rows: [
+          {
+            workspace: 'w',
+            tier: 'local',
+            provider: 'lm-studio',
+            model: 'qwen3.5-9b',
+            actualCostUsd: 0,
+            createdAt: new Date(fixedNow - HOUR).toISOString(),
+          },
+        ],
+        nowMs: differentSnapNow,
+        truncated: false,
+        privacyPolicy: null,
+      }),
+    };
+    const repV36 = buildVendorRiskReport(fakeHubV36, { days: 7 }, { now: () => fixedNow });
+    assert.equal(repV36.generatedAt, new Date(fixedNow).toISOString());
+    assert.equal(repV36.window.until, new Date(fixedNow).toISOString());
+    assert.equal(repV36.summary.totalRequests, 1);
+
+    const fakeHubCompare = {
+      getLedgerCompareRows: () => ({
+        rows: [
+          {
+            workspace: 'w',
+            tier: 'local',
+            provider: 'lm-studio',
+            model: 'qwen3.5-9b',
+            actualCostUsd: 0,
+            createdAt: new Date(fixedNow - HOUR).toISOString(),
+          },
+        ],
+        nowMs: differentSnapNow,
+        truncated: false,
+      }),
+    };
+    const repCmp = buildVendorRiskReport(fakeHubCompare, { days: 7 }, { now: () => fixedNow });
+    assert.equal(repCmp.generatedAt, new Date(fixedNow).toISOString());
+    assert.equal(repCmp.window.until, new Date(fixedNow).toISOString());
+    assert.equal(repCmp.summary.totalRequests, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.6.0 audit #9 (LOW): sub-half-cent $0.004 non-portable spend reports nonPortableSpendSharePct === 100', () => {
+  const rep = computeVendorRiskAudit({
+    rows: [
+      {
+        workspace: 'micro',
+        tier: 'cloud',
+        provider: 'anthropic',
+        model: 'claude-opus-4',
+        actualCostUsd: 0.004,
+        portable: false,
+        createdAt: NOW - HOUR,
+      },
+    ],
+    nowMs: NOW,
+  });
+  assert.equal(rep.summary.totalSpendCents, 0);
+  assert.equal(rep.summary.totalSpendMicroUsd, '4000');
+  assert.equal(rep.summary.nonPortableSpendSharePct, 100);
+  assert.equal(rep.summary.reconciliationOk, true);
+});
+
+test('v3.6.0 audit #10 (INFO): 100% free local self-hosted fleet graded DIVERSIFIED (zero cloud lock-in, never CRITICAL_LOCKIN)', () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    workspace: i % 2 === 0 ? 'local-a' : 'local-b',
+    tier: 'local',
+    provider: 'lm-studio',
+    model: 'qwen3.5-9b',
+    actualCostUsd: 0,
+    createdAt: NOW - HOUR,
+  }));
+  const rep = computeVendorRiskAudit({ rows, nowMs: NOW });
+  assert.equal(rep.summary.localIndependencePct, 100);
+  assert.equal(rep.summary.totalSpendMicroUsd, '0');
+  assert.equal(rep.summary.grade, 'DIVERSIFIED');
+  assert.equal(rep.summary.lockInRiskScore, 0);
+  assert.equal(rep.summary.providerShareThresholdMet, true);
+  assert.equal(rep.summary.hhiThresholdMet, true);
+  assert.ok(rep.recommendations.every((r) => r.priority !== 'CRITICAL'));
+  assert.ok(rep.breakdowns.workspaces.every((w) => w.grade === 'DIVERSIFIED'));
+  assert.ok(rep.breakdowns.providers.every((p) => p.concentrationLevel === 'LOW'));
+
+  // CLI --strict exits 0 for 100% free local fleet
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v360-local-'));
+  try {
+    const dbFile = path.join(dir, 'local-only.db');
+    const hub = createHub({ dbPath: dbFile });
+    hub.logSavings({ workspace: 'local-only', tier: 'local', provider: 'lm-studio', model: 'qwen3.5-9b', actualCostUsd: 0 });
+    hub.close();
+    const res = runCli(['vendor-risk', '--db', dbFile, '--json', '--strict']);
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.summary.grade, 'DIVERSIFIED');
+    assert.equal(parsed.summary.lockInRiskScore, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
