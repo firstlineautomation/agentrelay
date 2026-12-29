@@ -107,6 +107,15 @@ import {
   formatOtelText,
   normalizeOtelOptions,
 } from '../src/otel.mjs';
+import {
+  buildPolicyCheck,
+  computePolicyCheck,
+  formatPolicyCheckHtml,
+  formatPolicyCheckJson,
+  formatPolicyCheckMarkdown,
+  formatPolicyCheckText,
+  normalizePolicyCheckOptions,
+} from '../src/policy-check.mjs';
 import { probeLocalProvider } from '../src/watchers.mjs';
 
 const CLI_FILE_PATH = fileURLToPath(import.meta.url);
@@ -249,6 +258,9 @@ Usage:
   agentrelay otel [--days 30] [--profile ledger|balanced|bulk-heavy|deep-review] [--workspace <w>] [--service-name <name>] [--max-spans 1..500]
                   [--text | --json | --ndjson | --markdown] [--html <path> | --out file] [--strict]
                   (v3.0.0 zero-dependency OpenTelemetry OTLP/JSON FinOps exporter + NDJSON & airgapped SVG HTML report; --strict exits 2 if 0 spans exported)
+  agentrelay policy-check [--config <path> | --preset strict-finops|balanced-team|permissive-dev | --source db]
+                          [--text | --json | --markdown] [--html <path> | --out file] [--strict] [--host <h>] [--db <path>]
+                          (v3.1.0 Policy-as-Code FinOps compliance & CI gate validator: 8 rules, 0-100 score, airgapped SVG HTML report; --strict exits 2 on NON_COMPLIANT)
   agentrelay audit [--days 7] [--host <h>] [--json | --markdown | --csv] [--out file] [--strict]
                    (security & routing policy posture audit: 10 checks, 0-100 score, A-F grade; read-only, no network;
                     --strict exits 2 on any FAIL; dashboard auth read from AGENTRELAY_PASSWORD)
@@ -996,6 +1008,91 @@ async function main() {
       }
     }
     if (flags.strict && report.meta.spansExported === 0) process.exitCode = 2;
+    return;
+  }
+
+  // v3.1.0 — Policy-as-Code FinOps Compliance & CI Gate Validator.
+  // Dispatched BEFORE createHub() so invalid flags, presets, config files, and chmod 444 read-only SQLite
+  // files never create or write to a database file.
+  if (command === 'policy-check') {
+    const valueFlags = ['config', 'preset', 'source', 'html', 'out', 'db', 'host'];
+    const boolFlags = ['text', 'json', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for policy-check: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for policy-check: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const hostOpt = typeof flags.host === 'string' && flags.host.trim() ? flags.host.trim() : DEFAULT_HOST;
+    const authEnabledOpt = Boolean(process.env.AGENTRELAY_PASSWORD && String(process.env.AGENTRELAY_PASSWORD).trim());
+    const policyOpts = {
+      source: flags.source,
+      preset: flags.preset,
+      configPath: flags.config,
+      host: hostOpt,
+      authEnabled: authEnabledOpt,
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizePolicyCheckOptions(policyOpts, { allowConfig: true });
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    let report;
+    if (normalizedOpts.source === 'preset' || normalizedOpts.source === 'config') {
+      report = buildPolicyCheck(null, policyOpts);
+    } else if (hasExistingDb) {
+      report = buildPolicyCheck(candidateDbPath, policyOpts);
+    } else {
+      report = computePolicyCheck({
+        source: 'db',
+        host: hostOpt,
+        authEnabled: authEnabledOpt,
+        appVersion: APP_VERSION,
+      });
+    }
+
+    const renderStructured = () =>
+      flags.json
+        ? formatPolicyCheckJson(report)
+        : flags.markdown
+          ? formatPolicyCheckMarkdown(report)
+          : formatPolicyCheckText(report);
+
+    if (typeof flags.html === 'string' && flags.html.trim()) {
+      const htmlPath = path.resolve(flags.html.trim());
+      const htmlDoc = formatPolicyCheckHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (formats.length === 0) {
+        console.log(
+          `Wrote ${htmlPath} (${report.verdict}, score ${report.score}/100, ${report.summary.passed}/${report.summary.totalRules} pass, 0 external URLs)`
+        );
+      } else {
+        process.stdout.write(renderStructured());
+      }
+    } else {
+      const output = renderStructured();
+      if (typeof flags.out === 'string' && flags.out.trim()) {
+        const outPath = path.resolve(flags.out.trim());
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (${report.verdict}, score ${report.score}/100, ${report.summary.passed}/${report.summary.totalRules} pass)`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.verdict === 'NON_COMPLIANT') process.exitCode = 2;
     return;
   }
 

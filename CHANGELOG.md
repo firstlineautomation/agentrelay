@@ -2,6 +2,28 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [3.1.0] — 2026-12-29 — Policy-as-Code FinOps Compliance & CI Gate Validator, Airgapped Dark-Mode SVG HTML Report, `GET /api/policy-check`, and Policy-as-Code Compliance Gate dashboard card
+
+### Added
+- **Policy-as-Code FinOps Compliance & CI Gate Validator** (`src/policy-check.mjs`). Pure, zero-dependency, read-only compliance engine (`computePolicyCheck()`, `buildPolicyCheck()`, `buildPolicyCheckHtmlReport()`, `loadPolicyConfigFile()`, `parsePolicyConfigText()`, `scanPolicyForSecrets()`) validating an AgentRelay JSON policy/config file (`--config <path>`, capped `<= 256 KB`, opened safely with `O_NOFOLLOW`, rejecting prototype pollution keys `__proto__` / `constructor` / `prototype` at any nesting depth), live read-only SQLite settings (`--source db`, opened `{ readOnly: true }` + `PRAGMA query_only = ON`), or built-in FinOps presets (`strict-finops`, `balanced-team`, `permissive-dev`) against **8 Enterprise AI FinOps Compliance Rules**:
+  1. `LOCAL_TIER_ENABLED`: Tier 1 local routing enabled & bounded (`localMaxOutputTokens <= 500`, `localMaxChars <= overflowMinChars`).
+  2. `OVERFLOW_THRESHOLD_VALID`: Tier 2 overflow threshold valid (`localMaxChars <= overflowMinChars <= 100,000`) with `denyDataCollection === true` (ZDR).
+  3. `MONTHLY_BUDGET_CAPPED`: explicit `monthlyCapUsd` configured in `[$0.01, $1,000,000]`.
+  4. `ZDR_PRIVACY_ENFORCED`: Zero Data Retention (`denyDataCollection: true`) & secret scrubbing enabled.
+  5. `CLOUD_RESERVE_GUARDRAIL`: `cloudReservePct` within `[5, 50]`%.
+  6. `LOOPBACK_BIND_SAFE`: hub host bound strictly to loopback (`127.0.0.1` / `localhost` / `::1`) unless `authEnabled: true`.
+  7. `NO_PLAINTEXT_SECRETS_IN_POLICY`: deep scan of every string value and object key via `cleanSecretSafe()` confirming zero embedded API keys, bearer tokens, or credential URLs (and redacting findings without leaking any secret characters).
+  8. `SLA_AND_ANOMALY_THRESHOLDS_BOUNDED`: `slaMs` in `[500, 120,000]` and `zThreshold` in `[1.5, 10.0]`.
+  - Computes **Compliance Score (`0..100`)**, **Verdict (`COMPLIANT` / `WARNINGS` / `NON_COMPLIANT`)**, per-rule PASS/WARN/FAIL breakdown with exact remediation hints, and deterministic 16-hex SHA-256 `policyFingerprint` of the canonicalized sanitized policy.
+  - **Renderers:** `formatPolicyCheckText()`, `formatPolicyCheckJson()`, `formatPolicyCheckMarkdown()`, and **Standalone Airgapped Dark-Mode Executive SVG HTML Report** `formatPolicyCheckHtml()` with exact SHA-256 `<meta>` CSP (`default-src 'none'; script-src 'none'; ...`), inline SVG **8-Rule Compliance Scorecard Bar** (`#policyCheckSvg`), zero external URLs, and `escPolicyHtml()`.
+- CLI `agentrelay policy-check [--config <path> | --preset strict-finops|balanced-team|permissive-dev | --source db] [--text|--json|--markdown] [--html <path>|--out <path>] [--strict] [--host <h>] [--db <path>]`. Dispatched BEFORE `createHub()` via `resolveDbPathNoCreate()` + `{ readOnly: true }` + `PRAGMA query_only = ON` so invalid/blank `=`-syntax, oversized/symlink/conflicting flags, presets, config files, and `chmod 444` read-only DBs never create or write a database; writes files via `O_NOFOLLOW` + `0o600`; `--strict` exits `2` on `NON_COMPLIANT`, `1` on bad args / IO error, `0` on `COMPLIANT`/`WARNINGS`.
+- REST `GET /api/policy-check` behind `isAuthorized(req)` + loopback Host guard, strict 2-param allowlist (`source` [`db`|`preset`], `preset` [`strict-finops`|`balanced-team`|`permissive-dev`]; `400` zero reflection, static `500` `{ error: 'internal policy-check error' }`), and full security headers.
+- **Policy-as-Code FinOps Compliance Gate dashboard card** (`#v310PolicyCheckSection`, script `#v310PolicyCheckPanelScript`). Dark-mode card with Source/Preset selectors, Run Check button (zero new `<form>` — still `13` total / `12` delegated), Verdict badge (`COMPLIANT`/`WARNINGS`/`NON_COMPLIANT`), Score + 6 KPI tiles, and 8-Rule Compliance Table built 100% with safe DOM APIs (zero `innerHTML`, zero `style=`, zero `on*=`, zero CDNs, `Object.create(null)` + `Object.hasOwn`, finite guards, JSON `null` guard, HTTP `401` clear).
+- `test/policy-check.test.mjs` covering all 8 compliance rules, presets, security hardening (symlink `--config` rejected via `O_NOFOLLOW`, `> 256 KB` cap, nested `__proto__`/`constructor`/`prototype` rejection, plaintext + ANSI/colon-SGR/C1-CSI split secret detection with zero leakage, `O_NOFOLLOW` + `0o600` output writes, `chmod 444` read-only DB, zero DB creation on invalid/preset/config runs, SHA-256 CSP, zero `innerHTML`), CLI, REST, `vm` sandbox, and real headless `google-chrome` UI + `file://` HTML report verification.
+
+### Changed
+- Version bumped to **3.1.0** (`package.json`, `APP_VERSION`, MCP `serverInfo.version`). Zero runtime & dev dependencies preserved.
+
 ## [3.0.0] — 2026-12-29 — Zero-Dependency OpenTelemetry OTLP/JSON GenAI FinOps Telemetry Exporter, NDJSON Log-Shipper Export, Airgapped Dark-Mode SVG HTML Report, `GET /api/otel`, and OpenTelemetry FinOps dashboard card
 
 ### Added

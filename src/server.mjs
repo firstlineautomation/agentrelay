@@ -20,6 +20,7 @@ import { buildRoutingExplanation, parseExplainQuery } from './explain.mjs';
 import { exportBundle, formatBundleJson, parseBundleQuery } from './bundle.mjs';
 import { buildExecutiveDigest, buildSpendDigest, parseDigestQuery, parseExecDigestQuery } from './digest.mjs';
 import { buildOtelExport, parseOtelQuery } from './otel.mjs';
+import { buildPolicyCheck, parsePolicyCheckQuery } from './policy-check.mjs';
 import { buildAlertCenter, parseAlertsQuery } from './alert-center.mjs';
 import { buildSlaReport, parseSlaQuery } from './sla.mjs';
 import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
@@ -1048,6 +1049,30 @@ export async function startServer({
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         sendJson(res, 200, payload); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v3.1.0 — Policy-as-Code FinOps Compliance & CI Gate Validator (read-only JSON; auth-gated above; strict 2-param allowlist → 400; static 500)
+      if (method === 'GET' && pathname === '/api/policy-check') {
+        let report;
+        try {
+          const opts = parsePolicyCheckQuery(url.searchParams);
+          report = buildPolicyCheck(hub, {
+            ...opts,
+            host,
+            authEnabled: Boolean(authPassword),
+            appVersion: APP_VERSION,
+          });
+        } catch (err) {
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal policy-check error' });
+          }
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
         return;
       }
 

@@ -22,6 +22,17 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v3.1.0
+
+**Policy-as-Code FinOps Compliance & CI Gate Validator + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **Policy-as-Code FinOps Compliance & CI Gate Validator** (`src/policy-check.mjs`). Pure, zero-dependency, read-only compliance gate validating an AgentRelay JSON policy/config file (`--config <path>`, capped `<= 256 KB`, opened safely with `O_NOFOLLOW`, rejecting prototype pollution keys `__proto__`/`constructor`/`prototype` at any nesting depth), live read-only SQLite settings (`--source db`, `{ readOnly: true }` + `PRAGMA query_only = ON`), or built-in FinOps presets (`strict-finops`, `balanced-team`, `permissive-dev`) against **8 Enterprise AI FinOps Compliance Rules**:
+  - `LOCAL_TIER_ENABLED`, `OVERFLOW_THRESHOLD_VALID`, `MONTHLY_BUDGET_CAPPED`, `ZDR_PRIVACY_ENFORCED`, `CLOUD_RESERVE_GUARDRAIL`, `LOOPBACK_BIND_SAFE`, `NO_PLAINTEXT_SECRETS_IN_POLICY` (deep `cleanSecretSafe()` scan with zero secret leakage), and `SLA_AND_ANOMALY_THRESHOLDS_BOUNDED`.
+  - Computes **Compliance Score (`0..100`)**, **Verdict (`COMPLIANT` / `WARNINGS` / `NON_COMPLIANT`)**, per-rule PASS/WARN/FAIL breakdown with exact remediation hints, deterministic 16-hex SHA-256 `policyFingerprint`, and renders Text, JSON, Markdown, and a **Standalone Airgapped Dark-Mode Executive SVG HTML Report** (`#policyCheckSvg`, exact SHA-256 `<meta>` CSP, zero external URLs).
+  - **CLI:** `agentrelay policy-check [--config <path> | --preset strict-finops|balanced-team|permissive-dev | --source db] [--text|--json|--markdown] [--html <path>|--out <path>] [--strict]`. `--strict` exits **2** on `NON_COMPLIANT`, **1** on invalid/blank/oversized/symlink/conflicting args, **0** on `COMPLIANT`/`WARNINGS`; `--html`/`--out` write via `O_NOFOLLOW` + `0o600`; invalid/preset/config runs and `chmod 444` read-only DBs never create or write a DB file.
+  - **REST:** read-only `GET /api/policy-check?source=db` / `?source=preset&preset=strict-finops`, behind dashboard auth, loopback Host protection, and strict 2-param allowlisting (`source`, `preset`).
+- **Policy-as-Code FinOps Compliance Gate dashboard card** (`#v310PolicyCheckSection`). Dark-mode card with Source & Preset selectors, Run Check button (zero new `<form>`), Verdict badge (`COMPLIANT`/`WARNINGS`/`NON_COMPLIANT`), Score + 6 KPI tiles, and 8-Rule Compliance Table built 100% with safe DOM APIs (zero `innerHTML`).
+
 ## What's new in v3.0.0
 
 **Zero-Dependency OpenTelemetry OTLP/JSON GenAI FinOps Telemetry Exporter + Full Suite Release.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
