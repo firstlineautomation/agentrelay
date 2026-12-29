@@ -25,6 +25,7 @@ import { buildBudgetForecast, parseForecastQuery } from './forecast.mjs';
 import { buildChaosSimulation, compareSimulationScenarios, parseSimulateQuery } from './simulate.mjs';
 import { buildPolicyAdvice, parseAdvisorQuery } from './advisor.mjs';
 import { buildRoutingBenchmark, parseBenchQuery } from './bench.mjs';
+import { buildSpendAnomalies, parseAnomaliesQuery } from './anomalies.mjs';
 import { buildHubWebhookPreview, parseWebhookPreviewQuery } from './webhook-preview.mjs';
 import { buildPaceForecast } from './pace.mjs';
 import { buildExecutiveReport, formatReportCsv } from './report.mjs';
@@ -971,6 +972,25 @@ export async function startServer({
             sendJson(res, 400, { error: err.message });
           } else {
             sendJson(res, 500, { error: 'internal bench error' });
+          }
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        sendJson(res, 200, report); // sendJson adds Cache-Control: no-store
+        return;
+      }
+
+      // v2.7.0 — Spend spike & quota anomaly detector + circuit-breaker evaluator (read-only JSON; auth-gated above; strict 5-param query allowlist → 400)
+      if (method === 'GET' && pathname === '/api/anomalies') {
+        let report;
+        try {
+          const opts = parseAnomaliesQuery(url.searchParams);
+          report = buildSpendAnomalies(hub, { ...opts, appVersion: APP_VERSION });
+        } catch (err) {
+          if (err && err.statusCode === 400) {
+            sendJson(res, 400, { error: err.message });
+          } else {
+            sendJson(res, 500, { error: 'internal anomalies error' });
           }
           return;
         }

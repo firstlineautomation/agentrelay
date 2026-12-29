@@ -60,6 +60,15 @@ import {
   normalizeBenchOptions,
 } from '../src/bench.mjs';
 import {
+  buildSpendAnomalies,
+  computeSpendAnomalies,
+  formatAnomaliesHtml,
+  formatAnomaliesJson,
+  formatAnomaliesMarkdown,
+  formatAnomaliesText,
+  normalizeAnomaliesOptions,
+} from '../src/anomalies.mjs';
+import {
   buildHubWebhookPreview,
   formatWebhookPreviewJson,
   formatWebhookPreviewMarkdown,
@@ -266,6 +275,9 @@ Usage:
   agentrelay bench [--source golden|ledger] [--days 30] [--workspace <w>] [--local-max-chars <n>] [--overflow-min-chars <n>]
                    [--local-max-output-tokens <n>] [--text | --json | --markdown] [--html <path> | --out file] [--strict]
                    (routing policy accuracy benchmark & misroute-cost evaluator + airgapped dark-mode SVG HTML report; --strict exits 2 on FAIL)
+  agentrelay anomalies [--days 30] [--profile ledger|clean|runaway-loop|tier-drift] [--workspace <w>] [--monthly-budget <usd>]
+                       [--z-threshold <n>] [--text | --json | --markdown] [--html <path> | --out file] [--strict]
+                       (spend spike & quota anomaly detector + circuit-breaker evaluator + airgapped dark-mode SVG HTML report; --strict exits 2 on OPEN)
   agentrelay alerts status [--json]                  (budget alert webhook status; URL is always masked)
   agentrelay alerts set [--url https://...] [--events warning,exceeded] [--cooldown 60] [--enable | --disable] [--json]
   agentrelay alerts clear                            (remove the webhook URL and disable alerts)
@@ -670,6 +682,95 @@ async function main() {
       }
     }
     if (flags.strict && report.grade === 'FAIL') process.exitCode = 2;
+    return;
+  }
+
+  // v2.7.0 — Spend Spike & Quota Anomaly Detector + Circuit-Breaker Evaluator.
+  // Dispatched BEFORE createHub() so invalid flags, synthetic profiles, and read-only SQLite files
+  // never create or write to a database file.
+  if (command === 'anomalies') {
+    const valueFlags = [
+      'days',
+      'profile',
+      'workspace',
+      'monthly-budget',
+      'z-threshold',
+      'html',
+      'out',
+      'db',
+    ];
+    const boolFlags = ['text', 'json', 'markdown', 'strict'];
+    const allowed = new Set([...valueFlags, ...boolFlags]);
+    const unknown = Object.keys(flags).filter((f) => !allowed.has(f));
+    if (unknown.length) throw new Error(`Unknown flag(s) for anomalies: ${unknown.map((f) => `--${f}`).join(', ')}`);
+    if (positional.length) throw new Error(`Unexpected argument(s) for anomalies: ${positional.join(' ')}`);
+    for (const name of valueFlags) {
+      if (flags[name] === true || (flags[name] !== undefined && !String(flags[name]).trim())) {
+        throw new Error(`--${name} must be given a value`);
+      }
+    }
+    for (const name of boolFlags) {
+      if (flags[name] !== undefined && flags[name] !== true) throw new Error(`--${name} does not take a value`);
+    }
+    const formats = ['text', 'json', 'markdown'].filter((f) => flags[f]);
+    if (formats.length > 1) throw new Error('Choose only one of --text, --json or --markdown');
+    if (flags.html !== undefined && flags.out !== undefined) {
+      throw new Error('Specify either --html <path> or --out <path>, not both');
+    }
+
+    const anomalyOpts = {
+      days: flags.days,
+      profile: flags.profile,
+      workspace: flags.workspace,
+      monthlyBudgetUsd: flags['monthly-budget'],
+      zThreshold: flags['z-threshold'],
+      appVersion: APP_VERSION,
+    };
+    const normalizedOpts = normalizeAnomaliesOptions(anomalyOpts);
+    const candidateDbPath = resolveDbPathNoCreate(dbPath);
+    const hasExistingDb = Boolean(candidateDbPath && candidateDbPath !== ':memory:' && fs.existsSync(candidateDbPath));
+    let report;
+    if (hasExistingDb) {
+      report = buildSpendAnomalies(candidateDbPath, anomalyOpts);
+    } else if (normalizedOpts.profile !== 'ledger') {
+      report = buildSpendAnomalies(null, anomalyOpts);
+    } else {
+      report = computeSpendAnomalies({ ...normalizedOpts, rows: [], appVersion: APP_VERSION });
+    }
+
+    if (typeof flags.html === 'string' && flags.html.trim()) {
+      const htmlPath = path.resolve(flags.html.trim());
+      const htmlDoc = formatAnomaliesHtml(report);
+      writeFileSecureNoFollow(htmlPath, htmlDoc);
+      if (formats.length === 0) {
+        console.log(
+          `Wrote ${htmlPath} (Circuit ${report.circuitBreaker.status}, risk ${report.circuitBreaker.riskScore}/100, ${report.circuitBreaker.counts.total} anomalies, 0 external URLs)`
+        );
+      } else {
+        const output = flags.json
+          ? formatAnomaliesJson(report)
+          : flags.markdown
+            ? formatAnomaliesMarkdown(report)
+            : formatAnomaliesText(report);
+        process.stdout.write(output);
+      }
+    } else {
+      const output = flags.json
+        ? formatAnomaliesJson(report)
+        : flags.markdown
+          ? formatAnomaliesMarkdown(report)
+          : formatAnomaliesText(report);
+      if (typeof flags.out === 'string' && flags.out.trim()) {
+        const outPath = path.resolve(flags.out.trim());
+        writeFileSecureNoFollow(outPath, output);
+        console.log(
+          `Wrote ${outPath} (Circuit ${report.circuitBreaker.status}, risk ${report.circuitBreaker.riskScore}/100, ${report.circuitBreaker.counts.total} anomalies)`
+        );
+      } else {
+        process.stdout.write(output);
+      }
+    }
+    if (flags.strict && report.circuitBreaker.status === 'OPEN') process.exitCode = 2;
     return;
   }
 

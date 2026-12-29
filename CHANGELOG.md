@@ -2,6 +2,28 @@
 
 All notable changes to AgentRelay. This project follows [Semantic Versioning](https://semver.org/). Every release has **zero runtime dependencies** (Node.js 22.13+ built-ins only) and stays backwards compatible with existing CLI commands, REST routes, MCP tools and SQLite databases.
 
+## [2.7.0] — 2026-12-29 — Spend Spike & Quota Anomaly Detector + Circuit-Breaker Evaluator, Airgapped Dark-Mode SVG HTML Report, `GET /api/anomalies`, and Spend Anomaly Monitor dashboard card
+
+### Added
+- **Spend Spike & Quota Anomaly Detector + Circuit-Breaker Evaluator** (`src/anomalies.mjs`). Pure, zero-dependency, read-only statistical anomaly engine (`computeSpendAnomalies()`, `buildSpendAnomalies()`, `buildAnomaliesHtmlReport()`) analyzing real SQLite ledger rows (`{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, lookback `1..90` days) OR deterministic synthetic profiles (`clean`, `runaway-loop`, `tier-drift`):
+  - **Robust Rolling Baselines:** computes rolling daily USD spend and token baselines using **Median + MAD** (Median Absolute Deviation) and **Robust Z-scores** (`0.6745 * (x - median) / MAD`) so a single spike never corrupts its own baseline.
+  - **5 Concrete Anomaly Classes:**
+    1. `DAILY_SPEND_SPIKE`: daily USD spend exceeding `zThreshold` (default `3.0`) robust-Z above rolling median (or `> 2.5×` median with `$0.50` floor).
+    2. `RUNAWAY_RETRY_LOOP`: burst of `>= 10` requests to the same `(workspace, tier)` within a 5-minute sliding window.
+    3. `CLOUD_TIER_DRIFT`: recent 3-day cloud spend share jumped `>= +15pp` over prior baseline share (silent fallback / misrouted bulk traffic).
+    4. `TOKEN_BLOAT_OUTLIER`: individual requests exceeding `5×` median output or input tokens (runaway context or uncapped thinking).
+    5. `BUDGET_VELOCITY_BREACH`: trailing 24h burn rate `>= 2×` sustainable daily pace (`monthlyBudgetUsd / 30`).
+  - **Circuit-Breaker Evaluator & Risk Score (`0..100`):** evaluates `CLOSED` (healthy), `HALF_OPEN` (medium anomaly warning), and `OPEN` (high/critical runaway spend, loop, or velocity breach requiring immediate throttle).
+  - **Renderers:** `formatAnomaliesText()`, `formatAnomaliesJson()`, `formatAnomaliesMarkdown()`, and **Standalone Airgapped Dark-Mode Executive SVG HTML Report** `formatAnomaliesHtml()` with exact SHA-256 `<meta>` CSP (`default-src 'none'; script-src 'none'; ...`), inline SVG **Daily Spend & Anomaly Threshold Sparkline/Bar Chart** (`#anomalyDailyChart`), zero external URLs, `escAnomalyHtml = (v) => escHtml(defangUrls(cleanSecretSafe(v)))`, strict state/severity badge allowlists, and resilience to direct malformed calls.
+  - Hardened with `cleanSecretSafe(s)` (scrub → strip ANSI/control → re-scrub BEFORE truncation, immune to ANSI-split secrets), `null`/non-object row guards, finite numeric bounds (`<= 1e9` USD / `<= 1e12` tokens), pipe-stripped `safeCode()`, null-prototype lookup maps, and `Object.hasOwn(...)`.
+- CLI `agentrelay anomalies [--days 30] [--profile ledger|clean|runaway-loop|tier-drift] [--workspace <name>] [--monthly-budget <usd>] [--z-threshold <n>] [--text|--json|--markdown] [--html <path>|--out <path>] [--strict]`. Dispatched BEFORE `createHub()` via `resolveDbPathNoCreate()` + `{ readOnly: true }` + `PRAGMA query_only = ON` so invalid/blank/synthetic runs and `chmod 444` read-only DBs never create or write a database file. Rejects blank `=`-syntax values across every `valueFlag`, writes files safely via `writeFileSecureNoFollow()` (`O_NOFOLLOW` + `0o600`), and exits `2` on `--strict` + `OPEN`.
+- REST `GET /api/anomalies` (read-only JSON behind `isAuthorized(req)` and loopback Host guard, strict 5-param query allowlist `days`, `profile`, `workspace`, `monthlyBudgetUsd`, `zThreshold` returning `400` without reflecting untrusted input, static `500` `{ error: 'internal anomalies error' }`, `nosniff`, `no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `CSP: default-src 'none'; frame-ancestors 'none'`).
+- **Spend Anomaly & Circuit-Breaker Monitor dashboard card** (`#v270AnomaliesSection`, script `#v270AnomaliesPanelScript`). Features Profile & Lookback selectors, Scan Anomalies button (no new `<form>` — still `13` total / `12` delegated), Circuit-Breaker badge (`CLOSED`/`HALF_OPEN`/`OPEN`), Risk Score + 6 KPI tiles, and Ranked Anomalies table built 100% with safe DOM APIs (`document.createElement` + `textContent` + `replaceChildren()`, zero `innerHTML`, zero `style=`, zero `on*=`, zero external CDNs, null-prototype allowlist maps, finite guards, JSON `null` guard).
+- `test/anomalies.test.mjs` covering statistical baselines, all 5 anomaly detectors, all 3 circuit-breaker states (`CLOSED`/`HALF_OPEN`/`OPEN`), synthetic profiles, security hardening (ANSI-split secret scrub, `[null]` rows, pipe chars in `safeCode()`, blank `=`-syntax rejection, `O_NOFOLLOW` + `0o600`, `chmod 444` read-only DB, zero DB creation on invalid/synthetic runs, SHA-256 CSP hash match, zero `innerHTML`, null-prototype fallbacks), CLI, REST, `vm` sandbox, and real headless `google-chrome` UI + `file://` HTML report verification.
+
+### Changed
+- Version bumped to **2.7.0** (`package.json`, `APP_VERSION`, MCP `serverInfo.version`). Zero runtime & dev dependencies preserved.
+
 ## [2.6.0] — 2026-12-29 — Routing Policy Benchmark & Misroute-Cost Evaluator, Airgapped Dark-Mode SVG HTML Report, `GET /api/bench`, and Routing Benchmark dashboard card
 
 ### Added

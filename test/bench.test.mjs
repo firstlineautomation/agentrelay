@@ -1408,17 +1408,18 @@ test('v2.6.0 headless Chrome: standalone file:// airgapped dark-mode SVG HTML re
 /* 9. Release Verification (2.6.0 everywhere, zero deps, docs updated)       */
 /* ========================================================================= */
 
-test('v2.6.0 release: version 2.6.0 everywhere, zero runtime & dev dependencies, README + CHANGELOG updated', () => {
+test('v2.6.0 release: version >= 2.6.0 everywhere, zero runtime & dev dependencies, README + CHANGELOG updated', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.6.0');
-  assert.equal(APP_VERSION, '2.6.0');
+  const [major, minor] = pkg.version.split('.').map(Number);
+  assert.ok(major > 2 || (major === 2 && minor >= 6), `version ${pkg.version} is at least 2.6.0`);
+  assert.equal(APP_VERSION, pkg.version);
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.devDependencies ?? {}, {});
 
   const hub = createHub({ dbPath: ':memory:' });
   try {
     const init = handleMcpRequest(hub, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    assert.equal(init.result.serverInfo.version, '2.6.0');
+    assert.equal(init.result.serverInfo.version, pkg.version);
   } finally {
     hub.close();
   }
@@ -1629,7 +1630,7 @@ test('v2.6.0 HTML report: Golden Suite report renders all 24 cases, 3 per-tier r
   assert.ok(doc.includes('Tier 1 Local'));
   assert.ok(doc.includes('Tier 2 Overflow'));
   assert.ok(doc.includes('Tier 3 Cloud'));
-  assert.ok(doc.includes('AgentRelay v2.6.0'));
+  assert.ok(doc.includes(`AgentRelay v${APP_VERSION}`));
 });
 
 test('v2.6.0 VM sandbox: #v260BenchPanelScript renders empty ledger cases cleanly and recovers from HTTP 500', async () => {

@@ -22,6 +22,19 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 
 ---
 
+## What's new in v2.7.0
+
+**Spend Spike & Quota Anomaly Detector + Circuit-Breaker Evaluator + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
+
+- **Spend Spike & Quota Anomaly Detector + Circuit-Breaker Evaluator** (`src/anomalies.mjs`). Pure, zero-dependency, read-only statistical anomaly engine analyzing real SQLite ledger rows (`{ readOnly: true }` + `PRAGMA query_only = ON`, bounded `<= 250,000` rows, `1..90` days) or deterministic synthetic profiles (`clean`, `runaway-loop`, `tier-drift`):
+  - **Robust Baselines:** rolling daily spend & token baselines using **Median + MAD** and **Robust Z-scores** so a single outlier spike never corrupts its own baseline.
+  - **5 Anomaly Classes:** `DAILY_SPEND_SPIKE` (robust-Z `> zThreshold` or `> 2.5×` median with `$0.50` floor), `RUNAWAY_RETRY_LOOP` (`>= 10` requests to the same `(workspace, tier)` in a 5-minute sliding window), `CLOUD_TIER_DRIFT` (recent 3-day cloud spend share jumped `>= +15pp` over prior baseline), `TOKEN_BLOAT_OUTLIER` (individual requests `> 5×` median input/output tokens), and `BUDGET_VELOCITY_BREACH` (trailing 24h burn `>= 2×` sustainable daily pace `monthlyBudgetUsd / 30`).
+  - **Circuit-Breaker Evaluator & Risk Score (`0..100`):** evaluates `CLOSED` (healthy), `HALF_OPEN` (medium anomaly warning), and `OPEN` (high/critical runaway spend or velocity breach requiring immediate throttle).
+  - **Standalone Airgapped Dark-Mode Executive SVG HTML Report** (`agentrelay anomalies --html <path>`): inline SVG **Daily Spend & Anomaly Threshold Sparkline/Bar Chart** (`#anomalyDailyChart`), exact SHA-256 `<meta>` CSP (`default-src 'none'; script-src 'none'; ...`), zero external URLs, `defangUrls()`, `escHtml()`, and `cleanSecretSafe()`.
+  - **CLI:** `agentrelay anomalies [--days 30] [--profile ledger|clean|runaway-loop|tier-drift] [--workspace <w>] [--monthly-budget <usd>] [--z-threshold <n>] [--text|--json|--markdown] [--html <path>|--out <path>] [--strict]`. `--strict` exits with code **2** on `OPEN`; `--html`/`--out` write via `O_NOFOLLOW` + `0o600`; invalid/synthetic runs and `chmod 444` read-only DBs never write to disk.
+  - **REST:** read-only `GET /api/anomalies?days=30&profile=ledger`, behind dashboard auth, loopback Host protection, and strict 5-param query allowlisting.
+- **Spend Anomaly & Circuit-Breaker Monitor dashboard card** (`#v270AnomaliesSection`). Profile & Lookback selectors, Scan Anomalies button, Circuit-Breaker badge (`CLOSED`/`HALF_OPEN`/`OPEN`), Risk Score + 6 KPI tiles, and Ranked Anomalies table built 100% with safe DOM APIs (`document.createElement` + `textContent` + `replaceChildren()`, zero `innerHTML`).
+
 ## What's new in v2.6.0
 
 **Routing Policy Benchmark & Misroute-Cost Evaluator + Airgapped Dark-Mode SVG HTML Report.** Still **zero runtime or dev dependencies**, 100% airgapped zero-CDN dashboard, strict per-request CSP nonces, zero inline handlers, zero `style=` attributes, and zero `innerHTML` sinks.
