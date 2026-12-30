@@ -42,6 +42,7 @@ import { probeLocalProvider, runTaskOnLocalAi, scanLocalProviders } from './watc
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_PATH = path.join(__dirname, 'ui', 'index.html');
+const GLANCE_PATH = path.join(__dirname, 'ui', 'simple.html');
 const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'agentrelay.mjs');
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 const SESSION_COOKIE_NAME = 'agentrelay_session';
@@ -333,6 +334,20 @@ export async function startServer({
           'X-Content-Type-Options': 'nosniff',
         });
         res.end(method === 'HEAD' ? undefined : FAVICON_SVG);
+        return;
+      }
+
+      // At-a-glance screen: plain-language status, helpers' leftover usage, and a to-do list
+      if (method === 'GET' && (pathname === '/simple' || pathname === '/simple.html')) {
+        const nonce = createCspNonce();
+        const html = injectScriptNonce(fs.readFileSync(GLANCE_PATH, 'utf8'), nonce);
+        res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
+          'Content-Security-Policy': buildHtmlCsp(nonce),
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(html);
         return;
       }
 

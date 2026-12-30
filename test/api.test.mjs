@@ -14,6 +14,12 @@ test('REST API and Web Dashboard end-to-end flow', async () => {
     const html = await htmlRes.text();
     assert.match(html, /AgentRelay/);
 
+    // At-a-glance screen loads
+    const glanceRes = await fetch(`${srv.url}/simple`);
+    assert.equal(glanceRes.status, 200);
+    assert.match(glanceRes.headers.get('content-type') || '', /text\/html/);
+    assert.match(await glanceRes.text(), /Your AI helpers/);
+
     // Health check
     const healthRes = await fetch(`${srv.url}/api/health`);
     assert.equal(healthRes.status, 200);
