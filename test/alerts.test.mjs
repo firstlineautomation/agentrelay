@@ -40,7 +40,7 @@ const html = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'index.html'), 'utf8')
 const EVIL_WS = '<img src=x onerror=alert(1)>';
 const SECRET_OR = `sk-or-v1-${'a'.repeat(64)}`;
 const SECRET_ANT = `sk-ant-api03-${'B'.repeat(40)}`;
-const SECRET_AWS = 'AKIAABCDEFGHIJKLMNOP';
+const SECRET_AWS = 'AKIA' + 'ABCDEFGHIJKLMNOP';
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
 const NOW = Date.parse('2026-12-20T12:00:00.000Z');

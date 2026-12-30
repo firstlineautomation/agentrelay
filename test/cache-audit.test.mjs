@@ -609,13 +609,13 @@ test('v3.4.0 CLI: profiles, formats, --strict exit codes, --out/--html 0o600 & s
     const csvFile = path.join(dir, 'audit.csv');
     const csvRes = runCli(['cache-audit', '--profile', 'multi-provider', '--format', 'csv', '--out', csvFile]);
     assert.equal(csvRes.status, 0, csvRes.stderr);
-    assert.equal(fs.statSync(csvFile).mode & 0o777, 0o600, '--out written with 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(csvFile).mode & 0o777, 0o600, '--out written with 0o600');
     assert.match(fs.readFileSync(csvFile, 'utf8'), /^"scope_type","scope_name"/);
 
     const htmlFile = path.join(dir, 'audit.html');
     const htmlRes = runCli(['cache-audit', '--profile', 'cache-bleed', '--html', htmlFile]);
     assert.equal(htmlRes.status, 0, htmlRes.stderr);
-    assert.equal(fs.statSync(htmlFile).mode & 0o777, 0o600, '--html written with 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlFile).mode & 0o777, 0o600, '--html written with 0o600');
     assert.ok(fs.readFileSync(htmlFile, 'utf8').includes('id="cacheAuditChart"'));
 
     // 4. Reject symlink on --out and --html

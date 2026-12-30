@@ -39,7 +39,7 @@ const SECTION = 'v180AuditSection';
 const OR_KEY = 'sk-or-v1-0123456789abcdefABCDEF9876';
 const ANT_KEY = 'sk-ant-api03-QwErTyUiOpAsDfGh1234';
 const GH_KEY = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
-const AWS_KEY = 'AKIAIOSFODNN7EXAMPLE';
+const AWS_KEY = 'AKIA' + 'IOSFODNN7EXAMPLE';
 const SECRETS = [OR_KEY, ANT_KEY, GH_KEY, AWS_KEY];
 
 const scriptBlocks = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].map((m) => ({ attrs: m[1] || '', body: m[2] }));

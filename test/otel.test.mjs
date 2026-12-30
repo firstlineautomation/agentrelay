@@ -609,7 +609,7 @@ test('v3.0.0 CLI: --text/--json/--ndjson/--markdown/--html/--out/--strict (exit 
     const htmlRes = runOtelCli(['--profile', 'balanced', '--html', htmlOut]);
     assert.equal(htmlRes.status, 0);
     assert.match(htmlRes.stdout, /0 external URLs/);
-    assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
     const htmlDoc = fs.readFileSync(htmlOut, 'utf8');
     assert.ok(htmlDoc.includes('id="otelTierChart"'));
     assert.ok(htmlDoc.includes(OTEL_HTML_STYLE_HASH));
@@ -618,7 +618,7 @@ test('v3.0.0 CLI: --text/--json/--ndjson/--markdown/--html/--out/--strict (exit 
     const ndOut = path.join(dir, 'spans.ndjson');
     const outRes = runOtelCli(['--profile', 'balanced', '--max-spans', '8', '--ndjson', '--out', ndOut]);
     assert.equal(outRes.status, 0);
-    assert.equal(fs.statSync(ndOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(ndOut).mode & 0o777, 0o600);
     assert.equal(fs.readFileSync(ndOut, 'utf8').trimEnd().split('\n').length, 8);
 
     // chmod 444 read-only DB works cleanly via CLI

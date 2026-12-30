@@ -1,5 +1,7 @@
 # AgentRelay
 
+![AgentRelay](assets/social-preview.jpg)
+
 [![CI](https://github.com/firstlineautomation/agentrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/firstlineautomation/agentrelay/actions/workflows/ci.yml)
 ![Node.js 22+](https://img.shields.io/badge/node-%3E%3D22.13-15803D)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0-111418)
@@ -19,6 +21,10 @@ When you bounce between multiple AIs, it's easy to burn through paid limits on s
 - **Plain-English Simple Home & Self-Healing Timers** — Friendly plan tags, local clock reset times (`Resets 11:30 PM`) that **automatically restore assistants to 100%** and resume queued work when the clock passes, a **paid limits saved** strip, 1-click **Plenty / Some / Almost out / Free local** usage buttons, **Edit / Remove** for AIs and tasks, optional background **Desktop alerts**, everyday **Quick start** templates, and 1-click **Daily summary** export.
 - **No-Terminal Double-Click Launcher** — Auto-opens your browser on launch, plus a 1-click **Save Desktop shortcut** / **Download launcher** (`.bat` on Windows, `.command` on macOS, `.sh` on Linux).
 - **Technical Details Drawer** — Switch to **Technical details** anytime for Git diffs, file scope locks, cross-agent peer-review rubrics, baton-passing dependencies, persistent agent inbox, and MCP/CLI tools.
+
+> **Not affiliated:** AgentRelay (`firstlineautomation/agentrelay`) is an independent project and is **unrelated to AgentWorkforce/relay** or any other similarly named "relay" project.
+
+**Tested:** 973 automated tests (`npm test`, zero dependencies), run in CI on both `ubuntu-latest` and `windows-latest`.
 
 ---
 
@@ -563,10 +569,9 @@ npx github:firstlineautomation/agentrelay --demo everyday
 
 # Or with the software-engineering sample team:
 npx github:firstlineautomation/agentrelay --demo
-
-# Or, once published to npm:
-npx agentrelay
 ```
+
+> AgentRelay is **not yet published to the npm registry**, so a bare `npx agentrelay` will not work yet. Use the `github:` form above or a local clone.
 
 Or from a local clone:
 
@@ -719,6 +724,14 @@ agentrelay audit --days 30 --json --strict
 # v1.6.0: model cost & latency matrix (p50 / p95, success rate, $/1M tokens, what-if replay savings)
 agentrelay compare --days 30 --sort p95
 agentrelay compare --workspace client-a --csv --out compare.csv
+
+# v3.7.0: 5-pillar C-Suite AI FinOps Executive Board Pack
+# (Chargeback & Spend, Pricing-Shock Resilience, Prompt-Cache Efficiency, SLO & Pareto Frontier,
+#  Vendor Lock-In & HHI -> 0-100 Composite Maturity Score; --strict exits 2 on EXECUTIVE_ATTENTION)
+agentrelay exec-brief --days 30
+agentrelay exec-brief --profile multi-provider --monthly-budget 500 --markdown
+agentrelay exec-brief --days 30 --html board-pack.html
+agentrelay exec-brief --days 30 --json --strict
 
 # Auto-generate coordination rule files for Antigravity, Claude Code, Cursor & Codex
 node bin/agentrelay.mjs init --dir . --workspace myapp

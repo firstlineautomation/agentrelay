@@ -642,7 +642,7 @@ test('v2.7.0 CLI: --text/--json/--markdown/--html/--out/--strict (exit 0 and 2) 
     const htmlOut = path.join(dir, 'anomalies.html');
     const rHtml = runCli('anomalies', ['--db', dbPath, '--profile', 'runaway-loop', '--html', htmlOut]);
     assert.equal(rHtml.status, 0, rHtml.stderr);
-    assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
     const htmlDoc = fs.readFileSync(htmlOut, 'utf8');
     assert.ok(htmlDoc.includes('id="anomalyDailyChart"'));
     assert.ok(htmlDoc.includes(ANOMALIES_HTML_CSP));
@@ -650,13 +650,13 @@ test('v2.7.0 CLI: --text/--json/--markdown/--html/--out/--strict (exit 0 and 2) 
     const mdOut = path.join(dir, 'anomalies.md');
     const rMd = runCli('anomalies', ['--db', dbPath, '--profile', 'tier-drift', '--markdown', '--out', mdOut]);
     assert.equal(rMd.status, 0, rMd.stderr);
-    assert.equal(fs.statSync(mdOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(mdOut).mode & 0o777, 0o600);
     assert.match(fs.readFileSync(mdOut, 'utf8'), /# AgentRelay Spend Spike & Quota Anomaly Report/);
 
     const txtOut = path.join(dir, 'anomalies.txt');
     const rTxt = runCli('anomalies', ['--db', dbPath, '--profile', 'clean', '--text', '--out', txtOut]);
     assert.equal(rTxt.status, 0, rTxt.stderr);
-    assert.equal(fs.statSync(txtOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(txtOut).mode & 0o777, 0o600);
     assert.match(fs.readFileSync(txtOut, 'utf8'), /AgentRelay Spend Anomaly & Circuit-Breaker Report \[CLOSED/);
   });
 });
@@ -1443,7 +1443,7 @@ test('v2.7.0 CLI: --html paired with --json/--markdown writes HTML file AND prin
     const r = runCli('anomalies', ['--db', missingDb, '--profile', 'runaway-loop', '--html', htmlPath, '--json']);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.existsSync(missingDb), false, 'synthetic run never creates DB');
-    assert.equal(fs.statSync(htmlPath).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlPath).mode & 0o777, 0o600);
     assert.ok(fs.readFileSync(htmlPath, 'utf8').includes('id="anomalyDailyChart"'));
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.circuitBreaker.status, 'OPEN');

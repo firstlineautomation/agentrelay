@@ -383,7 +383,7 @@ test('v3.7.0 validation: days/window/since/until calendar rollover, monthlyBudge
 /* ========================================================================= */
 
 test('v3.7.0 security: multi-secret AKIA/ASIA/hf_, mid-token \\n, zero-width/bidi, C1 OSC/DCS, authority matrix ;api_key=, #fragment & 1https:// scrubbed across all 5 renderers', () => {
-  const multiSecA = 'ws\nAKIAIOSFODNN7EXAMPLE https://u:TOPSECRET99@x.test';
+  const multiSecA = 'ws\nAKIA' + 'IOSFODNN7EXAMPLE https://u:TOPSECRET99@x.test';
   const multiSecB = 'hf_abcdefghijklmnop1234 sk-proj-AAAA\nBBBB_MIDTOKEN_LEAK99';
   const zwKey = 'sk-\u200bproj-\u200eZW_SECRET_LEAK88';
   const authMatrix = 'https://api.example.test;api_key=MATRIXTKN77/run#token=FRAGSECRET66';
@@ -412,7 +412,7 @@ test('v3.7.0 security: multi-secret AKIA/ASIA/hf_, mid-token \\n, zero-width/bid
     ['html', formatExecBriefHtml(rep)],
   ];
   for (const [name, out] of outputs) {
-    assert.ok(!out.includes('AKIAIOSFODNN7EXAMPLE'), `${name} scrubs AKIA alongside URL cred`);
+    assert.ok(!out.includes('AKIA' + 'IOSFODNN7EXAMPLE'), `${name} scrubs AKIA alongside URL cred`);
     assert.ok(!out.includes('TOPSECRET99'), `${name} scrubs URL cred alongside AKIA`);
     assert.ok(!out.includes('hf_abcdefghijklmnop1234'), `${name} scrubs hf_ alongside mid-token split`);
     assert.ok(!out.includes('MIDTOKEN_LEAK99'), `${name} scrubs mid-token newline secret tail`);

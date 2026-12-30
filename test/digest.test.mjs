@@ -1632,7 +1632,7 @@ test('v2.8.0 CLI: --text/--json/--markdown/--webhook-json/--html/--out/--strict 
     const htmlOut = path.join(dir, 'digest.html');
     const rHtml = runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'deep-review', '--html', htmlOut, '--json']);
     assert.equal(rHtml.status, 0, rHtml.stderr);
-    assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
     const htmlDoc = fs.readFileSync(htmlOut, 'utf8');
     assert.ok(htmlDoc.includes('id="digestWorkspaceChart"'));
     assert.ok(htmlDoc.includes(EXEC_DIGEST_HTML_CSP));
@@ -1641,12 +1641,12 @@ test('v2.8.0 CLI: --text/--json/--markdown/--webhook-json/--html/--out/--strict 
     // --markdown --out (0o600) and --text --out (0o600)
     const mdOut = path.join(dir, 'digest.md');
     assert.equal(runV280Cli(['--db', dbPath, '--period', 'weekly', '--profile', 'balanced', '--markdown', '--out', mdOut]).status, 0);
-    assert.equal(fs.statSync(mdOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(mdOut).mode & 0o777, 0o600);
     assert.match(fs.readFileSync(mdOut, 'utf8'), /# AgentRelay Executive Multi-Workspace Digest/);
 
     const txtOut = path.join(dir, 'digest.txt');
     assert.equal(runV280Cli(['--db', dbPath, '--period', 'daily', '--profile', 'balanced', '--text', '--out', txtOut]).status, 0);
-    assert.equal(fs.statSync(txtOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(txtOut).mode & 0o777, 0o600);
     assert.match(fs.readFileSync(txtOut, 'utf8'), /AgentRelay Executive Multi-Workspace Digest \[HEALTHY\]/);
   });
 });

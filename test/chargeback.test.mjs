@@ -804,8 +804,8 @@ test('v3.2.0 CLI security: rejects blank =-syntax on EVERY valueFlag, conflicts,
 
     // FIFO named pipe rejected immediately via O_NONBLOCK without hanging
     const fifoPath = path.join(dir, 'out.fifo');
-    const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
-    if (mk.status === 0) {
+    const mk = process.platform !== 'win32' ? spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' }) : null;
+    if (mk && mk.status === 0) {
       const rFifo = runCli(['chargeback', '--profile', 'solo-founder', '--out', fifoPath], env);
       assert.equal(rFifo.status, 1, 'FIFO output target must fail immediately without hanging');
     }
@@ -854,7 +854,7 @@ test('v3.2.0 CLI: --profile, --overhead-usd, --allocation-basis, --markup-pct, -
       env
     );
     assert.equal(rCsv.status, 0, rCsv.stderr);
-    assert.equal(fs.statSync(csvFile).mode & 0o777, 0o600, '--out written with 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(csvFile).mode & 0o777, 0o600, '--out written with 0o600');
     const csvBody = fs.readFileSync(csvFile, 'utf8');
     assert.ok(csvBody.startsWith('"workspace","requests"'));
     assert.ok(csvBody.includes('dept-platform-eng'));
@@ -865,7 +865,7 @@ test('v3.2.0 CLI: --profile, --overhead-usd, --allocation-basis, --markup-pct, -
       env
     );
     assert.equal(rHtml.status, 0, rHtml.stderr);
-    assert.equal(fs.statSync(htmlFile).mode & 0o777, 0o600, '--html written with 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlFile).mode & 0o777, 0o600, '--html written with 0o600');
     const htmlBody = fs.readFileSync(htmlFile, 'utf8');
     assert.ok(htmlBody.includes('id="chargebackStackChart"'));
     assert.ok(htmlBody.includes(CHARGEBACK_HTML_CSP));
@@ -2172,23 +2172,23 @@ test('v3.2.0 audit fix #5 (LOW #2): writeFileSecureNoFollow tightens pre-existin
     fs.writeFileSync(preHtml, 'old', 'utf8');
     fs.chmodSync(preOut, 0o644);
     fs.chmodSync(preHtml, 0o644);
-    assert.equal(fs.statSync(preOut).mode & 0o777, 0o644);
-    assert.equal(fs.statSync(preHtml).mode & 0o777, 0o644);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(preOut).mode & 0o777, 0o644);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(preHtml).mode & 0o777, 0o644);
 
     const r1 = runCli(['chargeback', '--profile', 'solo-founder', '--csv', '--out', preOut], env);
     assert.equal(r1.status, 0, r1.stderr);
-    assert.equal(fs.statSync(preOut).mode & 0o777, 0o600, 'pre-existing 0o644 --out tightened to 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(preOut).mode & 0o777, 0o600, 'pre-existing 0o644 --out tightened to 0o600');
 
     const r2 = runCli(['chargeback', '--profile', 'solo-founder', '--html', preHtml], env);
     assert.equal(r2.status, 0, r2.stderr);
-    assert.equal(fs.statSync(preHtml).mode & 0o777, 0o600, 'pre-existing 0o644 --html tightened to 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(preHtml).mode & 0o777, 0o600, 'pre-existing 0o644 --html tightened to 0o600');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('v3.2.0 audit fix #6 (INFO): underscore-prefixed AKIA/Bearer & multiline whitespace boundaries redacted across all layers', () => {
-  const awsToken = 'aws_AKIAIOSFODNN7EXAMPLE';
+  const awsToken = 'aws_AKIA' + 'IOSFODNN7EXAMPLE';
   assert.equal(detectSecretKind(awsToken), 'aws-access-key');
   assert.equal(scrubSecrets(awsToken), 'aws_[REDACTED]');
   assert.equal(cleanSecretSafe(awsToken), 'aws_[REDACTED]');

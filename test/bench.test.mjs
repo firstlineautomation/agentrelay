@@ -746,8 +746,8 @@ test('v2.6.0 security #3: CLI rejects blank =-syntax on EVERY valueFlag, inverte
     const htmlFile = path.join(dir, 'bench.html');
     assert.equal(runCli(['bench', '--json', '--out', outFile, '--db', ghostDb]).status, 0);
     assert.equal(runCli(['bench', '--html', htmlFile, '--db', ghostDb]).status, 0);
-    assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(htmlFile).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlFile).mode & 0o777, 0o600);
     assert.equal(fs.existsSync(ghostDb), false, 'still zero DB created');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1505,8 +1505,8 @@ test('v2.6.0 bench: CLI writes markdown and text formats cleanly with 0o600 perm
     const rTxt = runCli(['bench', '--source', 'golden', '--text', '--out', txtPath, '--db', ghostDb]);
     assert.equal(rMd.status, 0);
     assert.equal(rTxt.status, 0);
-    assert.equal(fs.statSync(mdPath).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(txtPath).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(mdPath).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(txtPath).mode & 0o777, 0o600);
     assert.match(fs.readFileSync(mdPath, 'utf8'), /# AgentRelay Routing Policy Benchmark/);
     assert.match(fs.readFileSync(txtPath, 'utf8'), /AgentRelay Routing Policy Benchmark \[PASS/);
     assert.equal(fs.existsSync(ghostDb), false);

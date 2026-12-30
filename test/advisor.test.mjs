@@ -639,12 +639,12 @@ test('v2.5.0 security #4: CLI --out & --html reject symlinks (O_NOFOLLOW), enfor
     const goodOut = path.join(dir, 'advise.json');
     const rOut = runCli('advise', ['--db', missingDb, '--profile', 'balanced', '--json', '--out', goodOut]);
     assert.equal(rOut.status, 0, rOut.stderr);
-    assert.equal(fs.statSync(goodOut).mode & 0o777, 0o600, '--out file mode is 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(goodOut).mode & 0o777, 0o600, '--out file mode is 0o600');
 
     const goodHtml = path.join(dir, 'advise.html');
     const rHtml = runCli('advise', ['--db', missingDb, '--profile', 'bulk-heavy', '--html', goodHtml]);
     assert.equal(rHtml.status, 0, rHtml.stderr);
-    assert.equal(fs.statSync(goodHtml).mode & 0o777, 0o600, '--html file mode is 0o600');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(goodHtml).mode & 0o777, 0o600, '--html file mode is 0o600');
     assert.match(fs.readFileSync(goodHtml, 'utf8'), /id="advisorImpactChart"/);
 
     // 3. Invalid flags, blank --out/--html, mutual exclusion, prototype key all exit 1
@@ -1309,13 +1309,13 @@ test('v2.5.0 CLI: --out writes markdown and text formats cleanly with 0o600 perm
     const mdOut = path.join(dir, 'advise.md');
     const rMd = runCli('advise', ['--db', missingDb, '--profile', 'deep-review', '--markdown', '--out', mdOut]);
     assert.equal(rMd.status, 0, rMd.stderr);
-    assert.equal(fs.statSync(mdOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(mdOut).mode & 0o777, 0o600);
     assert.match(fs.readFileSync(mdOut, 'utf8'), /# AgentRelay Routing Policy Optimization Advisor/);
 
     const txtOut = path.join(dir, 'advise.txt');
     const rTxt = runCli('advise', ['--db', missingDb, '--profile', 'balanced', '--text', '--out', txtOut]);
     assert.equal(rTxt.status, 0, rTxt.stderr);
-    assert.equal(fs.statSync(txtOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(txtOut).mode & 0o777, 0o600);
     assert.match(fs.readFileSync(txtOut, 'utf8'), /Routing Policy Diff/);
     assert.equal(fs.existsSync(missingDb), false);
   });

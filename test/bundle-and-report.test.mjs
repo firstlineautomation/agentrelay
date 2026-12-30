@@ -1145,8 +1145,12 @@ async function withChromePage(chromePath, url, fn) {
   }
 }
 
-test('v2.0.0 headless Chrome: Policy Bundle card end-to-end — zero third-party requests, console errors, CSP violations, 404s, XSS, secrets', { timeout: 90_000 }, async () => {
+test('v2.0.0 headless Chrome: Policy Bundle card end-to-end — zero third-party requests, console errors, CSP violations, 404s, XSS, secrets', { timeout: 90_000 }, async (t) => {
   const chromePath = findChrome();
+  if (!chromePath && process.platform === 'win32') {
+    t.skip('google-chrome not found on Windows runner (set CHROME_PATH); browser check is enforced on Linux');
+    return;
+  }
   assert.ok(chromePath, 'google-chrome is required for the airgap browser check (set CHROME_PATH)');
   await withServer({}, async (srv, hub) => {
     const expected = exportBundle(hub, { appVersion: APP_VERSION });
@@ -1202,8 +1206,12 @@ test('v2.0.0 headless Chrome: Policy Bundle card end-to-end — zero third-party
   });
 });
 
-test('v2.0.0 headless Chrome: airgapped HTML report renders with zero requests beyond the file, zero CSP violations, zero scripts', { timeout: 90_000 }, async () => {
+test('v2.0.0 headless Chrome: airgapped HTML report renders with zero requests beyond the file, zero CSP violations, zero scripts', { timeout: 90_000 }, async (t) => {
   const chromePath = findChrome();
+  if (!chromePath && process.platform === 'win32') {
+    t.skip('google-chrome not found on Windows runner (set CHROME_PATH); browser check is enforced on Linux');
+    return;
+  }
   assert.ok(chromePath, 'google-chrome is required for the airgap browser check (set CHROME_PATH)');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrelay-v200-report-'));
   try {

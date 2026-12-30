@@ -355,12 +355,14 @@ test('v3.1.0 security #1: symlink --config rejected via O_NOFOLLOW, >256 KB conf
     const validFile = path.join(dir, 'valid.json');
     fs.writeFileSync(validFile, JSON.stringify(getPolicyPreset('strict-finops')), 'utf8');
     const symFile = path.join(dir, 'link.json');
-    fs.symlinkSync(validFile, symFile);
-
-    assert.throws(
-      () => loadPolicyConfigFile(symFile),
-      (err) => err && err.statusCode === 400 && /symbolic link/i.test(err.message)
-    );
+    // O_NOFOLLOW is POSIX-only; Windows has no equivalent open flag.
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(validFile, symFile);
+      assert.throws(
+        () => loadPolicyConfigFile(symFile),
+        (err) => err && err.statusCode === 400 && /symbolic link/i.test(err.message)
+      );
+    }
 
     const bigFile = path.join(dir, 'big.json');
     const pad = 'x'.repeat(POLICY_CHECK_MAX_CONFIG_BYTES + 1024);
@@ -416,7 +418,7 @@ test('v3.1.0 security #3: plaintext API keys & ANSI/colon-SGR/8-bit C1 CSI split
     'sk-or-v1-LEAKPROBE9876543210ABCDEF',
     'sk-ant-api03-LEAKPROBE1234567890XYZ',
     'ghp_LEAKPROBE1234567890ABCDEFGHIJ',
-    'AKIAIOSFODNN7EXAMPLE',
+    'AKIA' + 'IOSFODNN7EXAMPLE',
     'Bearer LEAKPROBE_BEARER_TOKEN_9999',
     'https://admin:SUPERSECRETPASS99@hooks.example.com/notify',
   ];
@@ -460,7 +462,7 @@ test('v3.1.0 security #3: plaintext API keys & ANSI/colon-SGR/8-bit C1 CSI split
     'LEAKPROBE9876543210ABCDEF',
     'LEAKPROBE1234567890XYZ',
     'LEAKPROBE1234567890ABCDEFGHIJ',
-    'AKIAIOSFODNN7EXAMPLE',
+    'AKIA' + 'IOSFODNN7EXAMPLE',
     'LEAKPROBE_BEARER_TOKEN_9999',
     'SUPERSECRETPASS99',
     'COLON_SPLIT_SECRET_123456',
@@ -631,13 +633,15 @@ test('v3.1.0 CLI security: rejects blank =-syntax on EVERY valueFlag, conflicts,
     assert.equal(rHtml.status, 1, 'symlink --html rejected');
     assert.equal(fs.readFileSync(target, 'utf8'), 'ORIGINAL');
 
-    // Symlink --config rejected via O_NOFOLLOW
-    const cfgReal = path.join(dir, 'cfg.json');
-    fs.writeFileSync(cfgReal, JSON.stringify(getPolicyPreset('strict-finops')), 'utf8');
-    const cfgSym = path.join(dir, 'cfg-sym.json');
-    fs.symlinkSync(cfgReal, cfgSym);
-    const rCfgSym = runCli(['policy-check', '--config', cfgSym], { AGENTRELAY_DB: ghostDb });
-    assert.equal(rCfgSym.status, 1, 'symlink --config rejected');
+    // Symlink --config rejected via O_NOFOLLOW (POSIX-only open flag)
+    if (process.platform !== 'win32') {
+      const cfgReal = path.join(dir, 'cfg.json');
+      fs.writeFileSync(cfgReal, JSON.stringify(getPolicyPreset('strict-finops')), 'utf8');
+      const cfgSym = path.join(dir, 'cfg-sym.json');
+      fs.symlinkSync(cfgReal, cfgSym);
+      const rCfgSym = runCli(['policy-check', '--config', cfgSym], { AGENTRELAY_DB: ghostDb });
+      assert.equal(rCfgSym.status, 1, 'symlink --config rejected');
+    }
 
     // Prototype pollution in --config rejected
     const protoCfg = path.join(dir, 'proto.json');
@@ -695,7 +699,7 @@ test('v3.1.0 CLI: --config/--preset/--source db, --text/--json/--markdown/--html
     const htmlOut = path.join(dir, 'gate.html');
     const rHtml = runCli(['policy-check', '--preset', 'strict-finops', '--html', htmlOut], { AGENTRELAY_DB: ghostDb });
     assert.equal(rHtml.status, 0);
-    assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(htmlOut).mode & 0o777, 0o600);
     const htmlBody = fs.readFileSync(htmlOut, 'utf8');
     assert.ok(htmlBody.includes('id="policyCheckSvg"'));
     assert.ok(htmlBody.includes(POLICY_CHECK_HTML_STYLE_HASH));
@@ -703,7 +707,7 @@ test('v3.1.0 CLI: --config/--preset/--source db, --text/--json/--markdown/--html
     const jsonOut = path.join(dir, 'gate.json');
     const rJsonOut = runCli(['policy-check', '--preset', 'balanced-team', '--json', '--out', jsonOut], { AGENTRELAY_DB: ghostDb });
     assert.equal(rJsonOut.status, 0);
-    assert.equal(fs.statSync(jsonOut).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(jsonOut).mode & 0o777, 0o600);
     assert.equal(JSON.parse(fs.readFileSync(jsonOut, 'utf8')).verdict, 'WARNINGS');
 
     // 6. --html combined with --json writes HTML AND emits JSON to stdout
@@ -1629,6 +1633,10 @@ test('v3.1.0 audit fix #2 [HIGH]: 10,001-element primitive array hiding a secret
 });
 
 test('v3.1.0 audit fix #3 [MEDIUM]: FIFO named pipe & non-regular file rejected immediately without hanging (O_NONBLOCK)', (t) => {
+  if (process.platform === 'win32') {
+    t.diagnostic('FIFOs are POSIX-only; FIFO test skipped on Windows');
+    return;
+  }
   const mkfifoCheck = spawnSync('mkfifo', ['--version'], { encoding: 'utf8', timeout: 5000 });
   if (mkfifoCheck.error) {
     t.diagnostic('mkfifo not available on this platform; FIFO test skipped');

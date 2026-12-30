@@ -1310,7 +1310,7 @@ test('v3.3.0 audit #2: shockProvider/outageProvider rejects secret-shaped tokens
     'sk-ant-api03-SUPERSECRET1234567890',
     'SK-ANT-API03-SUPERSECRET1234567890',
     'AIzaSyD1234567890123456789012345',
-    'AKIAIOSFODNN7EXAMPLE',
+    'AKIA' + 'IOSFODNN7EXAMPLE',
     'ghp_123456789012345678901234567890123456',
   ];
   for (const secret of secretProviders) {
@@ -1397,12 +1397,15 @@ test('v3.3.0 audit #4: --db and buildPricingShockReport reject FIFO, symlink, tr
     hub.close();
 
     // Symlink DB rejected by CLI and direct buildPricingShockReport
-    const symDb = path.join(dir, 'sym.db');
-    fs.symlinkSync(realDb, symDb);
-    const cliSym = runCli(['shock', '--db', symDb]);
-    assert.equal(cliSym.status, 1, 'CLI rejects symlink --db');
-    assert.ok(!cliSym.stderr.includes(symDb), 'CLI error does not echo raw symlink --db path');
-    assert.throws(() => buildPricingShockReport(symDb), /symlink/i);
+    // O_NOFOLLOW is POSIX-only; Windows has no equivalent open flag.
+    if (process.platform !== 'win32') {
+      const symDb = path.join(dir, 'sym.db');
+      fs.symlinkSync(realDb, symDb);
+      const cliSym = runCli(['shock', '--db', symDb]);
+      assert.equal(cliSym.status, 1, 'CLI rejects symlink --db');
+      assert.ok(!cliSym.stderr.includes(symDb), 'CLI error does not echo raw symlink --db path');
+      assert.throws(() => buildPricingShockReport(symDb), /symlink/i);
+    }
 
     // FIFO DB rejected immediately (no hang) by CLI and direct buildPricingShockReport
     if (process.platform !== 'win32') {

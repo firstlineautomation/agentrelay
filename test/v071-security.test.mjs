@@ -369,16 +369,19 @@ test('v0.7.1 Shell injection: git pre-commit hook and launchers POSIX single-quo
     const hookContent = fs.readFileSync(installed.hookPath, 'utf8');
     assert.ok(hookContent.includes(`--workspace 'safe$(touch ${markerFile})'`), 'workspace must be POSIX single-quoted');
     // Verify valid POSIX shell syntax and that single-quoting prevents $(...) evaluation
-    execFileSync('/bin/sh', ['-n', installed.hookPath]);
-    const echoed = execFileSync('/bin/sh', ['-c', `printf '%s' 'safe$(touch ${markerFile})'`], { encoding: 'utf8' });
-    assert.equal(echoed, cmdSubWs);
+    // /bin/sh is POSIX-only; quoting is still asserted textually on every platform
+    if (process.platform !== 'win32') {
+      execFileSync('/bin/sh', ['-n', installed.hookPath]);
+      const echoed = execFileSync('/bin/sh', ['-c', `printf '%s' 'safe$(touch ${markerFile})'`], { encoding: 'utf8' });
+      assert.equal(echoed, cmdSubWs);
+    }
     assert.equal(fs.existsSync(markerFile), false, 'command substitution must never execute');
 
     // Hostile workspace with single quotes escapes ' as '\''
     const installed2 = installPreCommitHook({ dir: tmpDir, workspace: hostileWs, force: true });
     const hookContent2 = fs.readFileSync(installed2.hookPath, 'utf8');
     assert.ok(hookContent2.includes(`'ws$(id)\`whoami\`'\\''quoted'\\''"dbl"'`));
-    execFileSync('/bin/sh', ['-n', installed2.hookPath]);
+    if (process.platform !== 'win32') execFileSync('/bin/sh', ['-n', installed2.hookPath]);
 
     // Rejects NUL / CR / LF in workspace and dbPath
     for (const bad of ['foo\nbar', 'foo\rbar', 'foo\0bar']) {
