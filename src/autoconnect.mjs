@@ -133,7 +133,9 @@ export function buildLauncherScript({ cliPath, port = 4310, platform = process.p
   if (/[\0\r\n]/.test(rawCli)) {
     throw new Error('Invalid cliPath: control characters (NUL/CR/LF) are not allowed.');
   }
-  const resolvedCli = path.resolve(rawCli);
+  // Resolve with the TARGET platform's path semantics so a POSIX launcher built on a
+  // Windows host keeps its POSIX path (host path.resolve would yield "D:\tmp\...").
+  const resolvedCli = platform === 'win32' ? path.resolve(rawCli) : path.posix.resolve(rawCli);
   if (/[\0\r\n]/.test(resolvedCli)) {
     throw new Error('Invalid cliPath: control characters (NUL/CR/LF) are not allowed.');
   }

@@ -634,7 +634,11 @@ test('v3.4.0 CLI: profiles, formats, --strict exit codes, --out/--html 0o600 & s
     const symDbRes = runCli(['cache-audit', '--db', symDb]);
     assert.equal(symDbRes.status, 1, 'CLI rejects symlink --db');
     assert.ok(!symDbRes.stderr.includes(symDb), 'no raw symlink path echo');
-    assert.throws(() => buildCacheAuditReport(symDb), /symlink/i);
+    // Windows has no O_NOFOLLOW; the symlink is still rejected, by the post-open identity check.
+    assert.throws(
+      () => buildCacheAuditReport(symDb),
+      process.platform === 'win32' ? /symlink|changed during validation/i : /symlink/i
+    );
 
     if (process.platform !== 'win32') {
       const fifoDb = path.join(dir, 'pipe.db');
